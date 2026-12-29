@@ -257,8 +257,9 @@ function UsageCheckBody() {
                 reason={gate.reason}
                 transient={gate.transient}
                 onRetry={() => {
-                  fixtureUsageAvailable = true;
-                  void mutate("/api/models");
+                  fixtureUsageRetryCount += 1;
+                  fixtureUsageAvailable = fixtureUsageRetryCount > 1;
+                  return mutate("/api/models");
                 }}
               />
             )
@@ -571,6 +572,7 @@ const commitFiles: DiffFile[] = [
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
 let fixtureUsageAvailable = false;
+let fixtureUsageRetryCount = 0;
 let fixtureShareId: string | null = null;
 let fixtureShareChecks = 0;
 let fixtureCreditMultiplier = 0.5;
@@ -607,6 +609,16 @@ window.fetch = Object.assign(
       throw new Error("Unexpected fixture network origin");
     record("fetch", url.pathname);
     if (surface === "usage-check" && url.pathname === "/api/models") {
+      if (fixtureUsageRetryCount > 0) {
+        await new Promise<void>((resolve) => {
+          Object.assign(window, {
+            fixtureReleaseUsage: () => {
+              Object.assign(window, { fixtureReleaseUsage: undefined });
+              resolve();
+            },
+          });
+        });
+      }
       if (!fixtureUsageAvailable && state.includes("transport"))
         return Response.json({ error: "fixture unavailable" }, { status: 503 });
       return Response.json({

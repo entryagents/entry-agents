@@ -161,7 +161,10 @@ import {
 import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
 import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
-import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
+import {
+  resolveChatWorkspaceActivity,
+  resolveChatWorkspaceAdmissionPresentation,
+} from "@/components/sandbox/workspace-admission-presentation";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -331,7 +334,7 @@ function SandboxInputOverlay({
   transientGate?: boolean;
   onSwitchToFreeModel?: () => void;
   onViewOptions?: () => void;
-  onRetryGate?: () => void;
+  onRetryGate?: () => Promise<unknown>;
 }) {
   const [unarchiving, setUnarchiving] = useState(false);
 
@@ -4006,11 +4009,10 @@ export function SessionChatContent({
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}
-                          workspaceStatusMessage={
-                            admissionPresentation.startingInTranscript
-                              ? "Starting workspace"
-                              : (workspaceStatus?.message ?? "Working")
-                          }
+                          workspaceStatusMessage={resolveChatWorkspaceActivity(
+                            admissionPresentation,
+                            workspaceStatus?.message,
+                          )}
                           workspaceStarting={
                             admissionPresentation.startingInTranscript
                           }
@@ -4076,6 +4078,7 @@ export function SessionChatContent({
                         cancelling={sandboxAdmission.cancelling}
                         cancelError={sandboxAdmission.cancelError}
                         onCancel={() => void sandboxAdmission.cancel()}
+                        onCheckStatus={() => sandboxAdmission.refresh()}
                         retrying={isCreatingSandbox}
                         onRetry={(queueId) => {
                           if (
@@ -4249,9 +4252,7 @@ export function SessionChatContent({
                           onRetryGate={
                             freeTierGate ||
                             (creditGate?.blocked && !creditGate.kind)
-                              ? () => {
-                                  void mutateWorkspaceCache("/api/models");
-                                }
+                              ? () => mutateWorkspaceCache("/api/models")
                               : undefined
                           }
                           freeTierBlocked={Boolean(composerGate)}

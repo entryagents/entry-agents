@@ -971,9 +971,127 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   } else if (state === "reserved-awaiting") {
     await bodyContains(page, "Waiting for you");
     await bodyContains(page, "Starting workspace");
-  } else if (state === "reserved-error") {
-    await bodyContains(page, "Workspace status could not be checked.");
-    await bodyContains(page, "Starting workspace");
+  } else if (
+    [
+      "reserved-error",
+      "waiting-error",
+      "waiting-error-away",
+      "uncertain-error",
+    ].includes(state)
+  ) {
+    await bodyContains(
+      page,
+      state === "uncertain-error"
+        ? "Workspace needs verification"
+        : "Workspace status unavailable",
+    );
+    const notice = "#fixture-composer-notices [data-chat-notice]";
+    const check = notice + " button[aria-busy]";
+    assert.ok(!(await text()).includes("Starting workspace"));
+    assert.ok(!(await text()).includes("Queue position:"));
+    assert.ok(!(await text()).includes("Retry request"));
+    assert.equal(
+      (await text()).includes("Cancel"),
+      state.startsWith("waiting-error"),
+    );
+    assert.equal(
+      await page.evaluate(
+        `!!document.querySelector(${JSON.stringify(notice + " .animate-spin")})`,
+      ),
+      false,
+    );
+    await focus(page, check);
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureReleaseAdmissionStatus === 'function'",
+    );
+    await bodyContains(page, "Checking…");
+    assert.equal(
+      await page.evaluate(
+        `document.activeElement===document.querySelector(${JSON.stringify(check)})`,
+      ),
+      true,
+    );
+    await press(page, "Enter");
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(check)}).click()`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='check-admission-status').length",
+      ),
+      1,
+    );
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(
+      `document.querySelector(${JSON.stringify(check)}).getAttribute('aria-busy')==='false'`,
+    );
+    assert.ok(!(await text()).includes("Starting workspace"));
+    assert.ok(!(await text()).includes("Retry request"));
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureReleaseAdmissionStatus === 'function'",
+    );
+    if (state.startsWith("waiting-error")) {
+      // A successful concurrent poll can clear the stale receipt while the
+      // explicitly requested status GET still has not settled.
+      if (state === "waiting-error-away")
+        await focus(page, "#fixture-other-control");
+      await page.evaluate("window.fixtureRecoverAdmissionStatus()");
+      await bodyContains(page, "Retry request");
+      const waitingActions = `${notice} button`;
+      assert.equal(
+        await page.evaluate(
+          `Array.from(document.querySelectorAll(${JSON.stringify(waitingActions)})).every(button=>button.disabled)`,
+        ),
+        true,
+        "All mutations disabled until the explicit read settles",
+      );
+      await page.evaluate(
+        `Array.from(document.querySelectorAll(${JSON.stringify(waitingActions)})).forEach(button=>button.click())`,
+      );
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+        ),
+        0,
+      );
+    }
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(`!document.querySelector(${JSON.stringify(check)})`);
+    if (state === "reserved-error") {
+      await bodyContains(page, "Starting workspace");
+      equal(
+        await page.evaluate(
+          "!!document.querySelector('#fixture-composer-notices [data-chat-notice]')",
+        ),
+        false,
+      );
+    } else if (state.startsWith("waiting-error")) {
+      await bodyContains(page, "Queue position: 2");
+      await bodyContains(page, "Retry request");
+      await page.wait(
+        `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).every(button=>!button.disabled)`,
+      );
+      assert.equal(
+        await page.evaluate(
+          state === "waiting-error-away"
+            ? "document.activeElement===document.querySelector('#fixture-other-control')"
+            : "document.activeElement?.textContent.trim()==='Retry request'",
+        ),
+        true,
+        "Restore keyboard focus only when the removed status button owned it",
+      );
+    } else {
+      await bodyContains(page, "Workspace needs verification");
+      assert.ok(!(await text()).includes("Retry request"));
+    }
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
   } else if (state === "waiting") {
     await bodyContains(page, "Queue position: 2");
     await clickNoticeAction("Cancel");
@@ -1643,7 +1761,53 @@ async function usageCheckRepair(page, viewport, _theme, state, name) {
     true,
   );
   await capture(page, name);
+  const requestCount = () =>
+    page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='fetch'&&c[1]==='/api/models').length",
+    );
+  const initialRequests = await requestCount();
+  await focus(page, ".sable-cmp-card [data-chat-notice] button");
+  await press(page, "Enter");
+  await page.wait("typeof window.fixtureReleaseUsage === 'function'");
+  await bodyContains(page, "Checking…");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-disabled') === 'true'",
+  );
+  equal(
+    await page.evaluate(
+      "document.activeElement === document.querySelector('.sable-cmp-card [data-chat-notice] button')",
+    ),
+    true,
+    "Keyboard focus retained while checking",
+  );
+  assert.ok(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card [data-chat-notice]').getBoundingClientRect().height <= 40 && document.documentElement.scrollWidth <= innerWidth",
+    ),
+    "Pending status remains compact",
+  );
+  await press(page, "Enter");
+  await page.evaluate(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').click()",
+  );
+  equal(
+    await requestCount(),
+    initialRequests + 1,
+    "One in-flight status check",
+  );
+  await page.evaluate("window.fixtureReleaseUsage()");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-disabled') === 'false'",
+  );
+  await bodyContains(page, "Usage check unavailable");
+  equal(
+    await requestCount(),
+    initialRequests + 1,
+    "No extra manual request after failure",
+  );
   await activate(page, byText("button", "Retry"));
+  await page.wait("typeof window.fixtureReleaseUsage === 'function'");
+  await page.evaluate("window.fixtureReleaseUsage()");
   await page.wait(
     "!document.body.innerText.includes('Usage check unavailable')",
   );
@@ -3424,7 +3588,10 @@ try {
         "reserved-awaiting",
         "reserved-error",
         "waiting",
+        "waiting-error",
+        "waiting-error-away",
         "uncertain",
+        "uncertain-error",
         "limits",
         "readonly-limits",
         "unowned-limits",

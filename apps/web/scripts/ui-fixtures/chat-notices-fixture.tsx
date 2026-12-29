@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import {
@@ -6,7 +7,10 @@ import {
   ChatTransportNotice,
 } from "@/components/chat/chat-runtime-notices";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
-import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
+import {
+  resolveChatWorkspaceActivity,
+  resolveChatWorkspaceAdmissionPresentation,
+} from "@/components/sandbox/workspace-admission-presentation";
 import type { WorkspaceAdmission } from "@/components/sandbox/sandbox-admission-client";
 
 import {
@@ -57,24 +61,47 @@ export function ChatNoticesFixture({
     "reserved-awaiting",
     "reserved-error",
     "waiting",
+    "waiting-error",
+    "waiting-error-away",
     "uncertain",
+    "uncertain-error",
   ].includes(state);
   const awaitingInput = state === "reserved-awaiting";
   const workspaceState =
     state.startsWith("reserved") ||
-    state === "waiting" ||
-    state === "uncertain";
+    state.startsWith("waiting") ||
+    state.startsWith("uncertain");
   const admission = workspaceState
-    ? state === "waiting"
+    ? state.startsWith("waiting")
       ? { ...reserved, status: "waiting" as const, position: 2 }
-      : state === "uncertain"
+      : state.startsWith("uncertain")
         ? { ...reserved, status: "uncertain" as const }
         : reserved
     : null;
+  const [statusRecovered, setStatusRecovered] = useState(false);
+  const statusChecks = useRef(0);
   const statusError =
-    state === "reserved-error"
+    (state.endsWith("-error") || state === "waiting-error-away") &&
+    !statusRecovered
       ? "Workspace status could not be checked."
       : null;
+  const checkStatus = async () => {
+    statusChecks.current += 1;
+    record("check-admission-status");
+    await new Promise<void>((resolve) => {
+      Object.assign(window, {
+        fixtureRecoverAdmissionStatus: () => setStatusRecovered(true),
+        fixtureReleaseAdmissionStatus: () => {
+          Object.assign(window, {
+            fixtureReleaseAdmissionStatus: undefined,
+            fixtureRecoverAdmissionStatus: undefined,
+          });
+          resolve();
+        },
+      });
+    });
+    if (statusChecks.current > 1) setStatusRecovered(true);
+  };
   const presentation = resolveChatWorkspaceAdmissionPresentation({
     admission,
     hasLiveTranscriptLine: active,
@@ -164,9 +191,12 @@ export function ChatNoticesFixture({
           showStopNoticeAction={state !== "unowned-limits"}
           isStreaming={active}
           lastSendTimestamp={Date.now() - 22_000}
-          workspaceStatusMessage={
-            presentation.startingInTranscript ? "Starting workspace" : "Working"
-          }
+          workspaceStatusMessage={resolveChatWorkspaceActivity(
+            presentation,
+            state.endsWith("-error") || state === "waiting-error-away"
+              ? "Starting workspace"
+              : "Working",
+          )}
           workspaceStarting={presentation.startingInTranscript}
           isAwaitingInput={awaitingInput}
         />
@@ -180,6 +210,7 @@ export function ChatNoticesFixture({
             cancelError={null}
             cancelling={false}
             onCancel={() => record("cancel")}
+            onCheckStatus={checkStatus}
             onRetry={(queueId) => record("retry-admission", queueId)}
           />
         )}
@@ -190,6 +221,11 @@ export function ChatNoticesFixture({
           />
         )}
         {state === "reconnecting" && <ChatReconnectNotice />}
+        {state === "waiting-error-away" && (
+          <button id="fixture-other-control" type="button">
+            Other control
+          </button>
+        )}
         <div className="sable-cmp-card overflow-hidden">
           {state === "gate" && (
             <ChatComposerGateNotice

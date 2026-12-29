@@ -96,6 +96,7 @@ export function StartVmButton({
         cancelling={admissionState.cancelling}
         cancelError={admissionState.cancelError}
         onCancel={() => void admissionState.cancel()}
+        onCheckStatus={() => admissionState.refresh()}
         retrying={starting}
         onRetry={(queueId) => {
           if (

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { resolveChatWorkspaceAdmissionPresentation } from "./workspace-admission-presentation";
+import {
+  resolveChatWorkspaceActivity,
+  resolveChatWorkspaceAdmissionPresentation,
+} from "./workspace-admission-presentation";
 import type { WorkspaceAdmission } from "./sandbox-admission-client";
 
 const reserved: WorkspaceAdmission = {
@@ -31,6 +34,31 @@ describe("workspace admission placement", () => {
       startingInTranscript: false,
       showAdmissionNotice: false,
     });
+  });
+
+  test("the explicit admission notice suppresses retained stream setup copy", () => {
+    const stale = resolveChatWorkspaceAdmissionPresentation({
+      ...healthy,
+      statusError: "Could not refresh",
+    });
+    expect(resolveChatWorkspaceActivity(stale, "Starting workspace")).toBe(
+      "Working",
+    );
+    expect(
+      resolveChatWorkspaceActivity(
+        resolveChatWorkspaceAdmissionPresentation(healthy),
+        "Old setup",
+      ),
+    ).toBe("Starting workspace");
+    expect(
+      resolveChatWorkspaceActivity(
+        resolveChatWorkspaceAdmissionPresentation({
+          ...healthy,
+          admission: null,
+        }),
+        "Preparing files",
+      ),
+    ).toBe("Preparing files");
   });
 
   test.each([

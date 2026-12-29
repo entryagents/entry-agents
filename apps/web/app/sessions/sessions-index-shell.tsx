@@ -686,9 +686,7 @@ export function SessionsIndexShell() {
                     transient={composerGate.transient}
                     onRetry={
                       freeTierGate || composerGate.transient
-                        ? () => {
-                            void globalMutate("/api/models");
-                          }
+                        ? () => globalMutate("/api/models")
                         : undefined
                     }
                     onViewOptions={

@@ -1,6 +1,7 @@
 "use client";
 
 import { Info, Loader2, Lock, RefreshCw } from "lucide-react";
+import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { toFriendlyChatErrorText } from "@/lib/chat/friendly-error";
 import { ChatNotice, chatNoticeActionClass } from "./chat-notice";
@@ -58,10 +59,25 @@ export function ChatComposerGateNotice({
 }: {
   reason: string | null;
   transient?: boolean;
-  onRetry?: () => void;
+  onRetry?: () => Promise<unknown>;
   onViewOptions?: () => void;
   onSwitchToFreeModel?: () => void;
 }) {
+  const checkingRef = useRef(false);
+  const [checking, setChecking] = useState(false);
+  const retry = async () => {
+    if (!onRetry || checkingRef.current) return;
+    checkingRef.current = true;
+    setChecking(true);
+    try {
+      await onRetry();
+    } catch {
+      // Keep the existing gate. Only a verified status response can clear it.
+    } finally {
+      checkingRef.current = false;
+      setChecking(false);
+    }
+  };
   return (
     <ChatNotice
       inline
@@ -74,10 +90,16 @@ export function ChatComposerGateNotice({
             {onRetry && (
               <button
                 type="button"
-                onClick={onRetry}
-                className={cn(chatNoticeActionClass, transient && "min-h-7")}
+                onClick={() => void retry()}
+                aria-disabled={checking}
+                aria-busy={checking}
+                className={cn(
+                  chatNoticeActionClass,
+                  transient && "min-h-7",
+                  checking && "pointer-events-none opacity-50",
+                )}
               >
-                {transient ? "Retry" : "Retry status"}
+                {checking ? "Checking…" : transient ? "Retry" : "Retry status"}
               </button>
             )}
             {onViewOptions && (
