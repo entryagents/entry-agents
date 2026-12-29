@@ -52,6 +52,7 @@ interface TestSessionRecord {
   updatedAt?: Date;
   snapshotUrl?: string;
   snapshotCreatedAt?: Date;
+  snapshotSizeBytes?: number;
   vercelProjectId: string | null;
   vercelProjectName: string | null;
   vercelTeamId: string | null;
@@ -108,6 +109,9 @@ const execCalls: Array<{ command: string; cwd: string; timeoutMs: number }> =
 const dotenvSyncCalls: Array<Record<string, unknown>> = [];
 const stopCalls: string[] = [];
 const restoreCalls: unknown[] = [];
+const archivePreflightCalls: unknown[] = [];
+let archiveAvailable = true;
+let restoreFailure: "empty" | "download" | "checksum" | "extract" | null = null;
 let allUserSessions: TestSessionRecord[] = [];
 let busyRows: Array<{
   sessionId: string;
@@ -279,8 +283,14 @@ mock.module("@/lib/billing/credit-ledger", () => ({
 }));
 mock.module("@/lib/sandbox/r2-sandbox-io", () => ({
   ...realR2SandboxIO,
+  checkRecordedR2Archive: async (params: unknown) => {
+    archivePreflightCalls.push(params);
+    return { available: archiveAvailable };
+  },
   restoreSandboxWorkspaceFromR2: async (params: unknown) => {
     restoreCalls.push(params);
+    if (restoreFailure === "empty") return { restored: false, bytes: 0 };
+    if (restoreFailure) throw new Error(`fixture ${restoreFailure} failure`);
     return { restored: true, bytes: 100 };
   },
 }));
@@ -644,6 +654,9 @@ describe("/api/sandbox lifecycle kicks", () => {
     dotenvSyncCalls.length = 0;
     stopCalls.length = 0;
     restoreCalls.length = 0;
+    archivePreflightCalls.length = 0;
+    archiveAvailable = true;
+    restoreFailure = null;
     allUserSessions = [];
     busyRows = [];
     archiveDuringProvisioning = false;
@@ -1000,6 +1013,96 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(stopCalls).toHaveLength(0);
     expect(sessionRecord.sandboxState?.machineId).toBe("new-owner-vm");
   });
+  function setRecordedArchive() {
+    sessionRecord.sandboxState = null;
+    sessionRecord.snapshotUrl =
+      "r2:workspaces/user-1/sessions/session-1/verified/previous/archive.tar.gz#sha256=" +
+      "a".repeat(64);
+    sessionRecord.snapshotCreatedAt = new Date();
+    sessionRecord.snapshotSizeBytes = 100;
+    return sessionRecord.snapshotUrl;
+  }
+
+  test("missing recorded archive never allocates or reserves a replacement", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    const snapshotUrl = setRecordedArchive();
+    archiveAvailable = false;
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Saved workspace could not be restored");
+    expect(archivePreflightCalls).toEqual([
+      {
+        snapshotUrl,
+        expectedUserId: sessionRecord.userId,
+        expectedBytes: 100,
+      },
+    ]);
+    expect(queueRows).toHaveLength(0);
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toEqual([]);
+    expect(restoreCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.snapshotUrl).toBe(snapshotUrl);
+  });
+
+  test.each(["empty", "download", "checksum", "extract"] as const)(
+    "recorded archive %s after creation preserves candidate receipt and refuses a duplicate",
+    async (failure) => {
+      const { provisionSessionSandbox } =
+        await import("@/lib/sandbox/provisioning");
+      const snapshotUrl = setRecordedArchive();
+      restoreFailure = failure;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("Saved workspace could not be restored");
+      const row = queueRows[0]!;
+      expect(queueRows).toHaveLength(1);
+      expect(row.status).toBe("uncertain");
+      expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+      const receipt = dispatchReceipts.get(row.id);
+      expect(receipt).toEqual({
+        phase: "candidate-returned",
+        machineId: `vm-${connectConfigs[0]?.state.machineName}`,
+      });
+      expect(restoreCalls).toHaveLength(1);
+      expect(archivePreflightCalls).toHaveLength(1);
+      expect(connectConfigs).toHaveLength(1);
+      expect(updateCalls).toHaveLength(0);
+      expect(kickCalls).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+      expect(sessionRecord.snapshotUrl).toBe(snapshotUrl);
+      expect(sessionRecord.snapshotSizeBytes).toBe(100);
+      expect(sessionRecord.sandboxState).toBeNull();
+      restoreFailure = null;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toBeInstanceOf(SandboxAdmissionRecoveryRequiredError);
+      expect(connectConfigs).toHaveLength(1);
+      expect(restoreCalls).toHaveLength(1);
+      expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+      expect(dispatchReceipts.get(row.id)).toEqual(receipt);
+      expect(queueRows).toHaveLength(1);
+      expect(updateCalls).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+    },
+  );
+
+  test("healthy recorded archive publishes only after successful restore", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    const snapshotUrl = setRecordedArchive();
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(archivePreflightCalls).toHaveLength(1);
+    expect(restoreCalls).toHaveLength(1);
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
+    expect(queueRows).toHaveLength(0);
+    expect(updateCalls[0]?.patch.snapshotUrl).toBe(snapshotUrl);
+    expect(updateCalls[0]?.patch.sandboxState).toMatchObject({
+      machineId: `vm-${connectConfigs[0]?.state.machineName}`,
+    });
+  });
+
   test("new provider candidate records exact receipt but cannot publish after ownership changes", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");
