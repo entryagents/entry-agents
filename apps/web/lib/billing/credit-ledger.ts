@@ -6,6 +6,10 @@ import { db } from "@/lib/db/client";
 import { billingUsageEvents, creditTransactions, users } from "@/lib/db/schema";
 import { lotKindForTransaction } from "./credit-lot-policy";
 import {
+  assertLegacyMainStepFamilyUnclaimedTx,
+  sharedCreditHoldAuthorityReady,
+} from "./shared-credit-hold-authority";
+import {
   addLot,
   expirePlanLots,
   prepareLots,
@@ -752,6 +756,15 @@ export async function recordBillableUsage(
     // Lock the user row before touching billing_usage_events so parallel
     // charges cannot deadlock upgrading a shared FK lock.
     await prepareLots(tx, userId);
+    // Hard-off: current legacy billing is unchanged. Future coordinated
+    // cutover must retain deferred evidence rather than charge this family twice.
+    if (sharedCreditHoldAuthorityReady()) {
+      await assertLegacyMainStepFamilyUnclaimedTx(
+        tx,
+        userId,
+        opts.billingReference,
+      );
+    }
     const [inserted] = await tx
       .insert(billingUsageEvents)
       .values({
