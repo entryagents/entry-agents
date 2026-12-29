@@ -31,8 +31,8 @@ const SECTIONS = [
     body: "You are responsible for activity initiated through your authenticated Entry Agents account and any connected GitHub, Vercel, or third-party integrations you authorize inside your sessions.",
   },
   {
-    heading: "2. Subscriptions, credits, and usage limits",
-    body: "Entry Agents offers a Free tier ($0.50 starter credit) as well as weekly and monthly paid plans (Sprint, Builder, and Scale) and never-expiring Extra Credits. Plan credits cover model usage at published rates plus included cloud workspace hours, with additional VM compute drawing from your available credit balance. Usage exceeding active plan limits or credit balances may be paused until replenished or renewed.",
+    heading: "2. Passes, credits, and usage limits",
+    body: "Entry Agents offers a permanent Free tier with a one-time $0.50 starter credit, one-time paid passes (Sprint, Builder, and Scale), and never-expiring Extra Credits. Weekly passes last seven days and monthly passes last one UTC calendar month from activation. Paid passes do not renew automatically, and unused paid-pass credits expire when the pass ends. Plan credits cover model usage at published rates plus included cloud workspace hours, with additional VM compute drawing from your available credit balance. Usage exceeding active plan limits or credit balances may be paused until credits are replenished or a new pass is purchased.",
   },
   {
     heading: "3. Code ownership and output review",
@@ -60,7 +60,7 @@ export default function TermsPage() {
         </h1>
         <p className="mt-4 max-w-[64ch] text-pretty text-base leading-relaxed text-(--l-fg-2)">
           These terms describe the baseline rules for using Entry Agents
-          workspaces, subscription credits, and connected developer tools.
+          workspaces, credits, and connected developer tools.
         </p>
 
         <div className="mt-12 space-y-4 border-t border-(--l-border) pt-10">
