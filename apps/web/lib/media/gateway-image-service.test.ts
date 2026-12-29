@@ -29,6 +29,8 @@ let unknownCalls = 0;
 let verifiedCalls = 0;
 let receiptFailure = false;
 let settlementFailure = false;
+let settlementRecovered = false;
+let recoveryCalls = 0;
 let storageFailure = false;
 let attachedCalls = 0;
 let claimAllowed = true;
@@ -71,6 +73,19 @@ mock.module("./image-dispatch-store", () => ({
     attachedCalls++;
     return true;
   },
+  readSettledImageDispatch: async (
+    selectedClaim: ImageClaim,
+    receipt: string,
+    costMicros: number,
+    pointer: unknown,
+  ) => {
+    recoveryCalls++;
+    expect(selectedClaim).toMatchObject(claim);
+    expect(receipt).toBe("fixture-receipt-20261227");
+    expect(costMicros).toBe(24720);
+    expect(pointer).toEqual({ key: "fixture", sha256: "fixture", bytes: 12 });
+    return settlementRecovered ? { balanceCents: 8, duplicate: true } : null;
+  },
   settleImageDispatch: async (
     _claim: unknown,
     _receipt: string,
@@ -104,6 +119,8 @@ beforeEach(() => {
   verifiedCalls = 0;
   receiptFailure = false;
   settlementFailure = false;
+  settlementRecovered = false;
+  recoveryCalls = 0;
   storageFailure = false;
   attachedCalls = 0;
   claimAllowed = true;
@@ -203,6 +220,8 @@ test("valid claimed callback reaches the real gateway parser and settles once be
   expect(gatewayCalls).toBe(1);
   expect(verifiedCalls).toBe(1);
   expect(settledCalls).toBe(1);
+  expect(recoveryCalls).toBe(0);
+  expect(onSettled).toHaveBeenCalledTimes(1);
   expect(onSettled).toHaveBeenCalledWith(24720, 10);
   expect(unknownCalls).toBe(0);
 });
@@ -226,13 +245,36 @@ test("gateway failure records unknown, never settles, never retries provider or 
 test("DB acknowledgement retries only DB, no additional provider dispatch and no result on failure", async () => {
   enabled = true;
   settlementFailure = true;
-  const ctx = await context();
+  const onSettled = mock(() => {});
+  const ctx = await context(true, onSettled);
   await expect(ctx!.generate(input)).rejects.toThrow("image_unavailable");
   expect(gatewayCalls).toBe(1);
   expect(verifiedCalls).toBe(1);
   expect(attachedCalls).toBe(3);
   expect(settledCalls).toBe(3);
+  expect(recoveryCalls).toBe(1);
+  expect(onSettled).not.toHaveBeenCalled();
   expect(unknownCalls).toBe(1);
+});
+test("lost settlement acknowledgements recover the exact paid image once without a new dispatch", async () => {
+  enabled = true;
+  settlementFailure = true;
+  settlementRecovered = true;
+  const onSettled = mock(() => {});
+  const ctx = await context(true, onSettled);
+  const result = await ctx!.generate(input);
+  expect(result).toMatchObject({
+    costUsd: 0.02472,
+    model: model.id,
+    url: `/api/media/generated-images/${claim.id}`,
+  });
+  expect(gatewayCalls).toBe(1);
+  expect(verifiedCalls).toBe(1);
+  expect(settledCalls).toBe(3);
+  expect(recoveryCalls).toBe(1);
+  expect(onSettled).toHaveBeenCalledTimes(1);
+  expect(onSettled).toHaveBeenCalledWith(24720, 8);
+  expect(unknownCalls).toBe(0);
 });
 test("disable after capability creation or unsupported aspect blocks prior to claim/dispatch", async () => {
   enabled = true;
