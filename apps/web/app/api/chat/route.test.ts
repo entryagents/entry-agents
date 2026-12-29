@@ -100,6 +100,9 @@ const createChatMessageIfNotExistsSpy = mock(async ({ id }: { id: string }) => {
   routeEvents.push("persist-user");
   return { id };
 });
+const upsertChatMessageScopedSpy = mock(async (_data: unknown) => ({
+  status: "inserted" as const,
+}));
 const touchChatSpy = mock(async () => {
   routeEvents.push("touch-chat");
 });
@@ -230,7 +233,7 @@ mock.module("@/lib/db/sessions", () => ({
   updateChatAssistantActivity: async () => {},
   updateSession: async (_sessionId: string, patch: Record<string, unknown>) =>
     patch,
-  upsertChatMessageScoped: async () => ({ status: "inserted" as const }),
+  upsertChatMessageScoped: upsertChatMessageScopedSpy,
   setChatRunStatus: async (
     _chatId: string,
     status: string,
@@ -341,6 +344,7 @@ describe("/api/chat route", () => {
     claimChatActiveStreamIdSpy.mockClear();
     compareAndSetChatActiveStreamIdSpy.mockClear();
     createChatMessageIfNotExistsSpy.mockClear();
+    upsertChatMessageScopedSpy.mockClear();
     touchChatSpy.mockClear();
     isFirstChatMessageSpy.mockClear();
     updateChatSpy.mockClear();
@@ -475,6 +479,68 @@ describe("/api/chat route", () => {
     expect(routeEvents.indexOf("start-workflow")).toBeGreaterThan(
       routeEvents.indexOf("persist-user"),
     );
+  });
+
+  test("browser terminal provenance cannot enter assistant persistence or workflow history", async () => {
+    const { POST } = await routeModulePromise;
+    const text = "This is real, visible assistant text.";
+    const receipt = { id: "claimed-run:setup-error", text };
+    const tool = {
+      type: "tool-ask_user_question",
+      toolCallId: "call",
+      state: "output-available",
+      input: {},
+      output: "Answer",
+    };
+    const historical = {
+      id: "user-1",
+      role: "user",
+      parts: [{ type: "text", text: "Prompt" }],
+    };
+    const assistant = {
+      id: "assistant-1",
+      role: "assistant",
+      metadata: {
+        turnError: text,
+        syntheticTerminalText: receipt,
+        modelId: "model",
+      },
+      parts: [
+        tool,
+        {
+          type: "text",
+          text,
+          providerMetadata: {
+            entryTerminalNotice: { id: receipt.id },
+            other: { safe: true },
+          },
+        },
+      ],
+    };
+    const response = await POST(
+      createRequest(
+        JSON.stringify({
+          sessionId: "session-1",
+          chatId: "chat-1",
+          messages: [historical, assistant],
+        }),
+      ),
+    );
+    expect(response.ok).toBe(true);
+    const expected = {
+      ...assistant,
+      metadata: { turnError: text, modelId: "model" },
+      parts: [
+        tool,
+        { type: "text", text, providerMetadata: { other: { safe: true } } },
+      ],
+    };
+    expect(upsertChatMessageScopedSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ parts: expected }),
+    );
+    expect(startCalls[0]?.[1]).toEqual([
+      expect.objectContaining({ messages: [historical, expected] }),
+    ]);
   });
 
   test("defers maxSteps to the verified server plan limit", async () => {

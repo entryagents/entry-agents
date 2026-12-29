@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+} from "@/lib/chat/synthetic-terminal-text";
 import { isLeadIn, leadTitle } from "./lead-in";
 import {
   buildAssistantTurnFlow,
@@ -269,9 +273,15 @@ describe("Sable 1:1 tool-call grouping & checkpoint flow", () => {
 describe("shared stop-notice presentation", () => {
   test("error-only server text renders only in metadata stop card, preserving original message", () => {
     const text = "Could not create the workspace.";
+    const receipt = createSyntheticTerminalTextReceipt(
+      "fixture",
+      "setup-error",
+      text,
+    );
+    const part = syntheticTerminalTextPart(receipt);
     const message = {
-      ...makeMessage([{ type: "text", text }]),
-      metadata: { turnError: text },
+      ...makeMessage([part]),
+      metadata: { turnError: text, syntheticTerminalText: receipt },
     };
     const result = buildAssistantTurnFlow(message, false);
     expect(result.flow.filter((chunk) => chunk.kind === "text")).toHaveLength(
@@ -281,7 +291,7 @@ describe("shared stop-notice presentation", () => {
       text,
       isHardError: true,
     });
-    expect(message.parts).toEqual([{ type: "text", text }]);
+    expect(message.parts).toEqual([part]);
   });
   test("ambiguous multi-part history preserves all text, tool output and original indices", () => {
     const error = "Workspace failed.";
@@ -310,12 +320,133 @@ describe("shared stop-notice presentation", () => {
     expect(prose[1]).toMatchObject({ partIndex: 1, part: { text: error } });
     expect(message.parts).toHaveLength(3);
   });
+  test.each([
+    [
+      "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.",
+      "Step limit reached",
+      false,
+    ],
+    [
+      "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.",
+      "Model request interrupted",
+      true,
+    ],
+    [
+      "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.",
+      "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.",
+      true,
+    ],
+  ] as const)(
+    "canonical tool-only terminal text is displayed once without losing original work: %s",
+    (error, title, isHardError) => {
+      const tool = toolPart(
+        "tool-read",
+        "saved-read",
+        "output-available",
+        { filePath: "app.ts" },
+        { ok: true },
+      );
+      const reasoning = {
+        type: "reasoning" as const,
+        text: "Saved reasoning",
+        state: "done" as const,
+      };
+      const receipt = createSyntheticTerminalTextReceipt(
+        "fixture",
+        "setup-error",
+        error,
+      );
+      const parts: WebAgentUIMessage["parts"] = [
+        reasoning,
+        tool,
+        { type: "text", text: "  " },
+        syntheticTerminalTextPart(receipt),
+      ];
+      const message = {
+        ...makeMessage(parts),
+        metadata: { turnError: error, syntheticTerminalText: receipt },
+      };
+      expect(
+        resolveTurnStopNotice(message.metadata, false, message.parts),
+      ).toMatchObject({ text: title, isHardError, syntheticPartIndex: 3 });
+      const flow = buildAssistantTurnFlow(message, false);
+      expect(flow.flow.filter((chunk) => chunk.kind === "text")).toHaveLength(
+        0,
+      );
+      expect(flow.totalSteps).toBe(1);
+      expect(message.parts).toEqual(parts);
+      expect(message.parts[1]).toBe(tool);
+      expect(
+        buildAssistantTurnFlow(message, true).flow.some(
+          (chunk) => chunk.kind === "text",
+        ),
+      ).toBe(true);
+      expect(
+        resolveTurnStopNotice(message.metadata, true, message.parts),
+      ).toBeNull();
+      // This could be real assistant work with matching wording. Keep it.
+      for (const ambiguous of [
+        [
+          { type: "text" as const, text: "Prior answer" },
+          tool,
+          { type: "text" as const, text: error },
+        ],
+        [{ type: "text" as const, text: error }, tool],
+        [tool, { type: "text" as const, text: error }],
+        [
+          tool,
+          { type: "text" as const, text: error },
+          { type: "text" as const, text: error },
+        ],
+      ]) {
+        const prior = { ...message, parts: ambiguous };
+        expect(
+          resolveTurnStopNotice(prior.metadata, false, prior.parts)
+            ?.syntheticPartIndex,
+        ).toBeUndefined();
+        expect(
+          buildAssistantTurnFlow(prior, false).flow.some(
+            (chunk) => chunk.kind === "text",
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+  test("an arbitrary matching tail is not a proven canonical server notice", () => {
+    const text = "Not a known error";
+    const message = {
+      ...makeMessage([
+        toolPart("tool-read", "opaque-1", "output-available", {
+          filePath: "a",
+        }),
+        { type: "text", text },
+      ]),
+      metadata: { turnError: text },
+    };
+    expect(
+      resolveTurnStopNotice(message.metadata, false, message.parts)
+        ?.syntheticPartIndex,
+    ).toBeUndefined();
+    expect(
+      buildAssistantTurnFlow(message, false).flow.some(
+        (chunk) => chunk.kind === "text",
+      ),
+    ).toBe(true);
+  });
   test("typed empty setup notices appear once without losing prior real work", () => {
     const source =
       "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.";
+    const receipt = createSyntheticTerminalTextReceipt(
+      "fixture",
+      "setup-blocked",
+      source,
+    );
     const message = {
-      ...makeMessage([{ type: "text", text: source }]),
-      metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" as const },
+      ...makeMessage([syntheticTerminalTextPart(receipt)]),
+      metadata: {
+        turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" as const,
+        syntheticTerminalText: receipt,
+      },
     };
     const notice = resolveTurnStopNotice(
       message.metadata,
@@ -326,13 +457,23 @@ describe("shared stop-notice presentation", () => {
       text: "5-hour limit reached",
       isHardError: false,
       action: "usage",
-      duplicateText: source,
+      syntheticPartIndex: 0,
     });
     expect(
       buildAssistantTurnFlow(message, false).flow.filter(
         (chunk) => chunk.kind === "text",
       ),
     ).toHaveLength(0);
+    const legacy = {
+      ...message,
+      parts: [{ type: "text" as const, text: source }],
+      metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" as const },
+    };
+    expect(
+      buildAssistantTurnFlow(legacy, false).flow.some(
+        (chunk) => chunk.kind === "text",
+      ),
+    ).toBe(true);
     const retained = {
       ...makeMessage([
         { type: "text", text: "Completed the first change." },
@@ -398,7 +539,7 @@ describe("shared stop-notice presentation", () => {
       detail: "Retry when capacity is available.",
       isHardError: false,
     });
-    expect(notice?.duplicateText).toBeUndefined();
+    expect(notice?.syntheticPartIndex).toBeUndefined();
     const result = buildAssistantTurnFlow(message, false);
     expect(result.flow.filter((chunk) => chunk.kind === "text")).toHaveLength(
       2,

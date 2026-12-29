@@ -27,6 +27,7 @@ import { withSseHeartbeat } from "@/lib/chat/sse-heartbeat";
 import { verifyRunState } from "@/lib/workflow-run-recovery";
 import { resolveFollowUpConstraints } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import { stripBrowserSyntheticTerminalReceipt } from "@/lib/chat/synthetic-terminal-text";
 import {
   requireAuthenticatedUser,
   requireOwnedSessionChat,
@@ -77,7 +78,9 @@ export async function POST(req: Request) {
     return parsedBody.response;
   }
 
-  const { messages } = parsedBody.body;
+  const messages = parsedBody.body.messages.map(
+    stripBrowserSyntheticTerminalReceipt,
+  );
 
   // 2. Require sessionId and chatId to ensure sandbox ownership verification
   const chatIdentifiers = requireChatIdentifiers(parsedBody.body);

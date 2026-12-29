@@ -1108,6 +1108,71 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   } else if (state === "uncertain") {
     await bodyContains(page, "Workspace needs verification");
     assert.ok(!(await text()).includes("Retry request"));
+  } else if (state.endsWith("terminal-stops")) {
+    await bodyContains(page, "Prior answer is still here.");
+    await bodyContains(page, "Step limit reached");
+    await bodyContains(page, "Model request interrupted");
+    await bodyContains(page, "Send a follow-up or switch models.");
+    const rendered = await text();
+    equal(rendered.split("Step limit reached").length - 1, 2);
+    equal(rendered.split("Model request interrupted").length - 1, 2);
+    assert.ok(
+      !rendered.includes("This turn reached its step limit before finishing."),
+    );
+    equal(
+      rendered.split("The model request was interrupted before finishing.")
+        .length - 1,
+      1,
+      "Real matching model prose is preserved; marked synthetic copy is absent",
+    );
+    assert.ok(
+      await page.evaluate(
+        `document.querySelector('[data-find-msg-id="fixture-real-output"]').innerText.includes('The model request was interrupted before finishing.')`,
+      ),
+    );
+    assert.equal(
+      await page.evaluate(
+        "document.querySelectorAll('#fixture-transcript [data-chat-notice]').length",
+      ),
+      4,
+    );
+    assert.equal(
+      await page.evaluate(
+        "document.querySelectorAll('#fixture-transcript [data-chat-notice] a[href^=\"/settings/\"]').length",
+      ),
+      0,
+    );
+    const work = '[data-find-msg-id="fixture-budget"] .sable-work-head';
+    const workButton = work + " button";
+    await page.wait(`document.querySelector(${JSON.stringify(workButton)})`);
+    assert.ok(
+      (
+        await page.evaluate(
+          `document.querySelector(${JSON.stringify(work)}).innerText`,
+        )
+      ).includes("3 steps"),
+    );
+    const explore = '[data-find-msg-id="fixture-budget"] .sable-explore-row';
+    if (
+      await page.evaluate(
+        `document.querySelector(${JSON.stringify(workButton)}).getAttribute('aria-expanded')==='false'`,
+      )
+    )
+      await activate(
+        page,
+        `document.querySelector(${JSON.stringify(workButton)})`,
+      );
+    await page.wait(`document.querySelector(${JSON.stringify(explore)})`);
+    await focus(page, explore);
+    await press(page, "Enter");
+    await bodyContains(page, "file-0.ts");
+    equal(
+      await page.evaluate(
+        `document.querySelector(${JSON.stringify(explore)}).getAttribute('aria-expanded')`,
+      ),
+      "true",
+      "Tool evidence stays expandable after a compact stop",
+    );
   } else if (["limits", "readonly-limits", "unowned-limits"].includes(state)) {
     await bodyContains(page, "Partial answer survives.");
     await bodyContains(page, "5-hour limit reached");
@@ -3595,6 +3660,8 @@ try {
         "limits",
         "readonly-limits",
         "unowned-limits",
+        "terminal-stops",
+        "readonly-terminal-stops",
         "recovery",
         "readonly-recovery",
         "transport",

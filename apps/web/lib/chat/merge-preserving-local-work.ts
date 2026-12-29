@@ -3,7 +3,7 @@ import {
   dedupeMessageList,
   dedupeMessageParts,
 } from "./dedupe-message-reasoning";
-import { isFriendlyChatErrorText } from "./friendly-error";
+import { resolveSyntheticTerminalTextIndex } from "./synthetic-terminal-text";
 
 /**
  * Merges server-authoritative messages with local client messages, guaranteeing
@@ -149,8 +149,10 @@ export function mergePreservingLocalWork(
 
       const serverIsErrorOnly =
         serverMsg.parts.length === 1 &&
-        serverMsg.parts[0]?.type === "text" &&
-        isFriendlyChatErrorText(serverMsg.parts[0].text ?? "");
+        resolveSyntheticTerminalTextIndex(
+          serverMsg.metadata,
+          serverMsg.parts,
+        ) === 0;
 
       const combinedParts = serverIsErrorOnly
         ? [...localMsg.parts, ...serverMsg.parts]

@@ -198,6 +198,13 @@ import {
   startNextQueuedWorkflowStep,
 } from "./chat-post-finish";
 import { dedupeMessageReasoning } from "@/lib/chat/dedupe-message-reasoning";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+  syntheticTerminalProviderMetadata,
+  stripSyntheticTerminalProviderMetadata,
+  type SyntheticTerminalTextReceipt,
+} from "@/lib/chat/synthetic-terminal-text";
 import { canonicalizeMessageParts } from "@/lib/chat/canonicalize-key-order";
 import { sanitizeMessageToolInputs } from "@/lib/chat/sanitize-tool-inputs";
 import {
@@ -663,9 +670,13 @@ const convertMessages = async (
             isFriendlyChatErrorText(part.text)
           ),
       );
-      return cleanedParts.length === msg.parts.length
+      const modelParts = cleanedParts.map(
+        stripSyntheticTerminalProviderMetadata,
+      );
+      return modelParts.length === msg.parts.length &&
+        modelParts.every((part, index) => part === msg.parts[index])
         ? msg
-        : { ...msg, parts: cleanedParts };
+        : { ...msg, parts: modelParts };
     });
   const modelMessages = await convertToModelMessages<WebAgentUIMessage>(
     dedupedMessages,
@@ -3060,13 +3071,21 @@ export async function runAgentWorkflow(options: Options) {
       // metadata. A new empty turn gets the notice as its only text.
       const hasPriorParts = pendingAssistantResponse.parts.length > 0;
       const blockedCode = modelRuntime.blockedCode ?? "SETUP_BLOCKED";
+      const setupReceipt = hasPriorParts
+        ? null
+        : createSyntheticTerminalTextReceipt(
+            workflowRunId,
+            "setup-blocked",
+            notice,
+          );
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
-        parts: hasPriorParts
-          ? pendingAssistantResponse.parts
-          : [{ type: "text", text: notice }],
+        parts: setupReceipt
+          ? [syntheticTerminalTextPart(setupReceipt)]
+          : pendingAssistantResponse.parts,
         metadata: {
           ...pendingAssistantResponse.metadata,
+          syntheticTerminalText: setupReceipt,
           turnErrorCode: blockedCode,
           ...(hasPriorParts ? { turnError: notice } : {}),
         },
@@ -3076,6 +3095,7 @@ export async function runAgentWorkflow(options: Options) {
         notice,
         blockedCode,
         hasPriorParts,
+        setupReceipt,
       );
       const committed = await persistFinalAssistantMessage(
         options.chatId,
@@ -4099,18 +4119,32 @@ export async function runAgentWorkflow(options: Options) {
           : "SANDBOX_CAPACITY_UNAVAILABLE";
         const notice = workspaceStopNotice;
         const hasPriorParts = pendingAssistantResponse.parts.length > 0;
+        const setupReceipt = hasPriorParts
+          ? null
+          : createSyntheticTerminalTextReceipt(
+              workflowRunId,
+              "workspace-blocked",
+              notice,
+            );
         pendingAssistantResponse = {
           ...pendingAssistantResponse,
-          parts: hasPriorParts
-            ? pendingAssistantResponse.parts
-            : [{ type: "text", text: notice }],
+          parts: setupReceipt
+            ? [syntheticTerminalTextPart(setupReceipt)]
+            : pendingAssistantResponse.parts,
           metadata: {
             ...pendingAssistantResponse.metadata,
+            syntheticTerminalText: setupReceipt,
             turnErrorCode: code,
             ...(hasPriorParts ? { turnError: notice } : {}),
           },
         };
-        await sendSetupBlockedNotice(writable, notice, code, hasPriorParts);
+        await sendSetupBlockedNotice(
+          writable,
+          notice,
+          code,
+          hasPriorParts,
+          setupReceipt,
+        );
         await persistAssistantMessage(
           options.chatId,
           pendingAssistantResponse,
@@ -4933,17 +4967,25 @@ export async function runAgentWorkflow(options: Options) {
     const budgetNoticeNeedsText =
       exhaustedMaxSteps &&
       !extractPlainText(pendingAssistantResponse.parts).trim();
+    const budgetReceipt = budgetNoticeNeedsText
+      ? createSyntheticTerminalTextReceipt(
+          workflowRunId,
+          "step-budget",
+          stepBudgetNotice,
+        )
+      : null;
     if (exhaustedMaxSteps) {
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
-        parts: budgetNoticeNeedsText
+        parts: budgetReceipt
           ? [
               ...pendingAssistantResponse.parts,
-              { type: "text", text: stepBudgetNotice },
+              syntheticTerminalTextPart(budgetReceipt),
             ]
           : pendingAssistantResponse.parts,
         metadata: {
           ...pendingAssistantResponse.metadata,
+          syntheticTerminalText: budgetReceipt,
           turnError: stepBudgetNotice,
         },
       };
@@ -4953,17 +4995,26 @@ export async function runAgentWorkflow(options: Options) {
       managedMissingTerminalNotice &&
       !extractPlainText(pendingAssistantResponse.parts).trim(),
     );
+    const managedReceipt =
+      managedMissingTerminalNotice && managedMissingNoticeNeedsText
+        ? createSyntheticTerminalTextReceipt(
+            workflowRunId,
+            "managed-terminal",
+            managedMissingTerminalNotice,
+          )
+        : null;
     if (managedMissingTerminalNotice) {
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
-        parts: managedMissingNoticeNeedsText
+        parts: managedReceipt
           ? [
               ...pendingAssistantResponse.parts,
-              { type: "text", text: managedMissingTerminalNotice },
+              syntheticTerminalTextPart(managedReceipt),
             ]
           : pendingAssistantResponse.parts,
         metadata: {
           ...pendingAssistantResponse.metadata,
+          syntheticTerminalText: managedReceipt,
           turnError: managedMissingTerminalNotice,
         },
       };
@@ -5134,6 +5185,7 @@ export async function runAgentWorkflow(options: Options) {
         ...pendingAssistantResponse,
         metadata: {
           ...pendingAssistantResponse.metadata,
+          syntheticTerminalText: null,
           turnError: invalidReviewSubmissionNotice,
           ...(reviewSubmissionDiagnostic ? { reviewSubmissionDiagnostic } : {}),
         },
@@ -5173,6 +5225,7 @@ export async function runAgentWorkflow(options: Options) {
         writable,
         stepBudgetNotice,
         budgetNoticeNeedsText,
+        budgetReceipt,
       ).catch(() => {});
     }
 
@@ -5182,6 +5235,7 @@ export async function runAgentWorkflow(options: Options) {
         writable,
         managedMissingTerminalNotice,
         managedMissingNoticeNeedsText,
+        managedReceipt,
       ).catch(() => {});
     }
 
@@ -5360,6 +5414,16 @@ export async function runAgentWorkflow(options: Options) {
       const hasVisibleFailureContext = Boolean(
         extractPlainText(pendingAssistantResponse.parts).trim(),
       );
+      const failureReceipt =
+        !hasVisibleFailureContext &&
+        errorCategory !== "aborted" &&
+        errorCategory !== "durable_step_lost"
+          ? createSyntheticTerminalTextReceipt(
+              workflowRunId,
+              "setup-error",
+              errorText,
+            )
+          : null;
       if (!hasVisibleFailureContext && errorCategory !== "aborted") {
         // Keep already persisted reasoning/tool evidence, but a user with
         // no actual answer still needs a visible, durable error message.
@@ -5367,17 +5431,23 @@ export async function runAgentWorkflow(options: Options) {
           ...pendingAssistantResponse,
           parts: [
             ...pendingAssistantResponse.parts,
-            { type: "text", text: errorText },
+            failureReceipt
+              ? syntheticTerminalTextPart(failureReceipt)
+              : { type: "text", text: errorText },
           ],
           metadata: {
             ...pendingAssistantResponse.metadata,
+            syntheticTerminalText: failureReceipt,
             turnError: errorText,
           },
         };
         if (!streamClosed && errorCategory !== "durable_step_lost") {
-          await sendTextMessage(writable, "setup-error", errorText).catch(
-            () => {},
-          );
+          await sendTextMessage(
+            writable,
+            "setup-error",
+            errorText,
+            failureReceipt,
+          ).catch(() => {});
         }
       } else if (
         pendingAssistantResponse.parts.length > 0 &&
@@ -5387,6 +5457,7 @@ export async function runAgentWorkflow(options: Options) {
           ...pendingAssistantResponse,
           metadata: {
             ...pendingAssistantResponse.metadata,
+            syntheticTerminalText: null,
             turnError: errorText,
           },
         };
@@ -9749,6 +9820,7 @@ async function sendSetupBlockedNotice(
   notice: string,
   code: NonNullable<WebAgentUIMessage["metadata"]>["turnErrorCode"],
   hasPriorParts: boolean,
+  receipt: SyntheticTerminalTextReceipt | null,
 ) {
   "use step";
   const writer = writable.getWriter();
@@ -9757,12 +9829,19 @@ async function sendSetupBlockedNotice(
       type: "message-metadata",
       messageMetadata: {
         turnErrorCode: code,
+        syntheticTerminalText: receipt,
         ...(hasPriorParts ? { turnError: notice } : {}),
       },
     });
     if (!hasPriorParts) {
       const id = "setup-error";
-      await writer.write({ type: "text-start", id });
+      await writer.write({
+        type: "text-start",
+        id,
+        ...(receipt
+          ? { providerMetadata: syntheticTerminalProviderMetadata(receipt) }
+          : {}),
+      });
       await writer.write({ type: "text-delta", id, delta: notice });
       await writer.write({ type: "text-end", id });
     }
@@ -9775,17 +9854,24 @@ async function sendStepBudgetNotice(
   writable: Writable,
   notice: string,
   needsText: boolean,
+  receipt: SyntheticTerminalTextReceipt | null = null,
 ) {
   "use step";
   const writer = writable.getWriter();
   try {
     await writer.write({
       type: "message-metadata",
-      messageMetadata: { turnError: notice },
+      messageMetadata: { turnError: notice, syntheticTerminalText: receipt },
     });
     if (needsText) {
       const id = "step-budget-error";
-      await writer.write({ type: "text-start", id });
+      await writer.write({
+        type: "text-start",
+        id,
+        ...(receipt
+          ? { providerMetadata: syntheticTerminalProviderMetadata(receipt) }
+          : {}),
+      });
       await writer.write({ type: "text-delta", id, delta: notice });
       await writer.write({ type: "text-end", id });
     }
@@ -9794,11 +9880,27 @@ async function sendStepBudgetNotice(
   }
 }
 
-async function sendTextMessage(writable: Writable, id: string, text: string) {
+async function sendTextMessage(
+  writable: Writable,
+  id: string,
+  text: string,
+  receipt: SyntheticTerminalTextReceipt | null = null,
+) {
   "use step";
   const writer = writable.getWriter();
   try {
-    await writer.write({ type: "text-start", id });
+    if (receipt)
+      await writer.write({
+        type: "message-metadata",
+        messageMetadata: { turnError: text, syntheticTerminalText: receipt },
+      });
+    await writer.write({
+      type: "text-start",
+      id,
+      ...(receipt
+        ? { providerMetadata: syntheticTerminalProviderMetadata(receipt) }
+        : {}),
+    });
     await writer.write({ type: "text-delta", id, delta: text });
     await writer.write({ type: "text-end", id });
   } finally {

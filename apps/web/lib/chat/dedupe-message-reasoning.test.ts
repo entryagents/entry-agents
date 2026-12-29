@@ -5,6 +5,11 @@ import {
   dedupeMessageList,
 } from "./dedupe-message-reasoning";
 import type { WebAgentUIMessage } from "@/app/types";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+  resolveSyntheticTerminalTextIndex,
+} from "./synthetic-terminal-text";
 
 /** Helper to build a minimal assistant message with the given parts. */
 function msg(parts: WebAgentUIMessage["parts"]): WebAgentUIMessage {
@@ -264,11 +269,41 @@ describe("dedupeMessageParts", () => {
     ]);
 
     const result = dedupeMessageParts(message);
-    expect(result.parts).toHaveLength(3);
+    expect(result.parts).toHaveLength(4);
     expect(result.parts[0]?.type).toBe("reasoning");
     expect(result.parts[1]).toEqual(orphanedBash);
-    expect(result.parts[2]).toEqual(completedBash);
-    expect(result.metadata?.turnError).toBe(inlineSetupError.text);
+    expect(result.parts[2]).toEqual(inlineSetupError);
+    expect(result.parts[3]).toEqual(completedBash);
+    expect(result.metadata?.turnError).toBeUndefined();
+  });
+  test("keeps model text distinct from a matching explicitly marked terminal replay", () => {
+    const text =
+      "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.";
+    const receipt = createSyntheticTerminalTextReceipt(
+      "fixture",
+      "setup-error",
+      text,
+    );
+    const marked = syntheticTerminalTextPart(receipt);
+    const plain = { type: "text" as const, text };
+    const metadata = { turnError: text, syntheticTerminalText: receipt };
+    for (const parts of [
+      [marked, plain, marked],
+      [plain, marked, marked],
+    ]) {
+      const result = dedupeMessageParts({ ...msg(parts), metadata });
+      expect(result.parts).toHaveLength(2);
+      const index = resolveSyntheticTerminalTextIndex(
+        result.metadata,
+        result.parts,
+      );
+      expect(index).toBeDefined();
+      expect(result.parts[index!]).toEqual(marked);
+      expect(result.parts[1 - index!]).toEqual(plain);
+    }
+    const legacy = dedupeMessageParts(msg([reasoning("Saved thought"), plain]));
+    expect(legacy.parts).toContainEqual(plain);
+    expect(legacy.metadata?.turnError).toBeUndefined();
   });
   test("deduplicates replayed multi-step text parts separated by tool calls", () => {
     const toolPart = {

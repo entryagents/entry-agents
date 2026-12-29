@@ -6,6 +6,12 @@ import { z } from "zod";
 import type { AvailableModelCost } from "@/lib/models";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+  syntheticTerminalProviderMetadata,
+  resolveSyntheticTerminalTextIndex,
+} from "@/lib/chat/synthetic-terminal-text";
+import {
   applySpendToBudgets,
   buildSubagentBillingReference,
   buildSubagentBudgetGuard,
@@ -1482,10 +1488,13 @@ describe("runAgentWorkflow", () => {
     ).toMatchObject({
       metadata: { turnErrorCode: "MODEL_PLAN_REQUIRED" },
       parts: [
-        {
-          type: "text",
-          text: "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-        },
+        syntheticTerminalTextPart(
+          createSyntheticTerminalTextReceipt(
+            "wrun_test-123",
+            "setup-blocked",
+            "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+          ),
+        ),
       ],
     });
   });
@@ -2757,10 +2766,13 @@ describe("runAgentWorkflow", () => {
       "chat-1",
       expect.objectContaining({
         parts: expect.arrayContaining([
-          {
-            type: "text",
-            text: "Model unavailable. Pick another model and resend.",
-          },
+          syntheticTerminalTextPart(
+            createSyntheticTerminalTextReceipt(
+              "wrun_test-123",
+              "setup-error",
+              "Model unavailable. Pick another model and resend.",
+            ),
+          ),
         ]),
       }),
       "wrun_test-123",
@@ -3081,7 +3093,17 @@ describe("runAgentWorkflow", () => {
     expect(writtenChunks).toEqual(
       expect.arrayContaining([
         { type: "start", messageId: "gen-id-1" },
-        { type: "text-start", id: "setup-error" },
+        {
+          type: "text-start",
+          id: "setup-error",
+          providerMetadata: syntheticTerminalProviderMetadata(
+            createSyntheticTerminalTextReceipt(
+              "wrun_test-123",
+              "setup-error",
+              "Connect GitHub to access this repository, then try again.",
+            ),
+          ),
+        },
         {
           type: "text-delta",
           id: "setup-error",
@@ -3096,10 +3118,13 @@ describe("runAgentWorkflow", () => {
         id: "gen-id-1",
         role: "assistant",
         parts: [
-          {
-            type: "text",
-            text: "Connect GitHub to access this repository, then try again.",
-          },
+          syntheticTerminalTextPart(
+            createSyntheticTerminalTextReceipt(
+              "wrun_test-123",
+              "setup-error",
+              "Connect GitHub to access this repository, then try again.",
+            ),
+          ),
         ],
       }),
       "wrun_test-123",
@@ -3662,7 +3687,13 @@ describe("runAgentWorkflow", () => {
         metadata: expect.objectContaining({ turnError: notice }),
         parts: expect.arrayContaining([
           expect.objectContaining(terminalTool),
-          { type: "text", text: notice },
+          syntheticTerminalTextPart(
+            createSyntheticTerminalTextReceipt(
+              "wrun_test-123",
+              "managed-terminal",
+              notice,
+            ),
+          ),
         ]),
       }),
       "wrun_test-123",
@@ -4136,6 +4167,68 @@ describe("runAgentWorkflow", () => {
         delta: expect.stringContaining("step limit"),
       }),
     );
+    const message = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    const receipt = message.metadata?.syntheticTerminalText;
+    expect(receipt?.id).toBe("wrun_test-123:step-budget");
+    const partIndex = resolveSyntheticTerminalTextIndex(
+      message.metadata,
+      message.parts,
+    );
+    expect(partIndex).toBe(message.parts.length - 1);
+    expect(message.parts[partIndex!]).toEqual(
+      syntheticTerminalTextPart(receipt!),
+    );
+    expect(writtenChunks).toContainEqual(
+      expect.objectContaining({
+        type: "message-metadata",
+        messageMetadata: expect.objectContaining({
+          syntheticTerminalText: receipt,
+        }),
+      }),
+    );
+    expect(writtenChunks).toContainEqual({
+      type: "text-start",
+      id: "step-budget-error",
+      providerMetadata: syntheticTerminalProviderMetadata(receipt!),
+    });
+  });
+
+  test("model-produced sole matching step-budget sentence after tools is not marked as synthetic", async () => {
+    const text =
+      "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    agentAssistantParts = [
+      {
+        type: "tool-bash",
+        state: "output-available",
+        toolCallId: "budget-real",
+        input: {},
+        output: {},
+      },
+      { type: "text", text },
+    ];
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    const message = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(message.metadata).toMatchObject({
+      turnError: text,
+      syntheticTerminalText: null,
+    });
+    expect(message.parts.filter((part) => part.type === "text")).toEqual([
+      { type: "text", text },
+    ]);
+    expect(
+      resolveSyntheticTerminalTextIndex(message.metadata, message.parts),
+    ).toBeUndefined();
+    expect(
+      writtenChunks.some(
+        (part) => part.type === "text-start" && part.id === "step-budget-error",
+      ),
+    ).toBe(false);
   });
 
   test("last-step compaction nudge with no final text exhausts the budget", async () => {
@@ -6918,10 +7011,13 @@ describe("runAgentWorkflow", () => {
       };
       expect(persistedMsg.role).toBe("assistant");
       expect(persistedMsg.parts).toEqual([
-        {
-          type: "text",
-          text: "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-        },
+        syntheticTerminalTextPart(
+          createSyntheticTerminalTextReceipt(
+            "wrun_test-123",
+            "setup-blocked",
+            "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+          ),
+        ),
       ]);
       expect(spies.clearActiveStream).toHaveBeenCalledTimes(1);
       expect(spies.sendFinish).toHaveBeenCalledTimes(1);
