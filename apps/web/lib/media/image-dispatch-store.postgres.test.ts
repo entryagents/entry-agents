@@ -69,6 +69,7 @@ test.skipIf(!port)(
         confirmImageArtifact,
         getOwnedSettledImageArtifact,
         settleImageDispatch,
+        readSettledImageDispatch,
         imageOperationId,
       } = await import("./image-dispatch-store");
       const { recordBillableUsage } = await import("../billing/credit-ledger");
@@ -183,6 +184,13 @@ test.skipIf(!port)(
         ),
       ).toBe(true);
       expect(await getOwnedSettledImageArtifact("owner", claim.id)).toBeNull();
+      const readPaid = (
+        selected = claim,
+        receipt = "receipt-verified-123456",
+        micros = 24720,
+        selectedPointer = pointer(claim),
+      ) => readSettledImageDispatch(selected, receipt, micros, selectedPointer);
+      expect(await readPaid()).toBeNull();
       const [s1, s2] = await Promise.all([
         settleImageDispatch(claim, "receipt-verified-123456", 24720, true),
         settleImageDispatch(claim, "receipt-verified-123456", 24720, true),
@@ -193,6 +201,44 @@ test.skipIf(!port)(
         await getOwnedSettledImageArtifact("owner", claim.id),
       ).toMatchObject({ pointer: pointer(claim) });
       expect(await getOwnedSettledImageArtifact("other", claim.id)).toBeNull();
+      expect(await readPaid()).toEqual({ balanceCents: 8, duplicate: true });
+      expect(await readPaid({ ...claim, userId: "other" })).toBeNull();
+      expect(await readPaid({ ...claim, chatId: "other-chat" })).toBeNull();
+      expect(
+        await readPaid({ ...claim, messageId: "other-message" }),
+      ).toBeNull();
+      expect(await readPaid({ ...claim, modelId: "other-model" })).toBeNull();
+      expect(await readPaid(claim, "receipt-foreign-123456")).toBeNull();
+      expect(
+        await readPaid(claim, "receipt-verified-123456", 24719),
+      ).toBeNull();
+      expect(
+        await readPaid(claim, "receipt-verified-123456", 24720, {
+          ...pointer(claim),
+          bytes: 35,
+        }),
+      ).toBeNull();
+      await observer`update billing_usage_events set cost_micros=24719 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update billing_usage_events set cost_micros=24720 where user_id='owner'`;
+      await observer`update usage_events set chat_id='other-chat' where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set chat_id='chat' where user_id='owner'`;
+      await observer`update usage_events set cost_usd=0.02471 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set cost_usd=0.02472,input_tokens=1 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set input_tokens=0,cached_input_tokens=1 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set cached_input_tokens=0,cache_write_input_tokens=1 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set cache_write_input_tokens=NULL,output_tokens=1 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set output_tokens=0,tool_call_count=1 where user_id='owner'`;
+      expect(await readPaid()).toBeNull();
+      await observer`update usage_events set tool_call_count=0 where user_id='owner'`;
+      expect(await readPaid()).toEqual({ balanceCents: 8, duplicate: true });
+
       expect(
         await claimImageDispatch(identity("owner"), model, true),
       ).toBeNull();
