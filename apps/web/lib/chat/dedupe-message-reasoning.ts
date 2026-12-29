@@ -1,5 +1,8 @@
 import type { WebAgentUIMessage, WebAgentUIToolPart } from "@/app/types";
-import { isFriendlyChatErrorText } from "./friendly-error";
+import {
+  hasSyntheticTerminalTextMarker,
+  matchesSyntheticTerminalTextReceipt,
+} from "./synthetic-terminal-text";
 import { isToolUIPart } from "./ui-part-guards";
 
 /**
@@ -240,10 +243,9 @@ function isNearDuplicateProse(a: string, b: string): boolean {
 
 /**
  * Full message parts deduplication (reasoning, tool calls, dynamic tools,
- * and mid-message setup-error text splits).
- * Used when rendering and on stream updates so replayed stream chunks never
- * stack duplicate subagents, duplicate thoughts, or split a turn in half
- * with a friendly error banner.
+ * and explicitly marked terminal-notice replays). Used when rendering and
+ * on stream updates. Error-like wording alone is ordinary assistant text;
+ * only an exact server receipt distinguishes a synthetic terminal part.
  */
 export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
   if (!message.parts || message.parts.length === 0) {
@@ -252,23 +254,6 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
 
   // First deduplicate reasoning
   const withDedupedReasoning = dedupeMessageReasoning(message);
-
-  // Check whether this assistant message has real work (reasoning, tool call,
-  // or non-error prose). If it does, any inline friendly setup-error text part
-  // that got injected mid-turn should be moved to metadata.turnError rather
-  // than splitting the assistant message in two.
-  const hasNonErrorAssistantWork =
-    message.role === "assistant" &&
-    withDedupedReasoning.parts.some((part) => {
-      if (part.type === "reasoning" || isToolUIPart(part)) {
-        return true;
-      }
-      if (part.type === "text") {
-        const trimmed = (part.text ?? "").trim();
-        return trimmed.length > 0 && !isFriendlyChatErrorText(trimmed);
-      }
-      return false;
-    });
 
   const seenToolCalls = new Map<string, number>();
   const seenTextNormalized = new Map<string, number>();
@@ -292,7 +277,7 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
   }
 
   let hasToolDuplicates = false;
-  let extractedTurnError: string | undefined;
+  let seenSyntheticTerminalText = false;
   const filteredParts: WebAgentUIMessage["parts"] = [];
   const seenSnippetKeys = new Set<string>();
   const seenFileKeys = new Set<string>();
@@ -323,6 +308,20 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
     }
 
     if (part.type === "text") {
+      // Only a server receipt can identify a synthetic compatibility text.
+      // Never merge a marked part into ordinary prose by string similarity.
+      if (hasSyntheticTerminalTextMarker(part)) {
+        if (matchesSyntheticTerminalTextReceipt(message.metadata, part)) {
+          if (seenSyntheticTerminalText) {
+            hasToolDuplicates = true;
+            continue;
+          }
+          seenSyntheticTerminalText = true;
+        }
+        filteredParts.push(part);
+        lastTextIndex = -1;
+        continue;
+      }
       const cleanedInternal = dedupeWithinSingleTextPart(part.text ?? "");
       const activePart =
         cleanedInternal !== (part.text ?? "")
@@ -333,11 +332,6 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
       }
       const newText = (activePart.text ?? "").trim();
       if (!newText) {
-        continue;
-      }
-      if (hasNonErrorAssistantWork && isFriendlyChatErrorText(newText)) {
-        hasToolDuplicates = true;
-        extractedTurnError = extractedTurnError ?? newText;
         continue;
       }
       if (lastTextIndex >= 0) {
@@ -456,25 +450,12 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
     filteredParts.push(part);
   }
 
-  if (
-    !hasToolDuplicates &&
-    extractedTurnError === undefined &&
-    withDedupedReasoning === message
-  ) {
+  if (!hasToolDuplicates && withDedupedReasoning === message) {
     return message;
   }
 
-  const nextMetadata =
-    extractedTurnError && !message.metadata?.turnError
-      ? {
-          ...message.metadata,
-          turnError: extractedTurnError,
-        }
-      : message.metadata;
-
   return {
     ...message,
-    ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
     parts: filteredParts,
   };
 }

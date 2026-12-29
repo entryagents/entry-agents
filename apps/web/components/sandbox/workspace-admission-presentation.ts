@@ -25,3 +25,14 @@ export function resolveChatWorkspaceAdmissionPresentation(input: {
     showAdmissionNotice: Boolean(input.admission) && !startingInTranscript,
   };
 }
+
+/** An explicit admission notice owns workspace status; a retained stream
+ * setup message must not imply current progress beside a stale queue. */
+export function resolveChatWorkspaceActivity(
+  presentation: ReturnType<typeof resolveChatWorkspaceAdmissionPresentation>,
+  streamMessage?: string | null,
+): string {
+  if (presentation.startingInTranscript) return "Starting workspace";
+  if (presentation.showAdmissionNotice) return "Working";
+  return streamMessage ?? "Working";
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { isPurchasedExpirySentinel } from "../purchased-credit-display";
 import { CalendarClock, Flame, Gauge, Layers } from "lucide-react";
 import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
 
@@ -19,17 +20,31 @@ export function UserCreditRunwayCard({
 }) {
   const spend30dCents = deep.billingAndUsage.spend30dCents;
   const dailyBurnCents = spend30dCents / 30;
-  const runwayDays =
-    creditBalanceCents <= 0
+  const nowMs = Date.now();
+  const activeLots = deep.creditLots.filter(
+    (lot) =>
+      lot.remainingCents > 0 &&
+      !lot.expired &&
+      Date.parse(lot.expiresAt) > nowMs,
+  );
+  const eligibleRecorded = activeLots.reduce(
+    (sum, lot) => sum + lot.remainingCents,
+    0,
+  );
+  const matchingRecordedLots =
+    deep.creditLots.length > 0 &&
+    deep.billingAndUsage.creditBalanceCents === creditBalanceCents &&
+    eligibleRecorded === Math.max(0, creditBalanceCents);
+  const runwayDays = matchingRecordedLots
+    ? eligibleRecorded <= 0
       ? 0
       : dailyBurnCents > 0
-        ? Math.floor(creditBalanceCents / dailyBurnCents)
-        : null;
-
-  const activeLots = deep.creditLots.filter((lot) => lot.remainingCents > 0);
-  const nowMs = Date.now();
+        ? Math.floor(eligibleRecorded / dailyBurnCents)
+        : null
+    : null;
+  const monthly = deep.billingAndUsage.monthlyCreditReport;
   const nextExpiringLot = activeLots
-    .filter((lot) => lot.expiresAt !== null)
+    .filter((lot) => lot.expiresAt !== null && !isPurchasedExpirySentinel(lot))
     .sort((a, b) => {
       const aMs = a.expiresAt ? new Date(a.expiresAt).getTime() : Infinity;
       const bMs = b.expiresAt ? new Date(b.expiresAt).getTime() : Infinity;
@@ -52,37 +67,49 @@ export function UserCreditRunwayCard({
       <div className="rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-muted-foreground">
-            Daily burn (30d avg)
+            {monthly
+              ? new Date(monthly.start).toLocaleDateString("en-US", {
+                  month: "short",
+                  year: "numeric",
+                  timeZone: "UTC",
+                })
+              : "Monthly"}{" "}
+            · posted debits
           </span>
           <Flame className="size-4 text-muted-foreground" strokeWidth={1.5} />
         </div>
         <p className="mt-2 font-mono text-xl font-medium tabular-nums text-foreground">
-          {formatUsd(dailyBurnCents)}
-          <span className="text-xs font-normal text-muted-foreground">
-            /day
-          </span>
+          {monthly
+            ? formatUsd(monthly.modelDebitCents + monthly.sandboxDebitCents)
+            : "Unavailable"}
         </p>
         <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-          {formatUsd(spend30dCents)} over last 30 days
+          {monthly
+            ? `Models ${formatUsd(monthly.modelDebitCents)} · Workspace ${formatUsd(monthly.sandboxDebitCents)}`
+            : "Monthly report unavailable"}
         </p>
       </div>
 
       <div className="rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between">
           <span className="text-xs font-medium text-muted-foreground">
-            Estimated runway
+            Estimated model-credit runway
           </span>
           <Gauge className="size-4 text-muted-foreground" strokeWidth={1.5} />
         </div>
         <p className="mt-2 font-mono text-xl font-medium tabular-nums text-foreground">
-          {runwayDays === null
-            ? "No recent burn"
-            : runwayDays === 0
-              ? "0 days"
-              : `${runwayDays.toLocaleString("en-US")} days`}
+          {!matchingRecordedLots
+            ? "Unavailable"
+            : runwayDays === null
+              ? "No recent model debits"
+              : runwayDays === 0
+                ? "0 days"
+                : `${runwayDays.toLocaleString("en-US")} days`}
         </p>
         <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-          Balance {formatUsd(creditBalanceCents)} at 30d pace
+          {matchingRecordedLots
+            ? `Matched recorded lots at 30d model-debit pace (${formatUsd(dailyBurnCents)}/day), excludes workspace overflow`
+            : "Recorded balance and active lots do not reconcile"}
         </p>
       </div>
 

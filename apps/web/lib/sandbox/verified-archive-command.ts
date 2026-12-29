@@ -9,6 +9,7 @@ export function buildVerifiedArchiveCommand(
   get: string,
   maxBytes: number,
   previousSha?: string,
+  writeId?: string,
 ): string {
   // No exclusions or individual-file limits: oversized/incomplete archives fail closed.
   return [
@@ -29,9 +30,14 @@ export function buildVerifiedArchiveCommand(
             ' ]; then printf "unchanged %s %s" "$SIZE" "$SHA"; exit 0; fi',
         ]
       : []),
+    // Prepared receipt is a diagnostic hint, not an authenticated provider outcome.
+    'printf "ENTRY_BACKUP_PREPARED %s %s\\n" "$SIZE" "$SHA" >&2',
     "curl -fsS -X PUT --upload-file " +
       shellQuote(tmp) +
       " -H 'Content-Type: application/gzip' -H 'If-None-Match: *' " +
+      (writeId
+        ? "-H " + shellQuote("x-amz-meta-write-id: " + writeId) + " "
+        : "") +
       shellQuote(put),
     "REMOTE_SHA=$(curl -fsS " +
       shellQuote(get) +

@@ -171,6 +171,26 @@ try {
             data.text.includes("Entry overflow booked"),
         );
         assert.ok(!data.text.includes("Projected monthly infra"));
+        const diagnostic =
+          '[...document.querySelectorAll("details")].find(e=>e.querySelector("summary")?.textContent.includes("Retained workspace references"))';
+        assert.equal(await page.evaluate(`${diagnostic}?.open`), false);
+        await page.evaluate(`${diagnostic}.querySelector("summary").focus()`);
+        await page.key("Enter");
+        await page.wait(`${diagnostic}?.open`);
+        const detailsText = await page.evaluate(`${diagnostic}.innerText`);
+        assert.ok(detailsText.includes("1 / 19"));
+        assert.ok(detailsText.includes("Plan cap: 6 VMs / 8 vCPUs"));
+        assert.ok(detailsText.includes("Unknown size"));
+        assert.ok(detailsText.includes("Retired refs"));
+        assert.ok(detailsText.includes("Protected host reference"));
+        assert.ok(detailsText.includes("not verified deleted"));
+        assert.ok(
+          await page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth",
+          ),
+        );
+        await page.key("Enter");
+
         assert.ok(
           data.buttons.some((x) => x.text === "Protected" && x.disabled),
         );

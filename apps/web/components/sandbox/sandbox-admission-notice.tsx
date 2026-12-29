@@ -1,6 +1,7 @@
 "use client";
 
 import { Clock3, Loader2, ShieldAlert } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   ChatNotice,
   chatNoticeActionClass,
@@ -15,6 +16,7 @@ export function SandboxAdmissionNotice({
   cancelError,
   onCancel,
   onRetry,
+  onCheckStatus,
   retrying = false,
 }: {
   admission: WorkspaceAdmission;
@@ -24,62 +26,133 @@ export function SandboxAdmissionNotice({
   cancelError: string | null;
   onCancel: () => void;
   onRetry?: (queueId: string) => void;
+  /** Read-only reconciliation. Never starts a worker. */
+  onCheckStatus?: () => Promise<unknown>;
   retrying?: boolean;
 }) {
   const waiting = admission.status === "waiting";
   const uncertain = admission.status === "uncertain";
-  const detail = waiting
-    ? workerStartFailed
-      ? "Request saved. Retry to start the worker."
-      : admission.position > 0
-        ? `Queue position: ${admission.position}`
-        : undefined
-    : uncertain
-      ? "No replacement will start until verified."
-      : undefined;
+  const statusUnavailable = Boolean(statusError);
+  const checkingRef = useRef(false);
+  const [checking, setChecking] = useState(false);
+  const restoreFocusRef = useRef(false);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const checkButtonRef = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    restoreFocusRef.current = false;
+    return () => {
+      // Record ownership before React removes the focused status action.
+      restoreFocusRef.current = node.ownerDocument.activeElement === node;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!restoreFocusRef.current || statusUnavailable || !waiting || checking)
+      return;
+    const target = retryButtonRef.current ?? cancelButtonRef.current;
+    if (!target || target.disabled) return;
+    restoreFocusRef.current = false;
+    // Do not pull the user away from any other control while checking.
+    if (target.ownerDocument.activeElement === target.ownerDocument.body)
+      target.focus({ preventScroll: true });
+  }, [statusUnavailable, waiting, checking, cancelling, retrying, onRetry]);
+  const checkStatus = async () => {
+    if (!onCheckStatus || checkingRef.current || cancelling || retrying) return;
+    checkingRef.current = true;
+    setChecking(true);
+    try {
+      await onCheckStatus();
+    } catch {
+      // The existing status error remains until a verified GET succeeds.
+    } finally {
+      checkingRef.current = false;
+      setChecking(false);
+    }
+  };
+  const detail = uncertain
+    ? "No replacement will start until verified."
+    : statusUnavailable
+      ? undefined
+      : waiting
+        ? workerStartFailed
+          ? "Request saved. Retry to start the worker."
+          : admission.position > 0
+            ? `Queue position: ${admission.position}`
+            : undefined
+        : undefined;
   return (
     <ChatNotice
       bare={!waiting && !uncertain && !statusError && !cancelError}
-      icon={waiting ? Clock3 : uncertain ? ShieldAlert : Loader2}
-      iconClassName={!waiting && !uncertain ? "animate-spin" : undefined}
+      icon={
+        statusUnavailable || uncertain
+          ? ShieldAlert
+          : waiting
+            ? Clock3
+            : Loader2
+      }
+      iconClassName={
+        !waiting && !uncertain && !statusUnavailable
+          ? "animate-spin"
+          : undefined
+      }
       title={
-        waiting
-          ? "Waiting for workspace"
-          : uncertain
-            ? "Workspace needs verification"
-            : "Starting workspace"
+        uncertain
+          ? "Workspace needs verification"
+          : statusUnavailable
+            ? "Workspace status unavailable"
+            : waiting
+              ? "Waiting for workspace"
+              : "Starting workspace"
       }
       detail={
-        detail || statusError || cancelError ? (
+        detail || cancelError ? (
           <>
             {detail}
-            {(statusError || cancelError) && (
-              <span className="block mt-0.5">{cancelError || statusError}</span>
-            )}
+            {cancelError && <span className="block mt-0.5">{cancelError}</span>}
           </>
         ) : undefined
       }
       action={
-        waiting ? (
+        waiting || (statusUnavailable && onCheckStatus) ? (
           <>
-            {onRetry && (
+            {statusUnavailable && onCheckStatus && (
               <button
                 type="button"
                 className={chatNoticeActionClass}
-                disabled={retrying || cancelling}
-                onClick={() => onRetry(admission.queueId)}
+                ref={checkButtonRef}
+                aria-disabled={checking || cancelling || retrying}
+                aria-busy={checking}
+                onClick={() => void checkStatus()}
+              >
+                {checking ? "Checking…" : "Check status"}
+              </button>
+            )}
+            {waiting && !statusUnavailable && onRetry && (
+              <button
+                type="button"
+                className={chatNoticeActionClass}
+                ref={retryButtonRef}
+                disabled={retrying || cancelling || checking}
+                onClick={() => {
+                  if (!checkingRef.current) onRetry(admission.queueId);
+                }}
               >
                 {retrying ? "Retrying…" : "Retry request"}
               </button>
             )}
-            <button
-              type="button"
-              className={chatNoticeActionClass}
-              disabled={cancelling || retrying}
-              onClick={onCancel}
-            >
-              {cancelling ? "Cancelling…" : "Cancel"}
-            </button>
+            {waiting && (
+              <button
+                type="button"
+                className={chatNoticeActionClass}
+                ref={cancelButtonRef}
+                disabled={cancelling || retrying || checking}
+                onClick={() => {
+                  if (!checkingRef.current) onCancel();
+                }}
+              >
+                {cancelling ? "Cancelling…" : "Cancel"}
+              </button>
+            )}
           </>
         ) : undefined
       }

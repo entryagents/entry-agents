@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import useSWR, { useSWRConfig } from "swr";
+import { useSWRConfig } from "swr";
 import type { ReactNode } from "react";
 import {
   useCallback,
@@ -16,8 +16,12 @@ import {
   useSessionChats,
 } from "@/hooks/use-session-chats";
 import type { Session } from "@/lib/db/schema";
-import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
+import {
+  useSessionShellTitle,
+  useSessionShellListMatcher,
+  useOptionalSessionsShell,
+} from "../sessions-shell-context";
 import {
   GitPanelProvider,
   useGitPanel,
@@ -306,6 +310,7 @@ export function SessionLayoutShell({
 }: SessionLayoutShellProps) {
   const router = useRouter();
   const { mutate } = useSWRConfig();
+  const sessionListMatcher = useSessionShellListMatcher();
   const params = useParams<{ chatId?: string }>();
   const routeChatId = params.chatId ?? "";
   const [optimisticActiveChatId, setOptimisticActiveChatId] = useState<
@@ -314,18 +319,33 @@ export function SessionLayoutShell({
   const [_isNavigatingChat, startChatNavigationTransition] = useTransition();
 
   const sessionId = initialSession.id;
-  const [liveTitle, setLiveTitle] = useState(initialSession.title);
-  const { data: sessionsCache } = useSWR<{ sessions?: Session[] }>(
-    "/api/sessions",
-    fetcher,
+  // Title belongs to the exact authorized session prop, not a previous
+  // route or account's optimistic state.
+  const viewerId = useOptionalSessionsShell()?.viewerId;
+  const titleScope = `${viewerId ?? "unverified"}:${initialSession.userId}:${sessionId}`;
+  const [titleRecord, setTitleRecord] = useState({
+    scope: titleScope,
+    title: initialSession.title,
+  });
+  const liveTitle =
+    viewerId !== null && titleRecord.scope === titleScope
+      ? titleRecord.title
+      : initialSession.title;
+  const setLiveTitle = useCallback(
+    (title: string) => {
+      setTitleRecord((current) =>
+        current.scope === titleScope ? { scope: titleScope, title } : current,
+      );
+    },
+    [titleScope],
   );
-  const cachedSessionTitle = sessionsCache?.sessions?.find(
-    (s) => s.id === sessionId,
-  )?.title;
+  const parentTitle = useSessionShellTitle(sessionId, initialSession.userId);
+  const cachedSessionTitle =
+    initialSession.status === "archived" ? undefined : parentTitle;
 
   useEffect(() => {
-    setLiveTitle(initialSession.title);
-  }, [initialSession.id, initialSession.title]);
+    setTitleRecord({ scope: titleScope, title: initialSession.title });
+  }, [titleScope, initialSession.title]);
 
   useEffect(() => {
     if (
@@ -335,7 +355,7 @@ export function SessionLayoutShell({
     ) {
       setLiveTitle(cachedSessionTitle);
     }
-  }, [cachedSessionTitle, liveTitle]);
+  }, [cachedSessionTitle, liveTitle, setLiveTitle]);
 
   useEffect(() => {
     const onTitleUpdated = (event: Event) => {
@@ -350,7 +370,7 @@ export function SessionLayoutShell({
     return () => {
       window.removeEventListener("entry:session-title-updated", onTitleUpdated);
     };
-  }, [sessionId]);
+  }, [sessionId, setLiveTitle]);
 
   const renameSessionTitle = useCallback(
     async (nextTitle: string) => {
@@ -379,7 +399,7 @@ export function SessionLayoutShell({
           }),
         );
         await mutate<{ sessions: Session[] }>(
-          "/api/sessions",
+          sessionListMatcher,
           (current) =>
             current
               ? {
@@ -396,7 +416,7 @@ export function SessionLayoutShell({
         throw err;
       }
     },
-    [liveTitle, mutate, sessionId],
+    [liveTitle, mutate, sessionId, setLiveTitle, sessionListMatcher],
   );
 
   const {

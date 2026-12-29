@@ -3,6 +3,7 @@ import {
   requireOwnedSessionChat,
 } from "@/app/api/sessions/_lib/session-context";
 import type { WebAgentUIMessage } from "@/app/types";
+import { stripBrowserSyntheticTerminalReceipt } from "@/lib/chat/synthetic-terminal-text";
 import {
   updateChatAssistantActivity,
   upsertChatMessageScoped,
@@ -65,7 +66,7 @@ export async function POST(req: Request, context: RouteContext) {
     id: message.id,
     chatId,
     role: "assistant",
-    parts: message,
+    parts: stripBrowserSyntheticTerminalReceipt(message),
   });
 
   if (result.status === "conflict") {

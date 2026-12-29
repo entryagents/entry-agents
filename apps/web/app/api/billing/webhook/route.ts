@@ -296,16 +296,9 @@ export async function POST(req: Request) {
         const result = await downgradeToFreeOnSubscriptionEnd(
           customerId,
           subscriptionId,
+          { markCanceled: true },
         );
         if (result.downgraded && result.userId) {
-          await db
-            .update(users)
-            .set({
-              subscriptionStatus: "canceled",
-              cancelAtPeriodEnd: false,
-            })
-            .where(eq(users.id, result.userId))
-            .catch(() => {});
           void import("@/lib/email/client")
             .then(({ sendSubscriptionCancelledEmail }) =>
               sendSubscriptionCancelledEmail({

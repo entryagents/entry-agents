@@ -45,6 +45,7 @@ let separateSessionCreates: number;
 let separateChatCreates: number;
 let separateMessageCreates: number;
 let atomicSetupCalls: number;
+let configCaseAlias: boolean;
 let standaloneSetupCalls: number;
 let beforeAutomaticSetup: (() => Promise<void>) | undefined;
 let startShouldThrow: boolean;
@@ -442,7 +443,10 @@ mock.module("@/lib/db/automations", () => ({
   getPrReviewRunByChatId: async () => run,
   getPrReviewRunById: async () => run,
   getRepoReviewConfig: async () => config,
-  listRepoReviewConfigsByRepo: async () => [config],
+  getRepoReviewDispatchPolicy: async () => ({
+    configs: configCaseAlias ? [] : [config],
+    caseAlias: configCaseAlias,
+  }),
   DEFERRED_PR_REVIEW_REASON: deferReason,
   claimAutomaticPrReviewAdmission: async () => {
     if (admissionHeld) return null;
@@ -519,6 +523,7 @@ beforeEach(() => {
   separateChatCreates = 0;
   separateMessageCreates = 0;
   atomicSetupCalls = 0;
+  configCaseAlias = false;
   standaloneSetupCalls = 0;
   beforeAutomaticSetup = undefined;
   startShouldThrow = false;
@@ -1677,4 +1682,45 @@ test("automatic receipt rechecks a completed same-head manual review that commit
     state: "discarded",
     claimToken: null,
   });
+});
+
+test("deferred automatic receipt holds if a case alias appears before setup", async () => {
+  unavailableReads.add(1);
+  expect((await event()).status).toBe(200);
+  expect(intents.get(sha)?.state).toBe("pending");
+  configCaseAlias = true;
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("discarded");
+  expect(startCount).toBe(0);
+  expect(atomicSetupCalls).toBe(0);
+});
+
+test("case alias appearing during automatic setup prevents paid start", async () => {
+  beforeAutomaticSetup = async () => {
+    configCaseAlias = true;
+  };
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(atomicSetupCalls).toBe(1);
+  expect(startCount).toBe(0);
+  expect(intents.get(sha)?.state).toBe("discarded");
+});
+
+test("mention admission holds ambiguous config without blocking a manual request", async () => {
+  configCaseAlias = true;
+  const request = {
+    userId: "user_fixture",
+    repoOwner: "owner",
+    repoName: "repo",
+    prNumber: 7,
+    headSha: sha,
+  };
+  expect(
+    await triggerPrReviewRun({ ...request, triggerType: "pr_mention" }),
+  ).toMatchObject({ triggered: false });
+  expect(startCount).toBe(0);
+  expect(standaloneSetupCalls).toBe(0);
+  expect(
+    await triggerPrReviewRun({ ...request, triggerType: "manual" }),
+  ).toMatchObject({ triggered: true });
+  expect(startCount).toBe(1);
 });

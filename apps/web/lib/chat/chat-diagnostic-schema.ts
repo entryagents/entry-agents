@@ -28,6 +28,16 @@ const commonDetails = z.object({
 
 const diagnosticDetails = {
   "stream-divergence": commonDetails.extend({
+    progressSignal: z
+      .enum(["checkpoint-revision", "legacy-timestamp"])
+      .optional(),
+    serverAssistantCheckpointRevision: z
+      .number()
+      .int()
+      .min(0)
+      .max(2147483647)
+      .nullable()
+      .optional(),
     reason: z
       .enum(["run-id-changed", "server-ahead-of-stream", "dead-socket"])
       .optional(),

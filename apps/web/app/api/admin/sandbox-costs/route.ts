@@ -5,7 +5,11 @@ import {
 } from "@entry-agents/sandbox";
 import { eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { BUILDER_SNAPSHOT_RETENTION_DAYS } from "@/lib/billing/sandbox-limits";
+import {
+  BUILDER_SNAPSHOT_RETENTION_DAYS,
+  getSandboxPlanPolicy,
+} from "@/lib/billing/sandbox-limits";
+import { shouldAutoRevertToFree } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import { projects, sessions, users } from "@/lib/db/schema";
 import { isUserAdmin } from "@/lib/db/users";
@@ -13,6 +17,7 @@ import {
   getMaxSavedSnapshotsForUser,
   reapExpiredBoxdSnapshots,
 } from "@/lib/sandbox/snapshot-retention";
+import { summarizeRetainedCapacity } from "@/lib/sandbox/retained-capacity-diagnostics";
 import { getR2Config, r2ListObjects } from "@/lib/sandbox/r2-workspace";
 import { getServerSession } from "@/lib/session/get-server-session";
 
@@ -311,6 +316,26 @@ export async function GET() {
     const orphanedMachineCount = machines.filter((m) => m.isOrphaned).length;
     const orphanedSnapshotCount = snapshots.filter((s) => s.isOrphaned).length;
 
+    const retainedOwners = new Map(dbSessions.map((row) => [row.userId, row]));
+    const retainedCapacity = summarizeRetainedCapacity(
+      dbSessions,
+      machineInventory,
+      hostingId,
+    ).map((summary) => {
+      const owner = retainedOwners.get(summary.userId)!;
+      const effectivePlan =
+        !owner.isAdmin &&
+        shouldAutoRevertToFree(owner.userPlan, owner.billingCycleAnchor, nowMs)
+          ? "free"
+          : owner.userPlan;
+      const policy = getSandboxPlanPolicy(effectivePlan, owner.isAdmin);
+      return {
+        ...summary,
+        localMaxVms: policy.maxConcurrentActiveVms,
+        localMaxVcpus: policy.maxConcurrentVcpus,
+      };
+    });
+
     const r2Config = getR2Config();
     const r2Inventory = r2Config
       ? await r2ListObjects(r2Config, "workspaces/").catch(() => null)
@@ -346,6 +371,7 @@ export async function GET() {
           r2FreeTierGb: R2_FREE_TIER_GB,
         },
         perUser,
+        retainedCapacity,
         machines,
         snapshots,
         r2Workspaces: r2Objects.map((o) => ({
@@ -369,7 +395,7 @@ function andOrNonArchived() {
   return or(
     isNotNull(sessions.snapshotUrl),
     ne(sessions.status, "archived"),
-    sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+    sql`${sessions.sandboxState}->>'type' in ('boxd', 'modal', 'novita')`,
   );
 }
 

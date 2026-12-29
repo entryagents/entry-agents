@@ -171,6 +171,7 @@ export async function GET(req: Request) {
     ]);
 
     return Response.json({
+      userId: session.user.id,
       sessions,
       archivedCount,
       pagination: {
@@ -193,15 +194,15 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    return Response.json({ sessions, archivedCount });
+    return Response.json({ userId: session.user.id, sessions, archivedCount });
   }
 
   const sessions = await getSessionsWithUnreadByUserId(session.user.id, {
     excludeDesktop: true,
   });
-  // The client shares this cache with the active-list request. Preserve
-  // the archived count even when another consumer fetched the full list.
+  // Full and active list caches are scoped separately; retain their counts.
   return Response.json({
+    userId: session.user.id,
     sessions,
     archivedCount: sessions.filter((item) => item.status === "archived").length,
   });

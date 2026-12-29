@@ -28,15 +28,7 @@ export function getFollowUpConstraints(
   return {};
 }
 
-export function isIsolatedRunSession(
-  session: Pick<Session, "kind" | "readOnlyGithub">,
-): boolean {
-  return (
-    session.kind === "pr_review" ||
-    session.kind === "automation" ||
-    session.readOnlyGithub === true
-  );
-}
+export { isIsolatedRunSession } from "./isolated-run-session";
 
 export async function resolveFollowUpConstraints(
   session: Pick<Session, "kind" | "readOnlyGithub" | "id" | "userId">,

@@ -9,6 +9,7 @@ import {
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
 import { getAppliedChangedFilePaths } from "@/lib/chat/turn-versions";
+import { resolveSyntheticTerminalTextIndex } from "@/lib/chat/synthetic-terminal-text";
 import {
   compactUntypedChatNotice,
   expectedChatNoticeCategory,
@@ -597,9 +598,14 @@ export type TurnStopNotice = {
   detail?: string;
   action?: "usage" | "billing" | "report";
   reportKind?: WorkspaceRecoveryReportKind;
-  /** Exact synthetic server text, not an arbitrary matching substring. */
-  duplicateText?: string;
+  /** Exact marked part index, never inferred from wording. */
+  syntheticPartIndex?: number;
 };
+
+const STEP_BUDGET_NOTICE =
+  "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
+const REPEATED_MODEL_INTERRUPT_NOTICE =
+  "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.";
 
 /** Display-only policy. Only a structured server signal can recommend
  * account changes; provider failures and ordinary assistant prose cannot. */
@@ -644,17 +650,11 @@ export function resolveTurnStopNotice(
   const code = metadata?.turnErrorCode;
   const errorText = metadata?.turnError?.trim();
   const source = errorText || (code ? singleText : undefined);
-  // A typed stop with turnError is metadata-only by construction and must
-  // never erase an earlier answer, even if its wording happens to match.
-  // Untyped failure/step-budget paths may append a text notice after work;
-  // only a lone matching text can safely be collapsed (keep ambiguous work).
-  const duplicateText =
-    (code && !errorText && singleText) ||
-    (!code && errorText && singleText === errorText ? singleText : undefined);
+  const syntheticPartIndex = resolveSyntheticTerminalTextIndex(metadata, parts);
   const expected = (notice: Omit<TurnStopNotice, "isHardError">) => ({
     ...notice,
     isHardError: false,
-    ...(duplicateText ? { duplicateText } : {}),
+    ...(syntheticPartIndex !== undefined ? { syntheticPartIndex } : {}),
   });
 
   switch (code) {
@@ -746,20 +746,25 @@ export function resolveTurnStopNotice(
   if (errorText === "Stopped." || errorText === "The request was stopped.") {
     return expected({ text: "Stopped" });
   }
-  if (
-    errorText ===
-    "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue."
-  ) {
+  if (errorText === STEP_BUDGET_NOTICE) {
     return expected({
       text: "Step limit reached",
       detail: "Progress saved. Send a follow-up to continue.",
     });
   }
+  if (errorText === REPEATED_MODEL_INTERRUPT_NOTICE) {
+    return {
+      text: "Model request interrupted",
+      detail: "Send a follow-up or switch models.",
+      isHardError: true,
+      ...(syntheticPartIndex !== undefined ? { syntheticPartIndex } : {}),
+    };
+  }
   if (errorText)
     return {
       text: compactUntypedChatNotice(errorText),
       isHardError: expectedChatNoticeCategory(errorText) === null,
-      ...(duplicateText ? { duplicateText } : {}),
+      ...(syntheticPartIndex !== undefined ? { syntheticPartIndex } : {}),
     };
   return null;
 }
@@ -820,16 +825,9 @@ export function buildAssistantTurnFlow(
     flushReasoning();
 
     if (part.type === "text") {
-      // Setup failures with no earlier prose intentionally persist both a
-      // text part (legacy clients) and metadata. Render the exact duplicate
-      // once as the stop card. Never drop partial answer text, alter stored
-      // parts, or shift the original indices used by the message renderer.
-      if (
-        !isStreaming &&
-        stopNotice?.duplicateText &&
-        part.text.trim() === stopNotice.duplicateText
-      )
-        continue;
+      // Collapse only an explicitly server-marked compatibility text part.
+      // Unmarked historical or model-produced text is always preserved.
+      if (!isStreaming && stopNotice?.syntheticPartIndex === i) continue;
       const partStreaming = isStreaming && part.state === "streaming";
       if (!partStreaming && !part.text.trim()) {
         continue;

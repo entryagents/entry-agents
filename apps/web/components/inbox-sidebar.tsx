@@ -65,6 +65,12 @@ import type { Project } from "@/lib/db/schema";
 import type { Session as AuthSession } from "@/lib/session/types";
 import { groupSessionsByProject } from "@/lib/sessions/group-projects";
 
+import {
+  isSessionListAuthorityError,
+  requireSessionListIdentity,
+} from "@/lib/sessions/list-cache";
+import { FetchError } from "@/lib/swr";
+
 type InboxSidebarProps = {
   sessions: SessionWithUnread[];
   customProjects?: Project[];
@@ -97,6 +103,7 @@ type InboxSidebarProps = {
 };
 
 type ArchivedSessionsResponse = {
+  userId?: string;
   sessions: SessionWithUnread[];
   archivedCount: number;
   pagination?: {
@@ -169,7 +176,7 @@ export function InboxSidebar({
 
   const fetchArchivedSessionsPage = useCallback(
     async ({ offset, replace }: { offset: number; replace: boolean }) => {
-      if (archivedRequestInFlightRef.current) {
+      if (!initialUser?.id || archivedRequestInFlightRef.current) {
         return;
       }
 
@@ -183,13 +190,19 @@ export function InboxSidebar({
           limit: String(ARCHIVED_SESSIONS_PAGE_SIZE),
           offset: String(offset),
         });
-        const res = await fetch(`/api/sessions?${query.toString()}`);
+        const res = await fetch(`/api/sessions?${query.toString()}`, {
+          cache: "no-store",
+        });
         const data = (await res.json()) as ArchivedSessionsResponse;
 
         if (!res.ok) {
-          throw new Error(data.error ?? "Failed to load archived sessions");
+          throw new FetchError(
+            data.error ?? "Failed to load archived sessions",
+            res.status,
+          );
         }
 
+        requireSessionListIdentity(data, initialUser.id);
         setArchivedSessions((current) => {
           if (replace) {
             return data.sessions;
@@ -205,6 +218,11 @@ export function InboxSidebar({
         lastLoadedArchivedCountRef.current = data.archivedCount;
         setHasMoreArchivedSessions(Boolean(data.pagination?.hasMore));
       } catch (error) {
+        if (isSessionListAuthorityError(error)) {
+          setArchivedSessions([]);
+          setHasMoreArchivedSessions(false);
+          lastLoadedArchivedCountRef.current = 0;
+        }
         const message =
           error instanceof Error
             ? error.message
@@ -215,7 +233,7 @@ export function InboxSidebar({
         setArchivedSessionsLoading(false);
       }
     },
-    [],
+    [initialUser?.id],
   );
 
   useEffect(() => {
@@ -266,7 +284,10 @@ export function InboxSidebar({
   const showLoadingSkeleton =
     (!showArchived && sessionsLoading && sessions.length === 0) ||
     (showArchived && archivedSessionsLoading && archivedSessions.length === 0);
-  const sidebarUser = session?.user ?? initialUser;
+  const sidebarUser =
+    initialUser && session?.user?.id === initialUser.id
+      ? session.user
+      : initialUser;
   const filteredDisplayedSessions = useMemo(() => {
     if (!desktopSearchQuery.trim()) {
       return displayedSessions;

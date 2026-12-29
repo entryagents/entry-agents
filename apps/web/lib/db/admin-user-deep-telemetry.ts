@@ -3,7 +3,8 @@ import "server-only";
 import { recordedPeriodEndAt } from "@/lib/admin/subscription-reporting";
 
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
-import { getPlanDefinition } from "@/lib/billing/plans";
+import { getPlanDefinition, shouldAutoRevertToFree } from "@/lib/billing/plans";
+import { getMonthlyCreditReport } from "@/lib/billing/monthly-report";
 import { resolveSandboxVcpusForPlan } from "@/lib/billing/sandbox-limits";
 import { db } from "./client";
 import {
@@ -160,6 +161,9 @@ export interface AdminUserBillingAndUsageTelemetry {
   spend5hCents: number;
   spend7dCents: number;
   spend30dCents: number;
+  monthlyCreditReport: Awaited<
+    ReturnType<typeof getMonthlyCreditReport>
+  > | null;
   totalInputTokens: number;
   totalCachedInputTokens: number;
   totalOutputTokens: number;
@@ -189,6 +193,7 @@ export interface AdminUserCreditLotRow {
   kind: string;
   originalCents: number;
   remainingCents: number;
+  expired: boolean;
   expiresAt: string;
   createdAt: string;
 }
@@ -832,7 +837,14 @@ export async function getAdminUserDeepTelemetry(
     };
   });
 
-  const planDef = getPlanDefinition(userRow.plan);
+  const passExpired = shouldAutoRevertToFree(
+    userRow.plan,
+    userRow.billingCycleAnchor,
+    now,
+  );
+  const planDef = getPlanDefinition(
+    passExpired && !userRow.isAdmin ? "free" : userRow.plan,
+  );
   const anchorIso = toIsoOrNull(userRow.billingCycleAnchor);
   const sandboxVcpus = resolveSandboxVcpusForPlan({
     planId: planDef.id,
@@ -847,6 +859,7 @@ export async function getAdminUserDeepTelemetry(
 
   const [
     rawCreditLots,
+    monthlyCreditReport,
     userMcpRows,
     userPluginRows,
     userSecretRows,
@@ -868,6 +881,7 @@ export async function getAdminUserDeepTelemetry(
       .where(eq(creditLots.userId, userId))
       .orderBy(creditLots.expiresAt)
       .catch(() => []),
+    getMonthlyCreditReport(userId, new Date(now)).catch(() => null),
     db
       .select({
         id: mcpServers.id,
@@ -1234,6 +1248,9 @@ export async function getAdminUserDeepTelemetry(
       kind: lot.kind,
       originalCents: lot.originalCents,
       remainingCents: lot.remainingCents,
+      expired:
+        lot.expiresAt.getTime() <= now ||
+        (lot.kind === "plan" && passExpired && !userRow.isAdmin),
       expiresAt: toIsoOrNull(lot.expiresAt) ?? new Date().toISOString(),
       createdAt: toIsoOrNull(lot.createdAt) ?? new Date().toISOString(),
     })),
@@ -1244,7 +1261,8 @@ export async function getAdminUserDeepTelemetry(
       planName: planDef.name,
       priceUsdCents: planDef.priceUsdCents,
       creditBalanceCents: userRow.creditBalanceCents,
-      planGrantBalanceCents: userRow.planGrantBalanceCents,
+      planGrantBalanceCents:
+        passExpired && !userRow.isAdmin ? 0 : userRow.planGrantBalanceCents,
       billingAccruedMicros: userRow.billingAccruedMicros,
       billingCustomerCode: userRow.billingCustomerCode ?? null,
       billingSubscriptionCode: userRow.billingSubscriptionCode ?? null,
@@ -1256,6 +1274,7 @@ export async function getAdminUserDeepTelemetry(
       spend5hCents,
       spend7dCents,
       spend30dCents,
+      monthlyCreditReport,
       totalInputTokens,
       totalCachedInputTokens,
       totalOutputTokens,

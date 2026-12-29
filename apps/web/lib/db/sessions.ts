@@ -930,10 +930,32 @@ export async function createChatWithInitialMessage(
   });
 }
 
-export async function getChatById(chatId: string) {
-  return db.query.chats.findFirst({
-    where: eq(chats.id, chatId),
-  });
+export type ChatRunControl = Pick<
+  typeof chats.$inferSelect,
+  "status" | "activeStreamId"
+>;
+export function getChatById(
+  chatId: string,
+  options: { runControlOnly: true },
+): Promise<ChatRunControl | undefined>;
+export function getChatById(
+  chatId: string,
+  options?: { runControlOnly?: false },
+): Promise<typeof chats.$inferSelect | undefined>;
+export async function getChatById(
+  chatId: string,
+  options?: { runControlOnly?: boolean },
+): Promise<ChatRunControl | typeof chats.$inferSelect | undefined> {
+  // Workflow cancellation polls only these two control fields. Do not
+  // repeatedly fetch rich queued prompt payloads on their one-second path.
+  // Ordinary reads, ownership checks and the queue API retain the full row.
+  if (options?.runControlOnly) {
+    return db.query.chats.findFirst({
+      columns: { status: true, activeStreamId: true },
+      where: eq(chats.id, chatId),
+    });
+  }
+  return db.query.chats.findFirst({ where: eq(chats.id, chatId) });
 }
 
 /**
@@ -947,13 +969,14 @@ export async function getChatsBySessionId(sessionId: string) {
   });
 }
 
-export type ChatSummary = typeof chats.$inferSelect & {
+export type ChatSummary = Omit<typeof chats.$inferSelect, "queuedPrompts"> & {
   hasUnread: boolean;
   isStreaming: boolean;
 };
 
 /**
- * Returns chats with per-user unread flags for sidebar rendering.
+ * Returns sidebar/status metadata with per-user unread flags. Rich queued
+ * payloads belong to the selected chat's separately authorized queue endpoint.
  */
 export async function getChatSummariesBySessionId(
   sessionId: string,
@@ -972,7 +995,6 @@ export async function getChatSummariesBySessionId(
       assistantCheckpointRevision: chats.assistantCheckpointRevision,
       status: chats.status,
       runStatusUpdatedAt: chats.runStatusUpdatedAt,
-      queuedPrompts: chats.queuedPrompts,
       lastAssistantMessageAt: chats.lastAssistantMessageAt,
       createdAt: chats.createdAt,
       updatedAt: chats.updatedAt,
@@ -2227,16 +2249,93 @@ export async function markChatRead(
   return chatRead;
 }
 
+/** Preserve the manual/backup or unrelated run marker when a late agent
+ * lifecycle callback arrives. This is metadata integrity, not provider
+ * dispatch admission (some provider paths do not invoke the callback).
+ * Existing same-workflow command replacement remains compatible. */
+export async function recordOwnedActiveSandboxCommand(params: {
+  sessionId: string;
+  userId: string;
+  chatId: string;
+  workflowRunId: string;
+  command: Pick<
+    NonNullable<Session["activeSandboxCommand"]>,
+    "cmdId" | "command" | "cwd" | "startedAt"
+  >;
+}): Promise<boolean> {
+  if (
+    !params.command.cmdId ||
+    params.command.cmdId.startsWith("manual-op:") ||
+    params.command.cmdId.startsWith("autosave:")
+  )
+    return false;
+  const now = new Date();
+  const [updated] = await db
+    .update(sessions)
+    .set({
+      activeSandboxCommand: {
+        ...params.command,
+        workflowRunId: params.workflowRunId,
+      },
+      lastActivityAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(sessions.id, params.sessionId),
+        eq(sessions.userId, params.userId),
+        ne(sessions.status, "archived"),
+        or(
+          isNull(sessions.lifecycleState),
+          ne(sessions.lifecycleState, "hibernating"),
+        ),
+        or(
+          isNull(sessions.lifecycleRunId),
+          notLike(sessions.lifecycleRunId, "verified-cleanup:%"),
+        ),
+        // An exact active pointer also covers legacy idle rows whose run status
+        // was not backfilled. A cancelled/other-chat pointer is never authority.
+        sql`exists (
+      select 1 from ${chats}
+      where ${chats.id} = ${params.chatId}
+        and ${chats.sessionId} = ${sessions.id}
+        and ${chats.activeStreamId} = ${params.workflowRunId}
+        and ${chats.status} is distinct from 'cancelled'
+    )`,
+        or(
+          isNull(sessions.activeSandboxCommand),
+          and(
+            sql`${sessions.activeSandboxCommand}->>'workflowRunId' = ${params.workflowRunId}`,
+            sql`${sessions.activeSandboxCommand}->>'cmdId' not like 'manual-op:%'`,
+            sql`${sessions.activeSandboxCommand}->>'cmdId' not like 'autosave:%'`,
+          ),
+        ),
+      ),
+    )
+    .returning({ id: sessions.id });
+  return Boolean(updated);
+}
+
 /** A late stop must never clear another workflow's active command record. */
 export async function clearOwnedActiveSandboxCommand(params: {
   sessionId: string;
   userId: string;
   workflowRunId: string;
   cmdId: string;
+  touchActivity?: boolean;
 }): Promise<void> {
+  if (
+    params.cmdId.startsWith("manual-op:") ||
+    params.cmdId.startsWith("autosave:")
+  )
+    return;
+  const now = new Date();
   await db
     .update(sessions)
-    .set({ activeSandboxCommand: null })
+    .set({
+      activeSandboxCommand: null,
+      ...(params.touchActivity ? { lastActivityAt: now, updatedAt: now } : {}),
+    })
     .where(
       and(
         eq(sessions.id, params.sessionId),

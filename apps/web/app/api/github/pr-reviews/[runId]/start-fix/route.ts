@@ -22,7 +22,7 @@ export async function GET(req: Request, context: RouteContext) {
   const result = await verifyReviewFixDraft(auth.userId, selection);
   return result.ok
     ? Response.json(
-        { draft: result.draft },
+        { draft: result.draft, userId: auth.userId },
         { headers: { "Cache-Control": "private, no-store" } },
       )
     : Response.json({ error: result.error }, { status: result.status });
@@ -52,7 +52,7 @@ export async function POST(req: Request, context: RouteContext) {
   const result = await verifyReviewFixDraft(auth.userId, selection);
   return result.ok
     ? Response.json(
-        { draft: result.draft },
+        { draft: result.draft, userId: auth.userId },
         { headers: { "Cache-Control": "private, no-store" } },
       )
     : Response.json({ error: result.error }, { status: result.status });

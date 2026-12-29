@@ -5,6 +5,14 @@ import {
 } from "./workspace-autosave-core";
 const row = {
   id: "s1",
+  status: "completed",
+  projectId: "p",
+  repoOwner: null,
+  repoName: null,
+  lifecycleVersion: 0,
+  lifecycleRunId: null,
+  snapshotCreatedAt: new Date(1),
+  snapshotSizeBytes: 11,
   snapshotUrl: "r2:old",
   lastActivityAt: new Date(1),
   sandboxProvisioningRunId: null,
@@ -22,6 +30,12 @@ test("changed activity, new pointer, lost lease or session replacement prevent p
     { ...claimed, snapshotUrl: "r2:new" },
     { ...claimed, activeSandboxCommand: { cmdId: "new-command" } },
     { ...claimed, id: "s2" },
+    { ...claimed, status: "archived" },
+    { ...claimed, projectId: "q" },
+    { ...claimed, lifecycleVersion: 1 },
+    { ...claimed, lifecycleRunId: "other-run" },
+    { ...claimed, snapshotCreatedAt: new Date(2) },
+    { ...claimed, snapshotSizeBytes: 12 },
     { ...claimed, lifecycleState: "hibernating" },
     { ...claimed, sandboxProvisioningRunId: "new-provision" },
   ])

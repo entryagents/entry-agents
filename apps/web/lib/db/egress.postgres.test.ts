@@ -142,8 +142,12 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       });
       mock.module("@/lib/db/client", () => ({ db }));
       const { pendingTriageRows } = await import("./triage-pending");
-      const { getSessionById, getSessionsByUserId } =
-        await import("./sessions");
+      const {
+        getChatById,
+        getChatSummariesBySessionId,
+        getSessionById,
+        getSessionsByUserId,
+      } = await import("./sessions");
       const { chats, sessions, chatMessages } = schema;
       // Original route SQL, all assistant history before filtering in JS.
       // Unique timestamps establish parity; a deterministic tie is tested
@@ -328,6 +332,109 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
           ownership: [measuredFull.bytes, measuredLean.bytes],
         }),
       );
+      // A real rich queue is consumed only by the dedicated per-chat queue
+      // query. Sibling summaries/hydration and repeated status polls must not
+      // drag these payloads along. Text and attachment parts are synthetic.
+      const queue = Array.from({ length: 20 }, (_item, i) => ({
+        id: "fixture-queued-" + i,
+        text: "q".repeat(8_000),
+        payload: {
+          parts: [
+            { type: "text", text: "q".repeat(8_000) },
+            ...(i < 3
+              ? [
+                  {
+                    type: "file",
+                    mediaType: "application/octet-stream",
+                    url:
+                      "data:application/octet-stream;base64," +
+                      "A".repeat(128_000),
+                  },
+                ]
+              : []),
+          ],
+        },
+        createdAt: "2026-12-01T00:00:00Z",
+      }));
+      const beforeQueue = await getChatSummariesBySessionId("s", "u");
+      await client`update chats set queued_prompts=${JSON.stringify(queue)}::jsonb where id in ('c20','c19')`;
+      await client`update chats set queued_prompts=${JSON.stringify(queue)}::jsonb where id = 'other'`;
+      statements.length = 0;
+      const summaryMeasurement = await relay.measure(() =>
+        getChatSummariesBySessionId("s", "u"),
+      );
+      const rowsWithQueue = summaryMeasurement.result;
+      const summarySql = statements.join(" ");
+      const baselineQueue = process.env.EGRESS_QUEUE_BASELINE === "1";
+      expect(summarySql.includes('"queued_prompts"')).toBe(baselineQueue);
+      expect(
+        rowsWithQueue.every((row) => "queuedPrompts" in row === baselineQueue),
+      ).toBe(true);
+      const stripQueue = (row: object) => {
+        const { queuedPrompts: _unused, ...rest } = row as typeof row & {
+          queuedPrompts?: unknown;
+        };
+        return rest;
+      };
+      expect(rowsWithQueue.map(stripQueue)).toEqual(
+        beforeQueue.map(stripQueue),
+      );
+      expect(rowsWithQueue.some((row) => row.id === "other")).toBe(false);
+      // Same JSON envelope as authenticated list GET; no browser compression
+      // assumptions. This also represents data entering the initial RSC prop.
+      const jsonBytes = Buffer.byteLength(
+        await Response.json({
+          chats: rowsWithQueue,
+          defaultModelId: "fixture-model",
+        }).text(),
+      );
+      console.log(
+        "Chat summary queued payload measurement",
+        JSON.stringify({
+          baselineQueue,
+          count: rowsWithQueue.length,
+          protocolBytes: summaryMeasurement.bytes,
+          jsonBytes,
+        }),
+      );
+      expect((await getChatById("c20"))?.queuedPrompts).toEqual(queue);
+      expect((await getChatById("c19"))?.queuedPrompts).toEqual(queue);
+      expect((await getChatById("other"))?.queuedPrompts).toEqual(queue);
+      // Actual GET and actual DB authorization guard. Only the authenticated
+      // session identity and preferences are synthetic; no provider is called.
+      let viewer: string | null = "u";
+      mock.module("server-only", () => ({}));
+      mock.module("@/lib/session/get-server-session", () => ({
+        getServerSession: async () =>
+          viewer ? { user: { id: viewer }, authProvider: "vercel" } : undefined,
+      }));
+      mock.module("@/lib/db/user-preferences", () => ({
+        getUserPreferences: async () => ({ defaultModelId: "fixture-model" }),
+      }));
+      mock.module("@/lib/botid", () => ({
+        checkSelfhostBotProtection: async () => {
+          throw new Error("Fixture denies mutations");
+        },
+      }));
+      const { GET } =
+        await import("@/app/api/sessions/[sessionId]/chats/route");
+      const request = new Request("http://127.0.0.1/api/sessions/s/chats");
+      const routeContext = { params: Promise.resolve({ sessionId: "s" }) };
+      const ownedResponse = await GET(request, routeContext);
+      expect(ownedResponse.status).toBe(200);
+      const ownedBody = await ownedResponse.text();
+      expect(Buffer.byteLength(ownedBody)).toBe(jsonBytes);
+      expect(ownedBody).toBe(
+        JSON.stringify({
+          chats: rowsWithQueue,
+          defaultModelId: "fixture-model",
+        }),
+      );
+      viewer = "v";
+      expect((await GET(request, routeContext)).status).toBe(403);
+      viewer = null;
+      expect((await GET(request, routeContext)).status).toBe(401);
+
       expect(full?.cachedDiff).toEqual({ diff: "x".repeat(500000) });
       expect(
         await getSessionById("missing", { omitCachedDiff: true }),

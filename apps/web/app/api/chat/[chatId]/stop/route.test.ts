@@ -147,6 +147,9 @@ describe("POST /api/chat/[chatId]/stop", () => {
 
     const response = await POST(createStopRequest(), routeContext);
     expect(response.status).toBe(403);
+    expect(spies.cancel).not.toHaveBeenCalled();
+    expect(spies.compareAndSetChatActiveStreamId).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurn).not.toHaveBeenCalled();
   });
 
   test("returns success immediately when no active stream", async () => {

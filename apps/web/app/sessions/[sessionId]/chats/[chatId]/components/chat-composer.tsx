@@ -14,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -32,6 +33,7 @@ import type { SkillSuggestion } from "@/app/api/sessions/[sessionId]/skills/rout
 import type { WebAgentUIMessage } from "@/app/types";
 import type { FileUIPart } from "ai";
 import { ComposerHighlight } from "@/components/chat/composer-highlight";
+import { ChatNotice } from "@/components/chat/chat-notice";
 import { FileSuggestionsDropdown } from "@/components/file-suggestions-dropdown";
 import { ImageAttachmentsPreview } from "@/components/image-attachments-preview";
 import { useInlineQuestion } from "@/components/inline-question-input";
@@ -161,6 +163,22 @@ interface ChatComposerProps {
   initialDraftText?: string | null;
 }
 
+// The browser's online bit is only a local connectivity hint, not proof
+// that Entry is reachable. Preserve the normal receipt/reconnect flow when
+// it says online, but do not start new actions when it explicitly says offline.
+function browserOnlineHint(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
+function subscribeBrowserOnline(onChange: () => void): () => void {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+}
+
 export const ChatComposer = memo(
   forwardRef<ChatComposerHandle, ChatComposerProps>(function ChatComposer(
     {
@@ -219,8 +237,10 @@ export const ChatComposer = memo(
     const [cursorPosition, setCursorPosition] = useState(0);
     const [isDragging, setIsDragging] = useState(false);
     const [planMode, setPlanMode] = useState(false);
-    const [isOnline, setIsOnline] = useState(() =>
-      typeof navigator === "undefined" ? true : navigator.onLine !== false,
+    const isOnline = useSyncExternalStore(
+      subscribeBrowserOnline,
+      browserOnlineHint,
+      () => true,
     );
     const [recallState, setRecallState] = useState<PromptRecallState>({
       index: null,
@@ -245,18 +265,6 @@ export const ChatComposer = memo(
     useEffect(() => {
       writeChatDraft(chatId, input);
     }, [chatId, input]);
-
-    useEffect(() => {
-      if (typeof window === "undefined") return;
-      const handleOnline = () => setIsOnline(true);
-      const handleOffline = () => setIsOnline(false);
-      window.addEventListener("online", handleOnline);
-      window.addEventListener("offline", handleOffline);
-      return () => {
-        window.removeEventListener("online", handleOnline);
-        window.removeEventListener("offline", handleOffline);
-      };
-    }, []);
 
     const isIosDevice = useMemo(() => {
       if (typeof navigator === "undefined") {
@@ -758,22 +766,15 @@ export const ChatComposer = memo(
             />
           )}
           {!isOnline && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/60 px-3 py-2 text-xs text-foreground"
-            >
-              <div className="flex items-center gap-2">
-                <WifiOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span>
-                  Offline — active turns keep running on the server and will
-                  sync automatically when your connection returns.
-                </span>
-              </div>
-              <span className="hidden shrink-0 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">
-                Durable stream
-              </span>
-            </div>
+            <ChatNotice
+              className="mb-2"
+              icon={WifiOff}
+              title={
+                isBusy
+                  ? "Offline · Started runs can continue"
+                  : "Offline · Reconnect to send"
+              }
+            />
           )}
           {topPanelsSlot}
           {planMode &&
@@ -791,7 +792,9 @@ export const ChatComposer = memo(
                     size="sm"
                     variant="ghost"
                     className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                    disabled={!isOnline}
                     onClick={() => {
+                      if (!browserOnlineHint()) return;
                       const promptText =
                         "/plan Use ask_user_question to clarify any open decisions or trade-offs before finalizing the plan.";
                       void onSubmitMessage({
@@ -829,7 +832,9 @@ export const ChatComposer = memo(
                     type="button"
                     size="sm"
                     className="h-7 rounded-lg bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-500"
+                    disabled={!isOnline}
                     onClick={() => {
+                      if (!browserOnlineHint()) return;
                       setPlanMode(false);
                       const approveText =
                         "Plan approved. Execute it step-by-step now.";
@@ -867,7 +872,7 @@ export const ChatComposer = memo(
                   e.preventDefault();
                   if (showInlineQuestion) return;
                   if (isArchived) return;
-                  if (composerGate) return;
+                  if (composerGate || !browserOnlineHint()) return;
 
                   if (isShellMode) {
                     const command = input.slice(1).trim();
@@ -1325,7 +1330,11 @@ export const ChatComposer = memo(
                         <Button
                           type="button"
                           size="icon"
-                          onClick={onStopStream}
+                          onClick={() => {
+                            if (browserOnlineHint()) onStopStream();
+                          }}
+                          disabled={!isOnline}
+                          title={!isOnline ? "Reconnect to stop" : undefined}
                           data-composer-icon=""
                           aria-label="Stop response"
                           className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
@@ -1352,6 +1361,7 @@ export const ChatComposer = memo(
                                   inputRef.current?.blur();
                                 }}
                                 disabled={
+                                  !isOnline ||
                                   savingSubmission ||
                                   isArchived ||
                                   Boolean(composerGate) ||
@@ -1367,7 +1377,7 @@ export const ChatComposer = memo(
                                   <ArrowUp className="h-4 w-4" />
                                 )}
                               </Button>
-                              {isBusy && !isShellMode && (
+                              {isOnline && isBusy && !isShellMode && (
                                 <span
                                   className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background"
                                   aria-hidden="true"
@@ -1378,13 +1388,15 @@ export const ChatComposer = memo(
                             </span>
                           </TooltipTrigger>
                           <TooltipContent side="top">
-                            {savingSubmission
-                              ? "Saving message…"
-                              : isShellMode
-                                ? "Run in terminal"
-                                : isBusy
-                                  ? `Queue message (position ${queuedCount + 1})`
-                                  : "Send message"}
+                            {!isOnline
+                              ? "Reconnect to send"
+                              : savingSubmission
+                                ? "Saving message…"
+                                : isShellMode
+                                  ? "Run in terminal"
+                                  : isBusy
+                                    ? `Queue message (position ${queuedCount + 1})`
+                                    : "Send message"}
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -1400,6 +1412,7 @@ export const ChatComposer = memo(
                                   size="icon"
                                   variant="secondary"
                                   disabled={
+                                    !isOnline ||
                                     isArchived ||
                                     Boolean(composerGate) ||
                                     isSendingInbox ||
@@ -1409,6 +1422,7 @@ export const ChatComposer = memo(
                                     selectedSkills.length > 0
                                   }
                                   onClick={async () => {
+                                    if (!browserOnlineHint()) return;
                                     const text = input.trim();
                                     if (!text) return;
                                     const accepted =
@@ -1437,7 +1451,9 @@ export const ChatComposer = memo(
                               </span>
                             </TooltipTrigger>
                             <TooltipContent side="top">
-                              Send to agent inbox (agent reads on next step)
+                              {isOnline
+                                ? "Send to agent inbox (agent reads on next step)"
+                                : "Reconnect to send"}
                             </TooltipContent>
                           </Tooltip>
                         )}

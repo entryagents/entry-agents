@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { getFollowUpConstraints } from "./follow-up-constraints";
+import {
+  getFollowUpConstraints,
+  isIsolatedRunSession,
+} from "./follow-up-constraints";
 
 const session = {
   id: "session",
@@ -10,6 +13,14 @@ const session = {
 const run = { sessionId: "session", userId: "owner", executionMode: "sandbox" };
 
 describe("isolated chat follow-up policy", () => {
+  test("fork capability is isolated for both managed kinds and legacy read-only Github", () => {
+    expect(isIsolatedRunSession(session)).toBe(false);
+    expect(isIsolatedRunSession({ ...session, kind: "automation" })).toBe(true);
+    expect(isIsolatedRunSession({ ...session, kind: "pr_review" })).toBe(true);
+    expect(isIsolatedRunSession({ ...session, readOnlyGithub: true })).toBe(
+      true,
+    );
+  });
   test("ordinary interactive launches are unchanged", () =>
     expect(getFollowUpConstraints(session)).toEqual({}));
   test("review follow-up retains read-only and sandbox-free policies", () =>

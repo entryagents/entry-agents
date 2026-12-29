@@ -77,18 +77,6 @@ function CloudWispCanvas({
     let isDark = document.documentElement.classList.contains("dark");
     let sprite = buildCloudSprite(isDark);
 
-    const observer = new MutationObserver(() => {
-      const nextDark = document.documentElement.classList.contains("dark");
-      if (nextDark !== isDark) {
-        isDark = nextDark;
-        sprite = buildCloudSprite(isDark);
-      }
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
     let width = 0;
     let height = 0;
     const banks: CloudBank[] = [];
@@ -132,14 +120,22 @@ function CloudWispCanvas({
       seedBanks(width, height);
     };
 
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-
+    // Before the observer's first callback, seed the initially visible
+    // canvas synchronously. The photographs remain the SSR backdrop.
+    const initialRect = canvas.getBoundingClientRect();
+    let inViewport =
+      typeof IntersectionObserver === "undefined" ||
+      (initialRect.bottom > 0 &&
+        initialRect.right > 0 &&
+        initialRect.top < window.innerHeight &&
+        initialRect.left < window.innerWidth);
+    const canDraw = () => inViewport && !document.hidden;
     let rafId = 0;
     let lastTime = performance.now();
 
     const drawFrame = (now: number) => {
+      rafId = 0;
+      if (!canDraw()) return;
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
@@ -166,12 +162,64 @@ function CloudWispCanvas({
       }
     };
 
-    drawFrame(lastTime);
+    const stopFrame = () => {
+      if (!rafId) return;
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    };
+    const syncDrawing = () => {
+      if (!canDraw()) {
+        stopFrame();
+        return;
+      }
+      if (reducedMotion) {
+        stopFrame();
+        drawFrame(performance.now());
+      } else if (!rafId) {
+        // Resume from a fresh clock rather than catch up on offscreen time.
+        lastTime = performance.now();
+        drawFrame(lastTime);
+      }
+    };
+
+    resize();
+    const ro = new ResizeObserver(() => {
+      resize();
+      syncDrawing();
+    });
+    ro.observe(canvas);
+
+    const visibilityObserver =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(([entry]) => {
+            inViewport = Boolean(entry?.isIntersecting);
+            syncDrawing();
+          })
+        : null;
+    visibilityObserver?.observe(canvas);
+    document.addEventListener("visibilitychange", syncDrawing);
+
+    const observer = new MutationObserver(() => {
+      const nextDark = document.documentElement.classList.contains("dark");
+      if (nextDark !== isDark) {
+        isDark = nextDark;
+        sprite = buildCloudSprite(isDark);
+        syncDrawing();
+      }
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+
+    syncDrawing();
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopFrame();
       ro.disconnect();
+      visibilityObserver?.disconnect();
       observer.disconnect();
+      document.removeEventListener("visibilitychange", syncDrawing);
     };
   }, [density, reducedMotion]);
 

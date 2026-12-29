@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
 import { mergePreservingLocalWork } from "./merge-preserving-local-work";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+  resolveSyntheticTerminalTextIndex,
+} from "./synthetic-terminal-text";
 
 describe("mergePreservingLocalWork", () => {
   test("returns empty array when both inputs are empty", () => {
@@ -183,14 +188,21 @@ describe("mergePreservingLocalWork", () => {
     expect(merged[0]?.metadata?.selectedModelId).toBe("claude-3-7-sonnet");
   });
 
-  test("moves server setup-error fallback to metadata.turnError instead of splitting local partial work", () => {
+  test("keeps an expressly marked server fallback after local work for the stop row", () => {
     const setupErrorText =
       "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.";
+    const receipt = createSyntheticTerminalTextReceipt(
+      "fixture",
+      "setup-error",
+      setupErrorText,
+    );
+    const marked = syntheticTerminalTextPart(receipt);
     const serverMsgs: WebAgentUIMessage[] = [
       {
         id: "a1",
         role: "assistant",
-        parts: [{ type: "text", text: setupErrorText }],
+        parts: [marked],
+        metadata: { turnError: setupErrorText, syntheticTerminalText: receipt },
       },
     ];
     const localMsgs: WebAgentUIMessage[] = [
@@ -209,8 +221,37 @@ describe("mergePreservingLocalWork", () => {
     expect(merged[0]?.parts).toEqual([
       { type: "reasoning", text: "Inspecting chat workflow..." },
       { type: "text", text: "Let's check lines 1500-1750." },
+      marked,
     ]);
     expect(merged[0]?.metadata?.turnError).toBe(setupErrorText);
+    expect(
+      resolveSyntheticTerminalTextIndex(merged[0]?.metadata, merged[0]?.parts),
+    ).toBe(2);
+    // Lost acknowledgement may leave matching real text in the browser. It
+    // remains separate from the server receipt even when wording is equal.
+    const real = { type: "text" as const, text: setupErrorText };
+    const matchingLocal = [
+      { ...localMsgs[0]!, parts: [...localMsgs[0]!.parts, real] },
+    ];
+    const matchingMerged = mergePreservingLocalWork(
+      serverMsgs,
+      matchingLocal,
+    )[0]!;
+    expect(matchingMerged.parts).toContainEqual(real);
+    expect(matchingMerged.parts).toContainEqual(marked);
+    expect(
+      resolveSyntheticTerminalTextIndex(
+        matchingMerged.metadata,
+        matchingMerged.parts,
+      ),
+    ).toBe(3);
+    // Legacy prose without a receipt can never be promoted to a synthetic part.
+    const legacy = mergePreservingLocalWork(
+      [{ ...serverMsgs[0]!, parts: [real], metadata: undefined }],
+      localMsgs,
+    )[0]!;
+    expect(legacy.parts).toContainEqual(real);
+    expect(legacy.metadata?.turnError).toBeUndefined();
   });
 
   test("never duplicates multi-step text and tool parts when server and local share the same assistant message", () => {

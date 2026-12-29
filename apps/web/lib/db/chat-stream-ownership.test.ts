@@ -1,6 +1,12 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import { getTableName, type SQL } from "drizzle-orm";
 import { type PgTable, PgDialect } from "drizzle-orm/pg-core";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+  resolveSyntheticTerminalTextIndex,
+} from "../chat/synthetic-terminal-text";
+import type { WebAgentUIMessage } from "@/app/types";
 
 let owner: {
   activeStreamId: string | null;
@@ -159,6 +165,40 @@ test("matching owner commits terminal stream pointer with message and replay can
     }),
   ).toMatchObject({ chatFinalized: true, message: completed });
   expect(actions).toEqual(["lock:chats:update"]);
+});
+
+test("owned terminal write retains exact server marker in wrapped JSON and metadata column", async () => {
+  const text = "Interrupted before finishing. Try again.";
+  const receipt = createSyntheticTerminalTextReceipt(
+    "new-run",
+    "setup-error",
+    text,
+  );
+  const metadata = { turnError: text, syntheticTerminalText: receipt };
+  const marked = syntheticTerminalTextPart(receipt);
+  const real = { type: "text" as const, text };
+  // Both can coexist after a lost acknowledgement/reconciliation: matching
+  // model prose never becomes the explicitly marked compatibility part.
+  const wrapped: WebAgentUIMessage = {
+    id: "assistant",
+    role: "assistant",
+    parts: [real, marked],
+    metadata,
+  };
+  expect(
+    await upsertChatMessageAndClearActiveStream(
+      { ...stale, parts: wrapped, metadata },
+      "new-run",
+      { finalizeStatus: "failed" },
+    ),
+  ).toMatchObject({ chatFinalized: true });
+  expect(message.parts).toEqual(wrapped);
+  expect(message.metadata).toEqual(metadata);
+  const stored = message.parts as WebAgentUIMessage;
+  expect(resolveSyntheticTerminalTextIndex(stored.metadata, stored.parts)).toBe(
+    1,
+  );
+  expect(stored.parts[0]).toEqual(real);
 });
 
 test("atomic fallback clear writes status under same ownership SQL fence", async () => {
@@ -324,6 +364,11 @@ test("stop snapshot rejects unproved identity including stale identity from prio
   expect(actions).toEqual(["lock:chats:update", "lock:chats:update"]);
 });
 test("current assistant stop accepts visible text extension but cannot forge tool execution or metadata", async () => {
+  const spoofedReceipt = createSyntheticTerminalTextReceipt(
+    "new-run",
+    "setup-error",
+    "Start and more",
+  );
   const pending = {
     type: "tool-bash",
     toolCallId: "call",
@@ -347,17 +392,25 @@ test("current assistant stop accepts visible text extension but cannot forge too
       parts: {
         id: "assistant",
         role: "assistant",
-        metadata: { modelId: "forged" },
+        metadata: {
+          modelId: "forged",
+          syntheticTerminalText: spoofedReceipt,
+          turnError: spoofedReceipt.text,
+        },
         parts: [
           {
             type: "text",
             text: "Start and more",
-            providerMetadata: { fake: true },
+            providerMetadata:
+              syntheticTerminalTextPart(spoofedReceipt).providerMetadata,
           },
           forged,
         ],
       },
-      metadata: { fake: true },
+      metadata: {
+        syntheticTerminalText: spoofedReceipt,
+        turnError: spoofedReceipt.text,
+      },
     },
     { workflowRunId: "new-run", preserveCheckpointProgress: true },
   );

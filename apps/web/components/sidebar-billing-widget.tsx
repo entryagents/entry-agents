@@ -3,7 +3,9 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useSidebar } from "@/components/ui/sidebar";
-import useSWR, { mutate } from "swr";
+import useSWR, { mutate, useSWRConfig } from "swr";
+import { useSession } from "@/hooks/use-session";
+import type { SessionUserInfo } from "@/lib/session/types";
 import { EntryMark } from "@/components/entry-mark";
 import { cn } from "@/lib/utils";
 import { formatUsdCents } from "@/lib/format-usd";
@@ -16,6 +18,8 @@ export interface UsageWindowMetric {
 }
 
 export interface BillingMeResponse {
+  /** Verified server account; older receipts without it cannot authorize a quote. */
+  userId?: string;
   plan: string;
   isAdmin?: boolean;
   planName: string;
@@ -82,6 +86,31 @@ export function formatExpirationDate(isoString: string): string {
 }
 
 const BILLING_SWR_KEY = "/api/billing/me";
+export function billingMeCacheKey(userId: string | undefined) {
+  return userId ? ([BILLING_SWR_KEY, userId] as const) : null;
+}
+export function isBillingMeCacheKey(key: unknown): boolean {
+  return (
+    Array.isArray(key) &&
+    key.length === 2 &&
+    key[0] === BILLING_SWR_KEY &&
+    typeof key[1] === "string" &&
+    key[1].length > 0
+  );
+}
+class BillingReceiptMismatchError extends Error {
+  override name = "BillingReceiptMismatchError";
+}
+export function isBillingReceiptForAccount(
+  data: { userId?: string; detectedCurrency?: unknown } | null | undefined,
+  expectedUserId: string | undefined,
+): boolean {
+  return Boolean(
+    expectedUserId &&
+    data?.userId === expectedUserId &&
+    (data.detectedCurrency === "NGN" || data.detectedCurrency === "USD"),
+  );
+}
 const BILLING_SYNC_CHANNEL = "entry-billing-sync";
 const scheduleBillingSync = createBillingSyncScheduler({
   intervalMs: 5_000,
@@ -90,7 +119,7 @@ const scheduleBillingSync = createBillingSyncScheduler({
     setTimeout(fn, delay);
   },
   revalidate: () => {
-    void mutate(BILLING_SWR_KEY);
+    void mutate(isBillingMeCacheKey);
   },
   broadcast: () => {
     if (typeof window === "undefined" || !("BroadcastChannel" in window))
@@ -106,7 +135,10 @@ const scheduleBillingSync = createBillingSyncScheduler({
   },
 });
 
-async function fetchBillingMeNoStore(url: string): Promise<BillingMeResponse> {
+async function fetchBillingMeNoStore([url, expectedUserId]: readonly [
+  string,
+  string,
+]): Promise<BillingMeResponse> {
   const res = await fetch(url, {
     cache: "no-store",
     headers: {
@@ -117,7 +149,13 @@ async function fetchBillingMeNoStore(url: string): Promise<BillingMeResponse> {
   if (!res.ok) {
     throw new Error(`Failed to fetch billing state: ${res.status}`);
   }
-  return res.json() as Promise<BillingMeResponse>;
+  const data = (await res.json()) as BillingMeResponse;
+  if (!isBillingReceiptForAccount(data, expectedUserId)) {
+    throw new BillingReceiptMismatchError(
+      "Billing account receipt could not be verified",
+    );
+  }
+  return data;
 }
 
 /** Stream events revalidate at most once per five seconds with a trailing
@@ -166,8 +204,15 @@ export const PLAN_STYLES: Record<
 };
 
 export function useBillingMe() {
+  const {
+    session,
+    loading: sessionLoading,
+    error: sessionError,
+  } = useSession();
+  const { mutate: mutateCache } = useSWRConfig();
+  const accountId = sessionError ? undefined : session?.user?.id;
   const swr = useSWR<BillingMeResponse>(
-    BILLING_SWR_KEY,
+    billingMeCacheKey(accountId),
     fetchBillingMeNoStore,
     {
       refreshInterval: 30_000,
@@ -200,7 +245,34 @@ export function useBillingMe() {
     };
   }, []);
 
-  return swr;
+  const receiptMismatch = swr.error instanceof BillingReceiptMismatchError;
+  const data =
+    accountId &&
+    !receiptMismatch &&
+    isBillingReceiptForAccount(swr.data, accountId)
+      ? swr.data
+      : undefined;
+  return {
+    data,
+    error: sessionError ?? swr.error,
+    isLoading: sessionLoading || swr.isLoading,
+    get isValidating() {
+      return swr.isValidating;
+    },
+    mutate: swr.mutate,
+    retry: async () => {
+      if (sessionError || !accountId || receiptMismatch) {
+        const verified = await mutateCache<SessionUserInfo>(
+          "/api/auth/info",
+        ).catch(() => undefined);
+        if (accountId && verified?.user?.id === accountId) {
+          await swr.mutate().catch(() => {});
+        }
+      } else {
+        await swr.mutate().catch(() => {});
+      }
+    },
+  };
 }
 
 export function formatCompactUsdCents(cents: number): string {

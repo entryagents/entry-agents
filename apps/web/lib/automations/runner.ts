@@ -19,7 +19,7 @@ import {
   findActivePrReviewRunForPr,
   findDeferredPrReviewRunForSha,
   getRepoReviewConfig,
-  listRepoReviewConfigsByRepo,
+  getRepoReviewDispatchPolicy,
   getPrReviewRunById,
   DEFERRED_PR_REVIEW_REASON,
   getAutomationRunByChatId,
@@ -550,7 +550,7 @@ async function reconcileAutomaticReviewReceipt(
     return { triggered: false, reason: "Automatic review remains pending." };
   try {
     // Recheck current configuration, not the webhook's historical policy.
-    const configs = await listRepoReviewConfigsByRepo(
+    const { configs, caseAlias } = await getRepoReviewDispatchPolicy(
       request.repoOwner,
       request.repoName,
     );
@@ -560,9 +560,10 @@ async function reconcileAutomaticReviewReceipt(
       request.repoName,
     );
     if (
-      request.configId
+      caseAlias ||
+      (request.configId
         ? !cfg?.enabled || cfg.id !== request.configId
-        : configs.length !== 0
+        : configs.length !== 0)
     ) {
       await finishAutomaticReviewRequest(
         receipt.id,
@@ -742,6 +743,31 @@ async function settleUnavailableAutomaticReview(
   );
 }
 
+async function mentionConfigStillValid(
+  params: PrReviewRunRequest,
+): Promise<boolean> {
+  try {
+    const policy = await getRepoReviewDispatchPolicy(
+      params.repoOwner,
+      params.repoName,
+    );
+    return (
+      !policy.caseAlias &&
+      (params.config
+        ? policy.configs.some(
+            (cfg) =>
+              cfg.id === params.config?.id &&
+              cfg.userId === params.userId &&
+              cfg.triggerOnMention &&
+              cfg.updatedAt?.getTime() === params.config?.updatedAt?.getTime(),
+          )
+        : policy.configs.length === 0)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function triggerPrReviewRunInternal(
   request: PrReviewRunRequest,
   automaticClaim?: AutomaticPrReviewRequestRow,
@@ -776,6 +802,12 @@ async function triggerPrReviewRunInternal(
     };
   }
   if (!automaticClaim) {
+    if (
+      params.triggerType === "pr_mention" &&
+      !(await mentionConfigStillValid(params))
+    ) {
+      return { triggered: false, reason: "Review configuration changed." };
+    }
     // Prove that the billed Entry user has repository write access and the
     // app installation covers this repository before spending any credits.
     const access = await verifyReviewRepoAccess(params);
@@ -947,18 +979,18 @@ async function triggerPrReviewRunInternal(
       params.repoOwner,
       params.repoName,
     );
-    const allConfigs = await listRepoReviewConfigsByRepo(
-      params.repoOwner,
-      params.repoName,
-    );
-    let configStillValid = original.configId
-      ? Boolean(
-          currentConfig?.enabled &&
-          currentConfig.id === original.configId &&
-          currentConfig.updatedAt?.getTime() ===
-            params.config?.updatedAt?.getTime(),
-        )
-      : allConfigs.length === 0;
+    const { configs: allConfigs, caseAlias } =
+      await getRepoReviewDispatchPolicy(params.repoOwner, params.repoName);
+    let configStillValid =
+      !caseAlias &&
+      (original.configId
+        ? Boolean(
+            currentConfig?.enabled &&
+            currentConfig.id === original.configId &&
+            currentConfig.updatedAt?.getTime() ===
+              params.config?.updatedAt?.getTime(),
+          )
+        : allConfigs.length === 0);
     if (configStillValid && !original.configId) {
       const installations = await getInstallationsByInstallationId(
         original.installationId,
@@ -1087,6 +1119,23 @@ async function triggerPrReviewRunInternal(
         code: finalAccess.code,
       };
     }
+  }
+  if (
+    !automaticClaim &&
+    params.triggerType === "pr_mention" &&
+    !(await mentionConfigStillValid(params))
+  ) {
+    const reason = "Review configuration changed before mention start.";
+    await finalizePrReviewRunRecord({
+      runId: runRecord.id,
+      status: "failed",
+      onlyIfActive: true,
+      errorMessage: reason,
+    });
+    await setChatRunStatus(chatRecord.id, "failed", {
+      onlyIfActiveStreamId: null,
+    }).catch(() => {});
+    return { triggered: false, runId: runRecord.id, reason };
   }
   let wfRun: Awaited<ReturnType<typeof start>>;
   try {

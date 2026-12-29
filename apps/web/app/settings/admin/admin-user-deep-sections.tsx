@@ -1,5 +1,6 @@
 "use client";
 
+import { isPurchasedExpirySentinel } from "./purchased-credit-display";
 import {
   Clock,
   Download,
@@ -91,55 +92,115 @@ export function parseUserAgent(ua: string | null): {
 }
 
 export function UserCreditLotsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
+  const active = deep.creditLots.filter(
+    (lot) => !lot.expired && lot.remainingCents > 0,
+  );
+  const historical = deep.creditLots.filter(
+    (lot) => lot.expired || lot.remainingCents <= 0,
+  );
+  const eligibleRecorded = active.reduce(
+    (sum, lot) => sum + lot.remainingCents,
+    0,
+  );
+  const expiredPending = historical
+    .filter((lot) => lot.expired)
+    .reduce((sum, lot) => sum + Math.max(0, lot.remainingCents), 0);
+  const renderLots = (lots: typeof deep.creditLots) => (
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Grant</TableHead>
+            <TableHead className="text-right">Eligible</TableHead>
+            <TableHead className="text-right">Recorded</TableHead>
+            <TableHead className="text-right">Expires</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {lots.map((lot) => (
+            <TableRow key={lot.id}>
+              <TableCell className="font-medium capitalize">
+                {lot.kind}
+                <span className="block text-xs font-normal text-muted-foreground">
+                  {lot.expired
+                    ? "Expired"
+                    : lot.remainingCents <= 0
+                      ? "Spent"
+                      : "Active"}
+                </span>
+              </TableCell>
+              <TableCell className="text-right font-mono tabular-nums">
+                {formatUsdCents(lot.expired ? 0 : lot.remainingCents)}
+              </TableCell>
+              <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                {formatUsdCents(lot.remainingCents)}
+                <span className="block text-xs">
+                  of {formatUsdCents(lot.originalCents)}
+                </span>
+              </TableCell>
+              <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
+                {isPurchasedExpirySentinel(lot)
+                  ? "Never expires"
+                  : formatShortDate(lot.expiresAt)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
   return (
     <Card className="rounded-xl border-border/70">
-      <CardHeader className="pb-3">
-        <div className="flex items-center gap-2">
-          <Wallet className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          <CardTitle className="text-base font-medium">
-            Credit lots &amp; expiration schedule
-          </CardTitle>
-        </div>
+      <CardHeader className="pb-2">
+        <CardTitle className="flex items-center gap-2 text-base font-medium">
+          <Wallet className="size-4 text-muted-foreground" strokeWidth={1.5} />{" "}
+          Credit grants
+        </CardTitle>
         <CardDescription className="text-xs">
-          Per-grant credit buckets in FEFO consumption order
+          Recorded lots at this telemetry read; not a reconciled wallet balance.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
         {deep.creditLots.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No credit lots recorded yet
+            No recorded grant rows returned.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Type</TableHead>
-                  <TableHead className="text-right">Remaining</TableHead>
-                  <TableHead className="text-right">Original</TableHead>
-                  <TableHead className="text-right">Expires</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {deep.creditLots.map((lot) => (
-                  <TableRow key={lot.id}>
-                    <TableCell className="font-medium capitalize">
-                      {lot.kind}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
-                      {formatUsdCents(lot.remainingCents)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
-                      {formatUsdCents(lot.originalCents)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
-                      {formatShortDate(lot.expiresAt)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+          <>
+            <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border/70 p-3">
+              <div>
+                <dt className="text-xs text-muted-foreground">
+                  Eligible recorded lots
+                </dt>
+                <dd className="mt-1 font-mono text-lg font-medium tabular-nums">
+                  {formatUsdCents(eligibleRecorded)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">
+                  Expired, still recorded
+                </dt>
+                <dd className="mt-1 font-mono text-lg font-medium tabular-nums">
+                  {formatUsdCents(expiredPending)}
+                </dd>
+              </div>
+            </dl>
+            {active.length > 0 ? (
+              renderLots(active)
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No active recorded grants.
+              </p>
+            )}
+            {historical.length > 0 ? (
+              <details className="rounded-lg border border-border/70 p-3">
+                <summary className="cursor-pointer text-sm font-medium">
+                  Expired and spent grants ({historical.length})
+                </summary>
+                <div className="mt-2">{renderLots(historical)}</div>
+              </details>
+            ) : null}
+          </>
         )}
       </CardContent>
     </Card>

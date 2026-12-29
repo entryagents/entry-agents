@@ -1,3 +1,4 @@
+import type { ScheduledReceiptSettlement } from "@/lib/sandbox/admission-receipt-settlement";
 import {
   canOperateOnSandbox,
   clearSandboxState,
@@ -24,11 +25,26 @@ import {
 async function finalizeArchivedSandboxStep(
   sessionId: string,
   logPrefix: string,
+  receiptSettlement?: ScheduledReceiptSettlement,
 ): Promise<{
   action: "stopped" | "already-clear" | "skipped";
   reason?: string;
 }> {
   "use step";
+
+  if (receiptSettlement) {
+    if (receiptSettlement.sessionId !== sessionId)
+      return { action: "skipped", reason: "receipt-session-mismatch" };
+    const { settleScheduledReceipt } =
+      await import("@/lib/sandbox/verified-cleanup-maintenance");
+    try {
+      return (await settleScheduledReceipt(receiptSettlement))
+        ? { action: "stopped" }
+        : { action: "skipped", reason: "receipt-unconfirmed" };
+    } catch {
+      return { action: "skipped", reason: "receipt-unconfirmed" };
+    }
+  }
 
   const { getSessionById, updateSession } = await import("@/lib/db/sessions");
 
@@ -109,7 +125,8 @@ async function finalizeArchivedSandboxStep(
 export async function archiveSandboxStopWorkflow(
   sessionId: string,
   logPrefix: string,
+  receiptSettlement?: ScheduledReceiptSettlement,
 ) {
   "use workflow";
-  return finalizeArchivedSandboxStep(sessionId, logPrefix);
+  return finalizeArchivedSandboxStep(sessionId, logPrefix, receiptSettlement);
 }

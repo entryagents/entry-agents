@@ -1,12 +1,21 @@
 "use client";
 
 import type { SandboxType } from "@/components/sandbox-selector-compact";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
-import useSWR, { useSWRConfig } from "swr";
+import useSWR, {
+  useSWRConfig,
+  type MutatorCallback,
+  type MutatorOptions,
+} from "swr";
 import type { Chat, Session } from "@/lib/db/schema";
 import type { VercelProjectSelection } from "@/lib/vercel/types";
-import { fetcher } from "@/lib/swr";
+import { fetcherNoStore } from "@/lib/swr";
+import {
+  isSessionListAuthorityError,
+  requireSessionListIdentity,
+  sessionListCacheKey,
+} from "@/lib/sessions/list-cache";
 import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 
 export type SessionWithUnread = Pick<
@@ -104,19 +113,51 @@ function mergeSessionWithSummary(
 export function useSessions(options?: {
   enabled?: boolean;
   includeArchived?: boolean;
-  initialData?: SessionsResponse;
+  viewerId?: string | null;
+  initialData?: SessionsResponse & { userId: string };
 }) {
-  const enabled = options?.enabled ?? true;
+  const viewerId = options?.viewerId ?? null;
+  const enabled = (options?.enabled ?? true) && Boolean(viewerId);
+  const liveViewerRef = useRef(enabled ? viewerId : null);
+  useEffect(() => {
+    liveViewerRef.current = enabled ? viewerId : null;
+    return () => {
+      liveViewerRef.current = null;
+    };
+  }, [enabled, viewerId]);
+
   const includeArchived = options?.includeArchived ?? true;
-  const sessionsEndpoint = includeArchived
-    ? "/api/sessions"
-    : "/api/sessions?status=active";
-
-  const initialData = options?.initialData;
-
-  const { data, error, isLoading, mutate } = useSWR<SessionsResponse>(
-    enabled ? "/api/sessions" : null,
-    () => fetcher<SessionsResponse>(sessionsEndpoint),
+  const key = useMemo(
+    () => (enabled ? sessionListCacheKey(viewerId, includeArchived) : null),
+    [enabled, viewerId, includeArchived],
+  );
+  const bootstrap = options?.initialData;
+  const initialData = useMemo(
+    () =>
+      bootstrap && viewerId && bootstrap.userId === viewerId
+        ? {
+            sessions: bootstrap.sessions,
+            archivedCount: bootstrap.archivedCount,
+          }
+        : undefined,
+    [bootstrap, viewerId],
+  );
+  const {
+    data: cachedData,
+    error,
+    isLoading,
+  } = useSWR<SessionsResponse>(
+    key,
+    async ([endpoint, expectedViewer]: readonly [string, string]) => {
+      const response = requireSessionListIdentity(
+        await fetcherNoStore<SessionsResponse & { userId: string }>(endpoint),
+        expectedViewer,
+      );
+      return {
+        sessions: response.sessions,
+        archivedCount: response.archivedCount,
+      };
+    },
     {
       fallbackData: initialData,
       revalidateOnMount: initialData ? false : undefined,
@@ -132,7 +173,23 @@ export function useSessions(options?: {
       },
     },
   );
+  const data =
+    enabled && !isSessionListAuthorityError(error) ? cachedData : undefined;
   const { mutate: globalMutate } = useSWRConfig();
+  // SWR's bound mutate follows its current hook key. Capture the exact
+  // account key for asynchronous work begun during this render instead.
+  const mutate = useCallback(
+    (
+      ...args: [
+        data?: SessionsResponse | MutatorCallback<SessionsResponse>,
+        options?: boolean | MutatorOptions<SessionsResponse>,
+      ]
+    ) =>
+      key
+        ? globalMutate<SessionsResponse>(key, ...args)
+        : Promise.resolve(undefined),
+    [globalMutate, key],
+  );
 
   useEffect(() => {
     if (!enabled || !initialData) {
@@ -154,6 +211,8 @@ export function useSessions(options?: {
 
   const createSession = useCallback(
     async (input: CreateSessionInput) => {
+      if (!viewerId || !enabled)
+        throw new Error("Session account is unavailable.");
       const previousData = cloneSessionsResponse(data);
 
       const res = await fetch("/api/sessions", {
@@ -178,6 +237,11 @@ export function useSessions(options?: {
       }
 
       const createdSession = responseData.session;
+      requireSessionListIdentity(createdSession, viewerId);
+      if (liveViewerRef.current !== viewerId) {
+        throw new Error("Account changed before session creation completed.");
+      }
+
       const createdChat = responseData.chat;
       const workflowRunId =
         typeof responseData.workflowRunId === "string"
@@ -241,7 +305,7 @@ export function useSessions(options?: {
         ...(initialMessageAccepted ? { initialMessageAccepted: true } : {}),
       } satisfies CreateSessionResponse;
     },
-    [data, globalMutate, mutate],
+    [data, globalMutate, mutate, viewerId, enabled],
   );
 
   const renameSession = useCallback(

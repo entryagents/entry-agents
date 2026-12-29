@@ -71,6 +71,11 @@ export function installPublicFixture(state: string, record: RecordCall) {
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
   let feedbackAttempts = 0;
+  let fixtureViewer: string | null = signedIn.user.id;
+  let saveSequence = 0;
+  const pendingSaves: Array<{ resolve: () => void; reject: () => void }> = [];
+  let draftSequence = 0;
+  const pendingDrafts: Array<() => void> = [];
   window.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
@@ -86,6 +91,25 @@ export function installPublicFixture(state: string, record: RecordCall) {
         query: url.searchParams.get("query"),
         repo: url.searchParams.get("repo"),
       });
+      if (
+        state === "new-save-child" &&
+        url.origin === location.origin &&
+        url.pathname === "/api/sessions/fixture-existing/chats" &&
+        method === "POST"
+      ) {
+        record("create-session", JSON.parse(String(init?.body)));
+        return new Promise<Response>((resolve) => {
+          Object.assign(window, {
+            fixtureResolveNewChat: () =>
+              resolve(
+                Response.json({
+                  chat: { id: "fixture-child", title: "Fixture child" },
+                  initialMessagePersisted: true,
+                }),
+              ),
+          });
+        });
+      }
       if (
         state.startsWith("feedback") &&
         url.origin === location.origin &&
@@ -122,12 +146,65 @@ export function installPublicFixture(state: string, record: RecordCall) {
           { error: "Fixture blocks external and mutation requests" },
           503,
         );
+      if (
+        state.startsWith("review-draft-") &&
+        url.pathname === "/api/github/pr-reviews/fixture-review/start-fix"
+      ) {
+        const requestViewer = fixtureViewer;
+        const number = ++draftSequence;
+        record("review-draft-request", { viewer: requestViewer, number });
+        const result =
+          requestViewer === signedIn.user.id
+            ? {
+                userId:
+                  state === "review-draft-mismatch"
+                    ? "fixture-other"
+                    : requestViewer,
+                draft: {
+                  selection: {
+                    runId: "fixture-review",
+                    chatId: "fixture-review-chat",
+                    expectedHeadSha: "a".repeat(40),
+                    findingIndex: 0,
+                  },
+                  repoOwner: project.repoOwner,
+                  repoName: project.repoName,
+                  branch: project.defaultBranch,
+                  prNumber: 123,
+                  findings: [
+                    {
+                      severity: "low",
+                      title: "Synthetic finding",
+                      description: "Fixture only",
+                    },
+                  ],
+                  prompt: `Private A review prompt receipt ${number}`,
+                },
+              }
+            : { error: "Review fix is not available for this account." };
+        return new Promise<Response>((resolve) => {
+          // Deliberately ignore abort: the UI must fence late completions.
+          pendingDrafts.push(() =>
+            resolve(
+              Response.json(result, {
+                status: requestViewer === signedIn.user.id ? 200 : 404,
+              }),
+            ),
+          );
+          Object.assign(window, {
+            fixtureReleaseReviewDraft: () => pendingDrafts.shift()?.(),
+          });
+        });
+      }
       if (url.pathname === "/api/auth/info")
         return json(
           publicPage
             ? { user: undefined }
             : {
                 ...signedIn,
+                user: fixtureViewer
+                  ? { ...signedIn.user, id: fixtureViewer }
+                  : undefined,
                 ...(state === "onboard-install"
                   ? { hasGitHubAccount: true }
                   : {}),
@@ -197,9 +274,15 @@ export function installPublicFixture(state: string, record: RecordCall) {
                   ],
         });
       if (url.pathname === "/api/sessions")
-        return json({ sessions: [], archivedCount: 0 });
+        return json({
+          userId: fixtureViewer,
+          sessions: [],
+          archivedCount: 0,
+        });
       if (url.pathname === "/api/billing/me")
         return json({
+          userId: fixtureViewer,
+          detectedCurrency: "USD",
           plan: "free",
           planName: "Free",
           creditBalanceCents: 100,
@@ -230,13 +313,63 @@ export function installPublicFixture(state: string, record: RecordCall) {
     { preconnect: () => {} },
   );
   return function PublicFixture() {
-    const initial = state.startsWith("branch")
-      ? new URLSearchParams({
-          repoOwner: project.repoOwner!,
-          repoName: project.repoName!,
-        })
-      : new URLSearchParams();
+    const reviewQuery = new URLSearchParams({
+      reviewFixRunId: "fixture-review",
+      reviewChatId: "fixture-review-chat",
+      expectedHeadSha: "a".repeat(40),
+      findingIndex: "0",
+      repoOwner: project.repoOwner!,
+      repoName: project.repoName!,
+      branch: project.defaultBranch!,
+    });
+    const initial =
+      state === "review-draft-url-prefill"
+        ? new URLSearchParams({ prompt: "Fixture URL seed" })
+        : state.startsWith("review-draft-")
+          ? reviewQuery
+          : state === "new-save-child"
+            ? new URLSearchParams({ sessionId: "fixture-existing" })
+            : state.startsWith("branch")
+              ? new URLSearchParams({
+                  repoOwner: project.repoOwner!,
+                  repoName: project.repoName!,
+                })
+              : new URLSearchParams();
     const [query, setQuery] = useState(initial);
+    const [viewer, setViewer] = useState<string | null>(signedIn.user.id);
+    const switchViewer = (next: string | null) => {
+      fixtureViewer = next;
+      setViewer(next);
+    };
+    if (state.startsWith("review-draft-")) {
+      Object.assign(window, {
+        fixtureSwitchReviewViewer: () => switchViewer("fixture-viewer-b"),
+        fixtureReturnReviewViewer: () => switchViewer(signedIn.user.id),
+        fixtureClearReviewViewer: () => switchViewer(null),
+        fixtureLeaveReviewToPrompt: () =>
+          setQuery(new URLSearchParams({ prompt: "Fixture URL seed" })),
+        fixtureChangeReviewUnrelatedQuery: () =>
+          setQuery(
+            new URLSearchParams({
+              ...Object.fromEntries(reviewQuery),
+              ...(state === "review-draft-canonical-equivalent"
+                ? { reviewChatId: " fixture-review-chat " }
+                : {}),
+              prompt: "Explicit URL value",
+            }),
+          ),
+      });
+    }
+    if (state.startsWith("new-save")) {
+      Object.assign(window, {
+        fixtureChangeNewChatTarget: () =>
+          setQuery(new URLSearchParams({ projectId: "fixture-second" })),
+        fixtureReturnNewChatTarget: () => setQuery(initial),
+        fixtureSwitchNewChatViewer: () => switchViewer("fixture-viewer-b"),
+        fixtureReturnNewChatViewer: () => switchViewer(signedIn.user.id),
+        fixtureClearNewChatViewer: () => switchViewer(null),
+      });
+    }
     const router = useMemo(
       () => ({
         bfcacheId: "fixture-public",
@@ -328,14 +461,41 @@ export function installPublicFixture(state: string, record: RecordCall) {
                     </Sidebar>
                     <SessionsShellProvider
                       value={{
+                        viewerId: viewer,
                         openNewSessionDialog: () => record("unexpected-dialog"),
                         createSession: async (input) => {
                           record("create-session", input);
-                          return {
+                          const sequence = ++saveSequence;
+                          const result = {
                             session: { id: "fixture-created" },
-                            chat: { id: "fixture-chat" },
+                            chat: {
+                              id:
+                                sequence === 1
+                                  ? "fixture-chat"
+                                  : "fixture-chat-next",
+                            },
                             initialMessageAccepted: true,
                           };
+                          if (state.startsWith("new-save")) {
+                            return new Promise<typeof result>(
+                              (resolve, reject) => {
+                                pendingSaves.push({
+                                  resolve: () => resolve(result),
+                                  reject: () =>
+                                    reject(
+                                      new Error("Fixture save unavailable"),
+                                    ),
+                                });
+                                Object.assign(window, {
+                                  fixtureResolveNewChat: () =>
+                                    pendingSaves.shift()?.resolve(),
+                                  fixtureRejectNewChat: () =>
+                                    pendingSaves.shift()?.reject(),
+                                });
+                              },
+                            );
+                          }
+                          return result;
                         },
                       }}
                     >

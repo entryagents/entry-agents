@@ -15,7 +15,8 @@ mock.module("./r2-workspace", () => ({
   ...realR2,
   getR2Config: () => fixtureConfig,
 }));
-const { verifyPreviousMachineArchive } = await import("./r2-sandbox-io");
+const { checkRecordedR2Archive, verifyPreviousMachineArchive } =
+  await import("./r2-sandbox-io");
 
 const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
 const sha = createHash("sha256").update(payload).digest("hex");
@@ -148,5 +149,64 @@ test("malformed checksum, autosave checkpoint or foreign user/machine never qual
     { ...params, bytes: null },
   ])
     expect(await verifyPreviousMachineArchive(args)).toBe(false);
+  expect(methods).toEqual([]);
+});
+
+test("recorded archive preflight requires a positive exact size for verified snapshots", async () => {
+  const input = {
+    snapshotUrl: params.snapshotUrl,
+    expectedUserId: params.userId,
+    expectedBytes: params.bytes,
+  };
+  expect(await checkRecordedR2Archive(input)).toEqual({ available: true });
+  expect(methods).toEqual(["HEAD"]);
+  mode = "wrong-head";
+  expect(await checkRecordedR2Archive(input)).toEqual({ available: false });
+  mode = "missing";
+  expect(await checkRecordedR2Archive(input)).toEqual({ available: false });
+  mode = "healthy";
+  expect(
+    await checkRecordedR2Archive({ ...input, expectedBytes: null }),
+  ).toEqual({ available: false });
+});
+test("wrong owner refuses before issuing even a HEAD", async () => {
+  expect(
+    await checkRecordedR2Archive({
+      snapshotUrl: params.snapshotUrl,
+      expectedUserId: "different-user",
+      expectedBytes: params.bytes,
+    }),
+  ).toEqual({ available: false });
+  expect(methods).toEqual([]);
+});
+test("legacy recorded backup requires nonempty object but not an immutable digest", async () => {
+  expect(
+    await checkRecordedR2Archive({
+      snapshotUrl:
+        "r2:workspaces/fixture-user/sessions/fixture/workspace.tar.gz",
+      expectedUserId: params.userId,
+    }),
+  ).toEqual({ available: true });
+  expect(methods).toEqual(["HEAD"]);
+});
+test("provider HEAD errors remain errors, not missing backups", async () => {
+  mode = "head-failure";
+  await expect(
+    checkRecordedR2Archive({
+      snapshotUrl: params.snapshotUrl,
+      expectedUserId: params.userId,
+      expectedBytes: params.bytes,
+    }),
+  ).rejects.toThrow("fixture HEAD unavailable");
+});
+
+test("malformed verified pointer refuses before paying to provision", async () => {
+  expect(
+    await checkRecordedR2Archive({
+      snapshotUrl: params.snapshotUrl.replace(sha, "bad"),
+      expectedUserId: params.userId,
+      expectedBytes: params.bytes,
+    }),
+  ).toEqual({ available: false });
   expect(methods).toEqual([]);
 });

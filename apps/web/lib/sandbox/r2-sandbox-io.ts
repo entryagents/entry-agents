@@ -115,6 +115,38 @@ export async function saveSandboxWorkspaceToR2(params: {
   };
 }
 
+/** A recorded archive must exist before admission can allocate a replacement
+ * VM. HEAD is an availability check only; restore still verifies the bytes. */
+export async function checkRecordedR2Archive(params: {
+  snapshotUrl: string;
+  expectedUserId: string;
+  expectedBytes?: number | null;
+}): Promise<{ available: boolean }> {
+  const config = getR2Config();
+  if (!config || !isR2SnapshotUrl(params.snapshotUrl))
+    return { available: false };
+  const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
+  const safeExpectedUser = params.expectedUserId.replace(
+    /[^a-zA-Z0-9_-]/g,
+    "_",
+  );
+  if (!key.startsWith(`workspaces/${safeExpectedUser}/`))
+    return { available: false };
+  const verified = params.snapshotUrl.includes("/verified/");
+  if (verified && !/#sha256=[a-f0-9]{64}$/.test(params.snapshotUrl))
+    return { available: false };
+  const head = await r2HeadObject(config, key);
+  return {
+    available:
+      head.exists &&
+      Number.isSafeInteger(head.bytes) &&
+      head.bytes > 0 &&
+      (!verified ||
+        (Number.isSafeInteger(params.expectedBytes) &&
+          head.bytes === params.expectedBytes)),
+  };
+}
+
 /**
  * Streams a workspace tarball directly from Cloudflare R2 into the Boxd VM
  * using a 10-minute presigned GET URL and extracts it into `workingDirectory`.
@@ -143,7 +175,7 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   }
 
   const head = await r2HeadObject(config, key);
-  if (!head.exists || head.bytes === 0) {
+  if (!head.exists || !Number.isSafeInteger(head.bytes) || head.bytes <= 0) {
     return { restored: false, bytes: 0 };
   }
 
@@ -185,6 +217,38 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   return { restored: true, bytes: head.bytes };
 }
 
+/** A dispatched single PUT has no terminal fence. A negative read is not
+ * proof of failure, and guest diagnostics are not authenticated provider proof.
+ * This receipt is diagnostic only: it cannot authorize recovery or deletion. */
+interface VerifiedUploadAttempt {
+  key: string;
+  writeId: string;
+  machineId: string;
+  sessionId: string;
+  bytes?: number;
+  sha256?: string;
+}
+
+// Keep internal correlation out of enumerable Error fields, JSON responses,
+// ordinary logs and generic workflow serialization. Only an explicit in-process
+// consumer may inspect this non-authorizing receipt.
+const unknownUploadAttempts = new WeakMap<
+  Error,
+  Readonly<VerifiedUploadAttempt>
+>();
+
+export class VerifiedBackupOutcomeUnknownError extends Error {
+  constructor(message: string, attempt: VerifiedUploadAttempt) {
+    super(message);
+    this.name = "VerifiedBackupOutcomeUnknownError";
+    unknownUploadAttempts.set(this, Object.freeze({ ...attempt }));
+  }
+
+  get attempt(): Readonly<VerifiedUploadAttempt> {
+    return unknownUploadAttempts.get(this)!;
+  }
+}
+
 /** A destructive cleanup requires an immutable, complete, read-back verified workspace. */
 export async function saveVerifiedSandboxWorkspaceToR2(params: {
   sandbox: Sandbox;
@@ -197,7 +261,13 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
 }): Promise<{ snapshotUrl: string; bytes: number }> {
   const config = getR2Config();
   if (!config) throw new Error("R2 is not configured; workspace retained");
-  await r2EnsureBucket(config);
+  try {
+    await r2EnsureBucket(config);
+  } catch {
+    throw new Error(
+      "R2 workspace backup preparation unavailable; workspace retained",
+    );
+  }
   const limits = getR2WorkspaceUploadLimits(
     await resolveUserPlanId(params.userId),
   );
@@ -216,6 +286,7 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
     key,
     expiresSeconds: 900,
     putIfAbsent: true,
+    writeId: id,
   });
   const get = r2PresignUrl({ config, method: "GET", key, expiresSeconds: 900 });
   const tmp = "/tmp/.entry_verified_" + id + ".tar.gz";
@@ -233,11 +304,16 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
   ) {
     const match = /#sha256=([a-f0-9]{64})$/.exec(prior.snapshotUrl);
     if (match) {
-      const head = await r2HeadObject(
-        config,
-        extractR2KeyFromSnapshotUrl(prior.snapshotUrl),
-      );
-      if (head.exists && head.bytes === prior.bytes) previousSha = match[1];
+      try {
+        const head = await r2HeadObject(
+          config,
+          extractR2KeyFromSnapshotUrl(prior.snapshotUrl),
+        );
+        if (head.exists && head.bytes === prior.bytes) previousSha = match[1];
+      } catch {
+        // Optional optimization must not expose the prior private archive key.
+        // Without a verified prior receipt, create a new immutable checkpoint.
+      }
     }
   }
   const command = buildVerifiedArchiveCommand(
@@ -247,44 +323,90 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
     get,
     Math.min(limits.maxArchiveBytes, 2_147_483_647),
     previousSha,
+    id,
   );
-  const result = await params.sandbox.exec(command, "/tmp", limits.timeoutMs);
-  const unchanged = /^unchanged (\d+) ([a-f0-9]{64})$/.exec(
-    result.stdout.trim(),
-  );
+  const attempt = {
+    key,
+    writeId: id,
+    machineId: params.machineId,
+    sessionId: params.sessionId,
+  };
+  let result;
+  try {
+    result = await params.sandbox.exec(command, "/tmp", limits.timeoutMs);
+  } catch {
+    throw new VerifiedBackupOutcomeUnknownError(
+      "R2 workspace backup outcome unconfirmed; machine retained",
+      attempt,
+    );
+  }
+  const stdout = typeof result?.stdout === "string" ? result.stdout.trim() : "";
+  const stderr = typeof result?.stderr === "string" ? result.stderr : "";
+  const unchanged = /^unchanged (\d+) ([a-f0-9]{64})$/.exec(stdout);
   if (
-    result.success &&
+    result?.success &&
     unchanged &&
     prior &&
     previousSha === unchanged[2] &&
     Number(unchanged[1]) === prior.bytes
   )
     return prior;
-  const match = /^(\d+) ([a-f0-9]{64})$/.exec(result.stdout.trim());
-  if (!result.success && result.stderr?.includes("ENTRY_BACKUP_SIZE_LIMIT")) {
+  const match = /^(\d+) ([a-f0-9]{64})$/.exec(stdout);
+  if (!result?.success && stderr.trim() === "ENTRY_BACKUP_SIZE_LIMIT") {
     const error = new Error(
       "Workspace archive exceeds your plan backup size limit; VM retained. Remove only files you no longer need or request a larger archive limit before retrying.",
     );
     error.name = "VerifiedBackupSizeLimit";
     throw error;
   }
-  if (!result.success || !match)
-    throw new Error(
+  if (!result?.success || !match) {
+    const prepared =
+      /(?:^|\n)ENTRY_BACKUP_PREPARED (\d+) ([a-f0-9]{64})(?:\n|$)/.exec(stderr);
+    const size = Number(prepared?.[1]);
+    throw new VerifiedBackupOutcomeUnknownError(
       "R2 complete workspace backup or read-back checksum failed; workspace retained",
+      prepared &&
+        Number.isSafeInteger(size) &&
+        size > 0 &&
+        size <= 2_147_483_647
+        ? { ...attempt, bytes: size, sha256: prepared[2]! }
+        : attempt,
     );
+  }
   const bytes = Number(match[1]);
-  const head = await r2HeadObject(config, key);
-  if (!head.exists || bytes <= 0 || head.bytes !== bytes)
-    throw new Error("R2 archive size verification failed; workspace retained");
+  const attemptedArchive = { ...attempt, bytes, sha256: match[2]! };
+  // Even a signed HEAD 404 after a timeout is not a terminal failed PUT.
+  // Never turn an absent or mismatched read into a destructive failure receipt.
+  let head;
+  try {
+    head = await r2HeadObject(config, key);
+  } catch {
+    throw new VerifiedBackupOutcomeUnknownError(
+      "R2 archive size verification failed; workspace retained",
+      attemptedArchive,
+    );
+  }
+  if (
+    !head.exists ||
+    !Number.isSafeInteger(bytes) ||
+    bytes <= 0 ||
+    head.bytes !== bytes ||
+    head.writeId !== id
+  )
+    throw new VerifiedBackupOutcomeUnknownError(
+      "R2 archive size or write identity verification failed; workspace retained",
+      attemptedArchive,
+    );
   // The guest readback and HEAD are not an independent host observation.
   // Destructive cleanup must stream the full stored body, byte count and
   // digest from R2; routine autosaves keep their existing cost bound.
   if (
     params.purpose !== "checkpoint" &&
-    !(await r2VerifyObjectDigest(config, key, bytes, match[2]!))
+    !(await r2VerifyObjectDigest(config, key, bytes, match[2]!, id))
   ) {
-    throw new Error(
+    throw new VerifiedBackupOutcomeUnknownError(
       "Independent R2 archive readback failed; workspace retained",
+      attemptedArchive,
     );
   }
   return {

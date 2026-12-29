@@ -22,7 +22,14 @@ import {
   PenLine,
   RefreshCw,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { useTheme } from "@/app/providers";
 import { FileTypeIcon } from "@/components/file-type-icons";
@@ -576,180 +583,220 @@ export function WorkspaceReviewTab({
     0,
   );
 
+  // A settled local empty state already has its primary actions in the
+  // body. There is no branch, statistic, or diff control to justify a
+  // second header or duplicate Connect action.
+  const settledLocalEmpty =
+    !hasRepo &&
+    !activeVersion &&
+    uncommittedFiles.length === 0 &&
+    !diffRefreshing &&
+    !diffLoading &&
+    !diffError &&
+    !diffIsStale;
+  const connectActionNode = useRef<HTMLButtonElement | null>(null);
+  const restoreConnectFocus = useRef(false);
+  const connectActionRef = useCallback((node: HTMLButtonElement | null) => {
+    if (!node && connectActionNode.current === document.activeElement)
+      restoreConnectFocus.current = true;
+    connectActionNode.current = node;
+  }, []);
+  useLayoutEffect(() => {
+    if (!restoreConnectFocus.current) return;
+    restoreConnectFocus.current = false;
+    // If the user moved focus elsewhere, or this pane is now inactive,
+    // don't steal focus when the action relocates.
+    const node = connectActionNode.current;
+    if (
+      node &&
+      document.activeElement === document.body &&
+      !node.closest("[inert]")
+    )
+      node.focus({ preventScroll: true });
+  }, [settledLocalEmpty, hasRepo, onCreateRepoClick]);
+
   return (
     <div className="rail-col">
       {/* Sable 1:1 Changes Bar */}
-      <div className="ch-bar flex-wrap">
-        <div
-          className={cn(
-            "flex items-center gap-2 min-w-0 max-w-full",
-            !activeVersion &&
-              diffIsStale &&
-              diffFiles !== null &&
-              uncommittedFiles.length > 0
-              ? "flex-auto"
-              : "flex-1",
-          )}
-        >
-          {hasRepo ? (
-            <span className="rail-bar-title ch-branch truncate">
-              <GitBranch size={14} strokeWidth={1.6} aria-hidden="true" />
-              <span className="truncate">{branchName}</span>
-              {gitStatus?.hasUnpushedCommits ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span className="ch-ab num">
-                      <ArrowUp size={10} strokeWidth={1.8} aria-hidden="true" />
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    Unpushed commits
-                  </TooltipContent>
-                </Tooltip>
-              ) : null}
-            </span>
-          ) : (
-            <span className="rail-bar-title ch-branch truncate">
-              <Laptop size={14} strokeWidth={1.6} aria-hidden="true" />
-              <span className="truncate">Edited in this session</span>
-            </span>
-          )}
-
-          {!activeVersion &&
-            diffIsStale &&
-            diffFiles !== null &&
-            uncommittedFiles.length > 0 && (
-              <span
-                className="rail-bar-meta shrink-0"
-                data-last-known=""
-                title={
-                  diffCachedAt && Number.isFinite(diffCachedAt.getTime())
-                    ? `Last known changes · ${diffCachedAt.toLocaleString()}`
-                    : "Last known changes; refresh to verify"
-                }
-              >
-                Last known
+      {!settledLocalEmpty && (
+        <div className="ch-bar flex-wrap">
+          <div
+            className={cn(
+              "flex items-center gap-2 min-w-0 max-w-full",
+              !activeVersion &&
+                diffIsStale &&
+                diffFiles !== null &&
+                uncommittedFiles.length > 0
+                ? "flex-auto"
+                : "flex-1",
+            )}
+          >
+            {hasRepo ? (
+              <span className="rail-bar-title ch-branch truncate">
+                <GitBranch size={14} strokeWidth={1.6} aria-hidden="true" />
+                <span className="truncate">{branchName}</span>
+                {gitStatus?.hasUnpushedCommits ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="ch-ab num">
+                        <ArrowUp
+                          size={10}
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      Unpushed commits
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
+              </span>
+            ) : (
+              <span className="rail-bar-title ch-branch truncate">
+                <Laptop size={14} strokeWidth={1.6} aria-hidden="true" />
+                <span className="truncate">Workspace</span>
               </span>
             )}
-          {uncommittedFiles.length > 0 && (
-            <span className="rail-bar-meta ch-totals num">
-              {totalAdds > 0 && (
-                <span className="dv-add">
-                  +{totalAdds.toLocaleString("en-US")}
-                </span>
-              )}
-              {totalDels > 0 && (
-                <span className="dv-del">
-                  −{totalDels.toLocaleString("en-US")}
-                </span>
-              )}
-              <span className="hidden sm:inline">
-                in {uncommittedFiles.length}{" "}
-                {uncommittedFiles.length === 1 ? "file" : "files"}
-              </span>
-            </span>
-          )}
-        </div>
 
-        <span className="rail-bar-actions flex-wrap">
-          {uncommittedFiles.length > 0 && (
-            <div className="seg" role="group" aria-label="Diff view mode">
-              <button
-                type="button"
-                className="seg-item"
-                data-active={diffStyle === "unified" || undefined}
-                onClick={() => setDiffStyle("unified")}
-              >
-                Unified
-              </button>
-              <button
-                type="button"
-                className="seg-item"
-                data-active={diffStyle === "split" || undefined}
-                onClick={() => setDiffStyle("split")}
-              >
-                Split
-              </button>
-            </div>
-          )}
-
-          {uncommittedFiles.length > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="rail-btn"
-                  onClick={toggleExpandCollapseAll}
-                  aria-label={allExpanded ? "Collapse all" : "Expand all"}
-                >
-                  {allExpanded ? (
-                    <ChevronsDownUp size={14} strokeWidth={1.6} aria-hidden />
-                  ) : (
-                    <ChevronsUpDown size={14} strokeWidth={1.6} aria-hidden />
-                  )}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {allExpanded ? "Collapse all" : "Expand all"}
-              </TooltipContent>
-            </Tooltip>
-          )}
-
-          {uncommittedFiles.some((file) => Boolean(file.diff)) && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="rail-btn"
-                  onClick={handleDownloadPatch}
-                  aria-label={
-                    activeVersion
-                      ? "Download available commit-level patches"
-                      : "Download patch"
+            {!activeVersion &&
+              diffIsStale &&
+              diffFiles !== null &&
+              uncommittedFiles.length > 0 && (
+                <span
+                  className="rail-bar-meta shrink-0"
+                  data-last-known=""
+                  title={
+                    diffCachedAt && Number.isFinite(diffCachedAt.getTime())
+                      ? `Last known changes · ${diffCachedAt.toLocaleString()}`
+                      : "Last known changes; refresh to verify"
                   }
                 >
-                  <Download size={14} strokeWidth={1.6} aria-hidden="true" />
+                  Last known
+                </span>
+              )}
+            {uncommittedFiles.length > 0 && (
+              <span className="rail-bar-meta ch-totals num">
+                {totalAdds > 0 && (
+                  <span className="dv-add">
+                    +{totalAdds.toLocaleString("en-US")}
+                  </span>
+                )}
+                {totalDels > 0 && (
+                  <span className="dv-del">
+                    −{totalDels.toLocaleString("en-US")}
+                  </span>
+                )}
+                <span className="hidden sm:inline">
+                  in {uncommittedFiles.length}{" "}
+                  {uncommittedFiles.length === 1 ? "file" : "files"}
+                </span>
+              </span>
+            )}
+          </div>
+
+          <span className="rail-bar-actions flex-wrap">
+            {uncommittedFiles.length > 0 && (
+              <div className="seg" role="group" aria-label="Diff view mode">
+                <button
+                  type="button"
+                  className="seg-item"
+                  data-active={diffStyle === "unified" || undefined}
+                  onClick={() => setDiffStyle("unified")}
+                >
+                  Unified
                 </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {activeVersion
-                  ? "Download available commit-level patches (not an exact turn diff)"
-                  : "Download as .patch"}
-              </TooltipContent>
-            </Tooltip>
-          )}
+                <button
+                  type="button"
+                  className="seg-item"
+                  data-active={diffStyle === "split" || undefined}
+                  onClick={() => setDiffStyle("split")}
+                >
+                  Split
+                </button>
+              </div>
+            )}
 
-          {!hasRepo && onCreateRepoClick && (
-            <button
-              type="button"
-              className="sable-btn-sm"
-              onClick={onCreateRepoClick}
-            >
-              <Github size={12.5} strokeWidth={1.7} aria-hidden="true" />
-              <span className="hidden sm:inline">Connect GitHub</span>
-            </button>
-          )}
+            {uncommittedFiles.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="rail-btn"
+                    onClick={toggleExpandCollapseAll}
+                    aria-label={allExpanded ? "Collapse all" : "Expand all"}
+                  >
+                    {allExpanded ? (
+                      <ChevronsDownUp size={14} strokeWidth={1.6} aria-hidden />
+                    ) : (
+                      <ChevronsUpDown size={14} strokeWidth={1.6} aria-hidden />
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {allExpanded ? "Collapse all" : "Expand all"}
+                </TooltipContent>
+              </Tooltip>
+            )}
 
-          {hasRepo && !session.prNumber && (
-            <button
-              type="button"
-              className="sable-btn-sm"
-              onClick={() => {
-                setPrTitle(session.title || "Feature implementation");
-                setCreatePrDialogOpen(true);
-              }}
-            >
-              <GitPullRequest
-                size={13}
-                strokeWidth={1.7}
-                className="text-emerald-500"
-                aria-hidden="true"
-              />
-              <span>Create PR</span>
-            </button>
-          )}
-        </span>
-      </div>
+            {uncommittedFiles.some((file) => Boolean(file.diff)) && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="rail-btn"
+                    onClick={handleDownloadPatch}
+                    aria-label={
+                      activeVersion
+                        ? "Download available commit-level patches"
+                        : "Download patch"
+                    }
+                  >
+                    <Download size={14} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {activeVersion
+                    ? "Download available commit-level patches (not an exact turn diff)"
+                    : "Download as .patch"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            {!hasRepo && onCreateRepoClick && (
+              <button
+                type="button"
+                className="sable-btn-sm"
+                ref={connectActionRef}
+                aria-label="Connect GitHub"
+                onClick={onCreateRepoClick}
+              >
+                <Github size={12.5} strokeWidth={1.7} aria-hidden="true" />
+                <span className="hidden sm:inline">Connect GitHub</span>
+              </button>
+            )}
+
+            {hasRepo && !session.prNumber && (
+              <button
+                type="button"
+                className="sable-btn-sm"
+                onClick={() => {
+                  setPrTitle(session.title || "Feature implementation");
+                  setCreatePrDialogOpen(true);
+                }}
+              >
+                <GitPullRequest
+                  size={13}
+                  strokeWidth={1.7}
+                  className="text-emerald-500"
+                  aria-hidden="true"
+                />
+                <span>Create PR</span>
+              </button>
+            )}
+          </span>
+        </div>
+      )}
 
       {turnVersions.length > 0 ? (
         <VersionSwitcherDropdown
@@ -887,6 +934,8 @@ export function WorkspaceReviewTab({
                   <button
                     type="button"
                     className="sable-btn-sm"
+                    ref={connectActionRef}
+                    aria-label="Connect GitHub"
                     onClick={onCreateRepoClick}
                   >
                     <Github size={12.5} strokeWidth={1.7} aria-hidden />

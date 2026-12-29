@@ -20,6 +20,8 @@ type TestSession = {
     machineName: string;
   } | null;
   lifecycleState: string;
+  lifecycleVersion: number;
+  lifecycleError: string | null;
   lifecycleRunId: string | null;
   activeSandboxCommand: null;
   sandboxProvisioningRunId: null;
@@ -41,6 +43,8 @@ function sessionFor(machineId: string): TestSession {
       machineName: machineId,
     },
     lifecycleState: "active",
+    lifecycleVersion: 0,
+    lifecycleError: null,
     lifecycleRunId: null,
     activeSandboxCommand: null,
     sandboxProvisioningRunId: null,
@@ -56,6 +60,8 @@ let canaryEnabled = true;
 let changeAfterRead = false;
 let foreignRow: TestSession | null = null;
 let foreignAppearsDuringArchive = false;
+let expectWorkspaceLeaseRead = false;
+let workspaceLeaseReads = 0;
 const foreignChecks: Array<{ sql: string; params: unknown[] }> = [];
 function foreignReference(machineId: string): TestSession {
   return {
@@ -80,12 +86,18 @@ const tx = {
   select: (projection?: Record<string, unknown>) => ({
     from: (table: unknown) => ({
       where: (condition: SQL) => {
-        if (table === chats) return Promise.resolve([]);
+        if (table === chats) {
+          expect(Object.keys(projection ?? {}).sort()).toEqual([
+            "activeStreamId",
+            "status",
+          ]);
+          return Promise.resolve([]);
+        }
         if (table !== sessions) throw new Error("Unexpected fixture table");
         const { sql, params } = dialect.sqlToQuery(condition);
         if (!sql.includes("->>'machineId' =") || !params.includes(USER_ID))
           throw new Error("Unexpected cleanup ownership predicate");
-        if (projection) {
+        if (projection && "conflict" in projection) {
           if (
             Object.keys(projection).join(",") !== "conflict" ||
             !sql.includes('"user_id" <>')
@@ -103,6 +115,28 @@ const tx = {
                 : [];
             },
           };
+        }
+        if (expectWorkspaceLeaseRead) {
+          // Only this test's direct-operation lease uses the original full
+          // group read. Keep cleanup's projection assertion strict elsewhere.
+          expect(projection).toBeUndefined();
+          workspaceLeaseReads++;
+        } else {
+          expect(Object.keys(projection ?? {}).sort()).toEqual([
+            "activeSandboxCommand",
+            "id",
+            "lastActivityAt",
+            "lifecycleRunId",
+            "lifecycleState",
+            "lifecycleVersion",
+            "projectId",
+            "sandboxProvisioningRunId",
+            "sandboxState",
+            "snapshotCreatedAt",
+            "snapshotSizeBytes",
+            "snapshotUrl",
+            "status",
+          ]);
         }
         const current = row.sandboxState?.machineId;
         return {
@@ -212,6 +246,8 @@ describe("verified cleanup exact-machine ownership", () => {
     changeAfterRead = false;
     foreignRow = null;
     foreignAppearsDuringArchive = false;
+    expectWorkspaceLeaseRead = false;
+    workspaceLeaseReads = 0;
     foreignChecks.length = 0;
     steps.length = 0;
     for (const spy of [
@@ -365,6 +401,31 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(row.snapshotUrl).toBeNull();
     expect(row.lifecycleState).toBe("failed");
   });
+  test("unknown archive outcome never persists a replacement snapshot or dispatches deletion", async () => {
+    const before = structuredClone(row);
+    const unknown = new Error(
+      "R2 workspace backup outcome unconfirmed; machine retained",
+    );
+    unknown.name = "VerifiedBackupOutcomeUnknownError";
+    saveVerifiedSandboxWorkspaceToR2.mockRejectedValueOnce(unknown);
+    let observed: unknown;
+    try {
+      await cleanupBoxdWorkspace(SESSION_ID);
+    } catch (error) {
+      observed = error;
+    }
+    expect(observed).toBe(unknown);
+    expect(row.sandboxState).toEqual(before.sandboxState);
+    expect(row.snapshotUrl).toBe(before.snapshotUrl);
+    expect(row.snapshotSizeBytes).toBe(before.snapshotSizeBytes);
+    expect(row.lifecycleRunId).toBeNull();
+    expect(row.lifecycleError).toContain(
+      "No terminal upload failure was established",
+    );
+    expect(prepareVerifiedExistingBoxdDeletion).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
   test("delete timeout retains durable claim; present or unavailable provider never triggers a second deletion", async () => {
     destroy.mockRejectedValueOnce(new Error("timeout"));
     await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
@@ -527,12 +588,18 @@ describe("verified cleanup exact-machine ownership", () => {
     row.lifecycleState = "active";
     const { acquireWorkspaceOperation, WorkspaceOperationBusyError } =
       await import("./workspace-operation-lease");
-    await expect(
-      acquireWorkspaceOperation(
-        stale as Parameters<typeof acquireWorkspaceOperation>[0],
-        "fixture-write",
-      ),
-    ).rejects.toBeInstanceOf(WorkspaceOperationBusyError);
+    expectWorkspaceLeaseRead = true;
+    try {
+      await expect(
+        acquireWorkspaceOperation(
+          stale as Parameters<typeof acquireWorkspaceOperation>[0],
+          "fixture-write",
+        ),
+      ).rejects.toBeInstanceOf(WorkspaceOperationBusyError);
+    } finally {
+      expectWorkspaceLeaseRead = false;
+    }
+    expect(workspaceLeaseReads).toBe(1);
     expect(row.activeSandboxCommand).toBeNull();
   });
 

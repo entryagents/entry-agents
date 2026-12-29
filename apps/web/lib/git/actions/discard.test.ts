@@ -16,6 +16,7 @@ const initial = {
   sandboxState: state,
   status: "running",
   lifecycleState: "active",
+  lifecycleVersion: 0,
   lifecycleRunId: null,
   sandboxProvisioningRunId: null,
   snapshotUrl: "r2:fixture/verified/autosave/old.tar.gz",

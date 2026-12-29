@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realLibSessionContext from "@/app/api/sessions/_lib/session-context";
-import * as realDbSessions from "@/lib/db/sessions";
+mock.module("server-only", () => ({}));
+const realLibSessionContext =
+  await import("@/app/api/sessions/_lib/session-context");
+const realDbSessions = await import("@/lib/db/sessions");
 
 type AuthResult =
   | {
@@ -162,6 +164,47 @@ describe("/api/sessions/[sessionId]/chats/[chatId]/messages", () => {
     expect(response.status).toBe(400);
     expect(body.error).toBe("A valid assistant message is required");
     expect(upsertCalls).toHaveLength(0);
+  });
+
+  test("assistant persistence does not trust browser terminal provenance", async () => {
+    const { POST } = await routeModulePromise;
+    const text = "Visible assistant text";
+    const receipt = { id: "local:step-budget", text };
+    const response = await POST(
+      createPostRequest({
+        message: {
+          id: "assistant-1",
+          role: "assistant",
+          metadata: {
+            modelId: "model",
+            turnError: text,
+            syntheticTerminalText: receipt,
+          },
+          parts: [
+            {
+              type: "text",
+              text,
+              providerMetadata: { entryTerminalNotice: { id: receipt.id } },
+            },
+          ],
+        },
+      }),
+      createContext(),
+    );
+    expect(response.status).toBe(200);
+    expect(upsertCalls).toEqual([
+      {
+        id: "assistant-1",
+        chatId: "chat-1",
+        role: "assistant",
+        parts: {
+          id: "assistant-1",
+          role: "assistant",
+          metadata: { modelId: "model", turnError: text },
+          parts: [{ type: "text", text }],
+        },
+      },
+    ]);
   });
 
   test("returns 409 for scoped upsert conflict", async () => {

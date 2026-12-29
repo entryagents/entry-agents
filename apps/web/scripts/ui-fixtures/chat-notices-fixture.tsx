@@ -1,4 +1,9 @@
+import { useRef, useState } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
+import {
+  createSyntheticTerminalTextReceipt,
+  syntheticTerminalTextPart,
+} from "@/lib/chat/synthetic-terminal-text";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import {
   ChatComposerGateNotice,
@@ -6,7 +11,10 @@ import {
   ChatTransportNotice,
 } from "@/components/chat/chat-runtime-notices";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
-import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
+import {
+  resolveChatWorkspaceActivity,
+  resolveChatWorkspaceAdmissionPresentation,
+} from "@/components/sandbox/workspace-admission-presentation";
 import type { WorkspaceAdmission } from "@/components/sandbox/sandbox-admission-client";
 
 import {
@@ -14,6 +22,35 @@ import {
   RETAINED_LEGACY_WORKSPACE_NOTICE,
 } from "@/lib/sandbox/provisioning-blockers";
 
+const stepBudgetText =
+  "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
+const repeatInterruptText =
+  "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.";
+const budgetReceipt = createSyntheticTerminalTextReceipt(
+  "fixture-budget",
+  "step-budget",
+  stepBudgetText,
+);
+const interruptReceipt = createSyntheticTerminalTextReceipt(
+  "fixture-interrupt",
+  "setup-error",
+  repeatInterruptText,
+);
+const limitReceipt = createSyntheticTerminalTextReceipt(
+  "fixture-limit",
+  "setup-blocked",
+  "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.",
+);
+const capacityReceipt = createSyntheticTerminalTextReceipt(
+  "fixture-capacity",
+  "setup-blocked",
+  "A workspace allocation needs verification.",
+);
+const legacyRecoveryReceipt = createSyntheticTerminalTextReceipt(
+  "fixture-legacy-recovery",
+  "setup-blocked",
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+);
 const reserved: WorkspaceAdmission = {
   queueId: "fixture-admission",
   status: "reserved",
@@ -57,24 +94,47 @@ export function ChatNoticesFixture({
     "reserved-awaiting",
     "reserved-error",
     "waiting",
+    "waiting-error",
+    "waiting-error-away",
     "uncertain",
+    "uncertain-error",
   ].includes(state);
   const awaitingInput = state === "reserved-awaiting";
   const workspaceState =
     state.startsWith("reserved") ||
-    state === "waiting" ||
-    state === "uncertain";
+    state.startsWith("waiting") ||
+    state.startsWith("uncertain");
   const admission = workspaceState
-    ? state === "waiting"
+    ? state.startsWith("waiting")
       ? { ...reserved, status: "waiting" as const, position: 2 }
-      : state === "uncertain"
+      : state.startsWith("uncertain")
         ? { ...reserved, status: "uncertain" as const }
         : reserved
     : null;
+  const [statusRecovered, setStatusRecovered] = useState(false);
+  const statusChecks = useRef(0);
   const statusError =
-    state === "reserved-error"
+    (state.endsWith("-error") || state === "waiting-error-away") &&
+    !statusRecovered
       ? "Workspace status could not be checked."
       : null;
+  const checkStatus = async () => {
+    statusChecks.current += 1;
+    record("check-admission-status");
+    await new Promise<void>((resolve) => {
+      Object.assign(window, {
+        fixtureRecoverAdmissionStatus: () => setStatusRecovered(true),
+        fixtureReleaseAdmissionStatus: () => {
+          Object.assign(window, {
+            fixtureReleaseAdmissionStatus: undefined,
+            fixtureRecoverAdmissionStatus: undefined,
+          });
+          resolve();
+        },
+      });
+    });
+    if (statusChecks.current > 1) setStatusRecovered(true);
+  };
   const presentation = resolveChatWorkspaceAdmissionPresentation({
     admission,
     hasLiveTranscriptLine: active,
@@ -84,73 +144,112 @@ export function ChatNoticesFixture({
     cancelError: null,
     cancelling: false,
   });
-  const turns: WebAgentUIMessage[] = [
-    "limits",
-    "readonly-limits",
-    "unowned-limits",
-  ].includes(state)
+  const turns: WebAgentUIMessage[] = state.endsWith("terminal-stops")
     ? [
         user,
         {
-          id: "fixture-limit",
+          id: "fixture-budget",
+          role: "assistant",
+          parts: [...toolParts, syntheticTerminalTextPart(budgetReceipt)],
+          metadata: {
+            turnError: stepBudgetText,
+            syntheticTerminalText: budgetReceipt,
+          },
+        },
+        { ...user, id: "fixture-user-interrupt" },
+        {
+          id: "fixture-interrupt",
           role: "assistant",
           parts: [
-            { type: "text", text: "Partial answer survives." },
+            { type: "reasoning", text: "Saved reasoning", state: "done" },
             ...toolParts,
+            syntheticTerminalTextPart(interruptReceipt),
           ],
-          metadata: { windowExhausted: true },
+          metadata: {
+            turnError: repeatInterruptText,
+            syntheticTerminalText: interruptReceipt,
+          },
         },
-        { ...user, id: "fixture-user-two" },
+        { ...user, id: "fixture-user-real-output" },
         {
-          id: "fixture-typed-limit",
+          id: "fixture-real-output",
+          role: "assistant",
+          parts: [...toolParts, { type: "text", text: repeatInterruptText }],
+          metadata: { turnError: repeatInterruptText },
+        },
+        { ...user, id: "fixture-user-partial" },
+        {
+          id: "fixture-partial",
           role: "assistant",
           parts: [
-            {
-              type: "text",
-              text: "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.",
-            },
+            ...toolParts,
+            { type: "text", text: "Prior answer is still here." },
           ],
-          metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" },
-        },
-        { ...user, id: "fixture-user-three" },
-        {
-          id: "fixture-typed-capacity",
-          role: "assistant",
-          parts: [
-            {
-              type: "text",
-              text: "A workspace allocation needs verification.",
-            },
-          ],
-          metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
+          metadata: { turnError: stepBudgetText },
         },
       ]
-    : ["recovery", "readonly-recovery"].includes(state)
+    : ["limits", "readonly-limits", "unowned-limits"].includes(state)
       ? [
           user,
           {
-            id: "fixture-recovery",
+            id: "fixture-limit",
             role: "assistant",
             parts: [
               { type: "text", text: "Partial answer survives." },
               ...toolParts,
             ],
+            metadata: { windowExhausted: true },
+          },
+          { ...user, id: "fixture-user-two" },
+          {
+            id: "fixture-typed-limit",
+            role: "assistant",
+            parts: [syntheticTerminalTextPart(limitReceipt)],
             metadata: {
-              turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
-              turnError: PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+              turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED",
+              syntheticTerminalText: limitReceipt,
             },
           },
-          { ...user, id: "fixture-recovery-user-two" },
+          { ...user, id: "fixture-user-three" },
           {
-            id: "fixture-legacy-recovery",
+            id: "fixture-typed-capacity",
             role: "assistant",
-            parts: [{ type: "text", text: RETAINED_LEGACY_WORKSPACE_NOTICE }],
-            metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
+            parts: [syntheticTerminalTextPart(capacityReceipt)],
+            metadata: {
+              turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
+              syntheticTerminalText: capacityReceipt,
+            },
           },
         ]
-      : active
-        ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
-        : [user];
+      : ["recovery", "readonly-recovery"].includes(state)
+        ? [
+            user,
+            {
+              id: "fixture-recovery",
+              role: "assistant",
+              parts: [
+                { type: "text", text: "Partial answer survives." },
+                ...toolParts,
+              ],
+              metadata: {
+                turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
+                turnError: PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+              },
+            },
+            { ...user, id: "fixture-recovery-user-two" },
+            {
+              id: "fixture-legacy-recovery",
+              role: "assistant",
+              parts: [syntheticTerminalTextPart(legacyRecoveryReceipt)],
+              metadata: {
+                turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
+                syntheticTerminalText: legacyRecoveryReceipt,
+              },
+            },
+          ]
+        : active
+          ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
+          : [user];
   return (
     <main
       id="chat-notices-fixture"
@@ -164,9 +263,12 @@ export function ChatNoticesFixture({
           showStopNoticeAction={state !== "unowned-limits"}
           isStreaming={active}
           lastSendTimestamp={Date.now() - 22_000}
-          workspaceStatusMessage={
-            presentation.startingInTranscript ? "Starting workspace" : "Working"
-          }
+          workspaceStatusMessage={resolveChatWorkspaceActivity(
+            presentation,
+            state.endsWith("-error") || state === "waiting-error-away"
+              ? "Starting workspace"
+              : "Working",
+          )}
           workspaceStarting={presentation.startingInTranscript}
           isAwaitingInput={awaitingInput}
         />
@@ -180,6 +282,7 @@ export function ChatNoticesFixture({
             cancelError={null}
             cancelling={false}
             onCancel={() => record("cancel")}
+            onCheckStatus={checkStatus}
             onRetry={(queueId) => record("retry-admission", queueId)}
           />
         )}
@@ -190,6 +293,11 @@ export function ChatNoticesFixture({
           />
         )}
         {state === "reconnecting" && <ChatReconnectNotice />}
+        {state === "waiting-error-away" && (
+          <button id="fixture-other-control" type="button">
+            Other control
+          </button>
+        )}
         <div className="sable-cmp-card overflow-hidden">
           {state === "gate" && (
             <ChatComposerGateNotice

@@ -170,6 +170,22 @@ window.fetch = Object.assign(
           r2FreeTierGb: 10,
         },
         perUser: [],
+        retainedCapacity: [
+          {
+            userId: "fixture-owner",
+            username: "fixture-owner",
+            exactBoxdIds: 20,
+            localMaxVms: 6,
+            localMaxVcpus: 8,
+            listedExactIds: 1,
+            unlistedExactIds: 19,
+            unresolvedBoxdNames: 2,
+            unknownBoxdSize: 3,
+            retiredSessionRefs: 4,
+            protectedHostingRefs: 1,
+            conflictingOwnerIds: 1,
+          },
+        ],
         machines: [
           {
             id: "fixture-machine",

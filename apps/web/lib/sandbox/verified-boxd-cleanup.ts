@@ -9,10 +9,10 @@ import {
   matchesVerifiedDeleteArchive,
   type Sandbox,
 } from "@entry-agents/sandbox";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import type { DrizzleClient } from "@/lib/db/client-impl";
-import { chats, sessions } from "@/lib/db/schema";
+import { chats, sandboxAdmissions, sessions, users } from "@/lib/db/schema";
 import { getSessionById } from "@/lib/db/sessions";
 import {
   saveVerifiedSandboxWorkspaceToR2,
@@ -35,9 +35,16 @@ export async function cleanupBoxdWorkspace(
     requireArchived?: boolean;
     /** Bind an external cleanup request to the machine it actually selected. */
     expectedMachineId?: string;
+    /** Admission may settle an already-dispatched exact marker only. */
+    settleOnly?: {
+      userId: string;
+      marker: string;
+      machineName: string;
+      group: readonly { id: string; lifecycleVersion: number }[];
+    };
   },
 ): Promise<boolean> {
-  const session = await getSessionById(sessionId);
+  const session = await getSessionById(sessionId, { omitCachedDiff: true });
   const state = session?.sandboxState;
   if (
     !session ||
@@ -53,9 +60,6 @@ export async function cleanupBoxdWorkspace(
     state.machineId !== options.expectedMachineId
   )
     return false;
-  if (!isVerifiedDeleteEnabled(process.env, state.machineId)) {
-    throw new VerifiedDeleteDisabledError();
-  }
   const machineId = state.machineId;
   if (process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() === machineId)
     throw new VerifiedDeleteDisabledError();
@@ -66,6 +70,21 @@ export async function cleanupBoxdWorkspace(
   )
     ? session.lifecycleRunId
     : null;
+  // Only the stronger admission settlement mode has the extra owner,
+  // alias, reservation and generation fences needed to bypass the destructive
+  // canary. Existing callers retain the original exact canary requirement.
+  if (!options?.settleOnly && !isVerifiedDeleteEnabled(process.env, machineId))
+    throw new VerifiedDeleteDisabledError();
+  if (
+    options?.settleOnly &&
+    (session.userId !== options.settleOnly.userId ||
+      state.machineName !== options.settleOnly.machineName ||
+      !process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() ||
+      !pendingDelete ||
+      pendingDelete !== options.settleOnly.marker ||
+      !decodeVerifiedDeleteReceipt(pendingDelete))
+  )
+    return false;
   let claim =
     pendingDelete ??
     "verified-cleanup:" + Date.now() + ":" + crypto.randomUUID();
@@ -78,6 +97,31 @@ export async function cleanupBoxdWorkspace(
     eq(sessions.userId, session.userId),
     machineReference,
   );
+  // Only fields actually used for claim/fence checks. Cached Git diffs and
+  // unrelated session/chat payloads can be many megabytes and must not read.
+  const cleanupFields = {
+    id: sessions.id,
+    status: sessions.status,
+    projectId: sessions.projectId,
+    sandboxState: sessions.sandboxState,
+    lifecycleVersion: sessions.lifecycleVersion,
+    lifecycleRunId: sessions.lifecycleRunId,
+    lifecycleState: sessions.lifecycleState,
+    activeSandboxCommand: sessions.activeSandboxCommand,
+    sandboxProvisioningRunId: sessions.sandboxProvisioningRunId,
+    lastActivityAt: sessions.lastActivityAt,
+    snapshotUrl: sessions.snapshotUrl,
+    snapshotSizeBytes: sessions.snapshotSizeBytes,
+    snapshotCreatedAt: sessions.snapshotCreatedAt,
+  };
+  const chatFields = {
+    activeStreamId: chats.activeStreamId,
+    status: chats.status,
+  };
+  type CleanupRow = Pick<
+    typeof sessions.$inferSelect,
+    keyof typeof cleanupFields
+  >;
   // A globally shared Boxd credential can address this physical machine.
   // Never treat a known cross-owner reference as exclusive workspace
   // ownership. Return only a bounded boolean, not any other user's row.
@@ -94,18 +138,93 @@ export async function cleanupBoxdWorkspace(
       .limit(1);
     return Boolean(conflict?.conflict);
   };
+  // The admission retry holds the owner lock before the existing group lock,
+  // matching fresh admission's ordering. The read-only settlement must not
+  // clear a handle with an unbound alias or pending reservation.
+  const lockSettlementOwner = async (
+    tx: Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0],
+  ) => {
+    if (!options?.settleOnly) return true;
+    const [owner] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, session.userId))
+      .for("update");
+    return Boolean(owner);
+  };
+  const hasSettlementConflict = async (
+    tx: Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0],
+    group: readonly CleanupRow[],
+  ) => {
+    if (!options?.settleOnly) return false;
+    if (
+      !state.machineName ||
+      group.length !== options.settleOnly.group.length ||
+      group.some((row) => {
+        const current = row.sandboxState;
+        return (
+          current?.type !== "boxd" ||
+          current.machineName !== options.settleOnly?.machineName ||
+          ("sandboxId" in current &&
+            current.sandboxId &&
+            current.sandboxId !== machineId) ||
+          !options.settleOnly?.group.some(
+            (expected) =>
+              expected.id === row.id &&
+              expected.lifecycleVersion === row.lifecycleVersion,
+          )
+        );
+      })
+    )
+      return true;
+    const [alias] = await tx
+      .select({ conflict: sql<boolean>`true` })
+      .from(sessions)
+      .where(
+        and(
+          sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+          or(
+            sql`${sessions.sandboxState}->>'sandboxId' = ${machineId}`,
+            sql`${sessions.sandboxState}->>'machineName' = ${state.machineName}`,
+          ),
+          or(
+            ne(sessions.userId, session.userId),
+            sql`${sessions.sandboxState}->>'machineId' IS DISTINCT FROM ${machineId}`,
+          ),
+        ),
+      )
+      .limit(1);
+    if (alias) return true;
+    const [admission] = await tx
+      .select({ id: sandboxAdmissions.id })
+      .from(sandboxAdmissions)
+      .where(
+        inArray(
+          sandboxAdmissions.sessionId,
+          group.map((row) => row.id),
+        ),
+      )
+      .limit(1);
+    return Boolean(admission);
+  };
   const activeStatuses = ["queued", "running", "sleeping", "resuming"] as const;
   const acquire = await db.transaction(async (tx) => {
+    if (!(await lockSettlementOwner(tx))) return null;
     const group = await tx
-      .select()
+      .select(cleanupFields)
       .from(sessions)
       .where(whereMachine)
       .orderBy(sessions.id)
       .for("update");
     const target = group.find((s) => s.id === sessionId);
-    if (!target || (options?.requireArchived && target.status !== "archived"))
+    if (
+      !target ||
+      target.lifecycleVersion !== session.lifecycleVersion ||
+      (options?.requireArchived && target.status !== "archived")
+    )
       return null;
     if (await hasOtherOwnerReference(tx)) return null;
+    if (await hasSettlementConflict(tx, group)) return null;
     if (
       pendingDelete &&
       group.some(
@@ -133,7 +252,7 @@ export async function cleanupBoxdWorkspace(
     )
       return null;
     const groupChats = await tx
-      .select()
+      .select(chatFields)
       .from(chats)
       .where(
         inArray(
@@ -176,8 +295,10 @@ export async function cleanupBoxdWorkspace(
     finish = false,
   ) => {
     const committed = await db.transaction(async (tx) => {
+      if (!(await lockSettlementOwner(tx)))
+        throw new Error("Workspace cleanup owner changed; retaining state");
       const group = await tx
-        .select()
+        .select(cleanupFields)
         .from(sessions)
         .where(whereMachine)
         .orderBy(sessions.id)
@@ -186,27 +307,37 @@ export async function cleanupBoxdWorkspace(
         group.length !== acquire.length ||
         (options?.requireArchived &&
           group.find((s) => s.id === sessionId)?.status !== "archived") ||
-        group.some(
-          (s) =>
+        group.some((s) => {
+          const previous = acquire.find((old) => old.id === s.id);
+          return (
+            !previous ||
+            s.lifecycleVersion !== previous.lifecycleVersion ||
+            s.status !== previous.status ||
+            s.projectId !== previous.projectId ||
+            JSON.stringify(s.sandboxState) !==
+              JSON.stringify(previous.sandboxState) ||
             s.lifecycleRunId !== claim ||
             s.lifecycleState !== "hibernating" ||
             s.activeSandboxCommand ||
             s.sandboxProvisioningRunId ||
-            !acquire.some((old) => old.id === s.id) ||
             (expectedArchive !== null &&
               (s.snapshotUrl !== expectedArchive.snapshotUrl ||
                 s.snapshotSizeBytes !== expectedArchive.bytes ||
                 s.snapshotCreatedAt?.getTime() !==
                   expectedArchive.createdAt?.getTime())) ||
-            s.lastActivityAt?.getTime() !==
-              acquire.find((old) => old.id === s.id)?.lastActivityAt?.getTime(),
-        )
+            s.lastActivityAt?.getTime() !== previous.lastActivityAt?.getTime()
+          );
+        })
       )
         throw new Error("Workspace cleanup claim changed; retaining state");
       if (await hasOtherOwnerReference(tx))
         throw new Error("Workspace cleanup ownership changed; retaining state");
+      if (await hasSettlementConflict(tx, group))
+        throw new Error(
+          "Workspace cleanup alias or admission changed; retaining state",
+        );
       const groupChats = await tx
-        .select()
+        .select(chatFields)
         .from(chats)
         .where(
           inArray(
@@ -365,6 +496,10 @@ export async function cleanupBoxdWorkspace(
     });
     return true;
   } catch (error) {
+    // Settlement performs no mutation prior to its final fenced commit.
+    // On a failed proof or changed generation, leave the new owner/state
+    // untouched, rather than updating it with a stale lifecycle error.
+    if (pendingDelete) throw error;
     // Before dispatch, the machine remains available for a fresh backup.
     // After dispatch, even timeout is an unknown outcome: never reopen the
     // workspace or replay DELETE. Stable authenticated scope is needed to reconcile it.
@@ -377,7 +512,10 @@ export async function cleanupBoxdWorkspace(
           ? "Workspace deletion unconfirmed; verified archive and machine handle retained."
           : error instanceof Error && error.name === "VerifiedBackupSizeLimit"
             ? error.message
-            : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
+            : error instanceof Error &&
+                error.name === "VerifiedBackupOutcomeUnknownError"
+              ? "Workspace backup outcome unconfirmed; machine and existing snapshot retained. No terminal upload failure was established."
+              : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
       })
       .where(and(whereMachine, eq(sessions.lifecycleRunId, claim)));
     throw error;

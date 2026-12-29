@@ -21,24 +21,55 @@ import {
 const query = new URLSearchParams(location.search);
 const screen = query.get("screen") ?? "billing";
 const state = query.get("state") ?? "active";
+const quoteScenario = query.get("quote");
+let quoteStatus =
+  quoteScenario === "delay" ||
+  quoteScenario === "race" ||
+  quoteScenario === "balance-race"
+    ? "delay"
+    : quoteScenario === "error"
+      ? "error"
+      : "ready";
+let quoteAccount = "fixture";
+let quoteCurrency: "NGN" | "USD" =
+  query.get("currency") === "NGN" ? "NGN" : "USD";
+const pendingQuotes: Array<() => void> = [];
+let authStatus = "ready";
+let receiptOverride: string | undefined;
+const pendingAuth: Array<() => void> = [];
 const currency = query.get("currency") === "NGN" ? "NGN" : "USD";
 const paid = state !== "free" && state !== "expired" && state !== "topup-free";
 const plan = paid ? PLAN_CATALOG.builder_monthly : PLAN_CATALOG.free;
 const date = new Date("2027-02-28T14:30:00Z").toISOString();
-const credit = paid ? (state === "zero" ? 200 : 800) : 50;
+const credit = paid
+  ? state === "zero" || state === "admin-ended"
+    ? 200
+    : 800
+  : 50;
 const usage = plan.usageWindows;
 const data = {
+  userId: "fixture",
   plan: plan.id,
   planName: plan.name,
   creditGrantCents: plan.creditGrantCents,
   creditBalanceCents: credit,
-  planCreditCents: paid ? (state === "zero" ? 0 : 600) : 0,
+  planCreditCents: paid
+    ? state === "zero" || state === "admin-ended"
+      ? 0
+      : 600
+    : 0,
   topUpBalanceCents: paid ? 200 : 0,
   freeCreditCents: paid ? 0 : 50,
+  freeExpiresAt: paid ? null : date,
   giftedCreditCents: 0,
   detectedCurrency: currency,
-  expiresAt: paid ? date : null,
-  isAdmin: false,
+  expiresAt:
+    state === "admin-ended" || state === "elapsed"
+      ? "2026-01-01T00:00:00.000Z"
+      : paid
+        ? date
+        : null,
+  isAdmin: state === "admin-ended",
   maxConcurrentVms: plan.maxConcurrentVms,
   maxConcurrentVcpus: plan.maxConcurrentVcpus,
   heavyVmAllowed: false,
@@ -138,6 +169,7 @@ const sessions = linked
   : [];
 const calls: Array<{ method: string; url: string }> = [];
 let currentState = state;
+let expiredReceiptServed = false;
 Object.assign(window, {
   fixtureCalls: calls,
   fixtureRecover: () => {
@@ -155,14 +187,25 @@ window.fetch = Object.assign(
         { error: "Fixture blocks all mutation requests" },
         { status: 403 },
       );
-    if (url.pathname === "/api/auth/info")
-      return Response.json({
-        user: { id: "fixture", username: "fixture-long-username" },
+    if (url.pathname === "/api/auth/info") {
+      const snapshot = {
+        user: { id: quoteAccount, username: "fixture-long-username" },
         hasGitHub: linked,
         hasGitHubAccount: linked,
         hasGitHubInstallations: linked,
         isAdmin: false,
-      });
+      };
+      if (authStatus === "error")
+        return Response.json(
+          { error: "Fixture auth unavailable" },
+          { status: 503 },
+        );
+      if (authStatus === "delay")
+        return new Promise<Response>((resolve) =>
+          pendingAuth.push(() => resolve(Response.json(snapshot))),
+        );
+      return Response.json(snapshot);
+    }
     if (url.pathname === "/api/billing/verify") {
       if (state === "callback-pending")
         return Response.json({ status: "pending", credited: false });
@@ -183,7 +226,71 @@ window.fetch = Object.assign(
     if (currentState === "loading") return new Promise<Response>(() => {});
     if (currentState === "error")
       return Response.json({ error: "Fixture unavailable" }, { status: 503 });
-    if (url.pathname === "/api/billing/me") return Response.json(data);
+    if (url.pathname === "/api/billing/monthly") {
+      const now = new Date();
+      return Response.json({
+        userId: quoteAccount,
+        start: new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+        ).toISOString(),
+        end: new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+        ).toISOString(),
+        modelDebitCents: 123,
+        sandboxDebitCents: 24,
+      });
+    }
+    if (url.pathname === "/api/billing/me") {
+      const elapsedReplacement = state === "elapsed" && expiredReceiptServed;
+      if (state === "elapsed") expiredReceiptServed = true;
+      const snapshot = {
+        ...data,
+        userId: receiptOverride ?? quoteAccount,
+        detectedCurrency: quoteCurrency,
+        ...(elapsedReplacement
+          ? {
+              plan: "free",
+              planName: "Free",
+              expiresAt: null,
+              planCreditCents: 0,
+              creditBalanceCents: 200,
+              creditGrantCents: 50,
+              topUpBalanceCents: 200,
+              usageWindows: null,
+              maxConcurrentVms: PLAN_CATALOG.free.maxConcurrentVms,
+              maxConcurrentVcpus: PLAN_CATALOG.free.maxConcurrentVcpus,
+              heavyVmAllowed: false,
+              sandboxUsage: {
+                ...data.sandboxUsage,
+                includedHours: PLAN_CATALOG.free.sandboxHoursCap,
+                includedSeconds: PLAN_CATALOG.free.sandboxHoursCap * 3600,
+                overflowCentsThisCycle: 0,
+                billingMode: "included",
+              },
+            }
+          : {}),
+        ...(quoteScenario?.startsWith("balance") &&
+        (receiptOverride ?? quoteAccount) === "fixture-next"
+          ? {
+              creditBalanceCents: 222,
+              planCreditCents: 222,
+              topUpBalanceCents: 0,
+            }
+          : {}),
+      };
+      if (quoteScenario && quoteStatus === "error") {
+        return Response.json(
+          { error: "Fixture quote unavailable" },
+          { status: 503 },
+        );
+      }
+      if (quoteScenario && quoteStatus === "delay") {
+        return new Promise<Response>((resolve) =>
+          pendingQuotes.push(() => resolve(Response.json(snapshot))),
+        );
+      }
+      return Response.json(snapshot);
+    }
     if (url.pathname === "/api/billing/plans")
       return Response.json({ plans, overflowRates: rates });
     if (url.pathname === "/api/auth/accounts")
@@ -231,10 +338,51 @@ function RevalidationControl() {
   const { mutate } = useSWRConfig();
   useEffect(() => {
     Object.assign(window, {
+      fixtureReleaseQuote: () => {
+        quoteStatus = "ready";
+        for (const resolve of pendingQuotes.splice(0)) resolve();
+      },
+      fixtureReleaseNextQuote: () => {
+        pendingQuotes.shift()?.();
+      },
+      fixtureRecoverQuote: () => {
+        quoteStatus = "ready";
+      },
+      fixtureStartAuthSwitch: () => {
+        quoteAccount = "fixture-next";
+        quoteCurrency = quoteCurrency === "NGN" ? "USD" : "NGN";
+        quoteStatus = "delay";
+        authStatus = "delay";
+        void mutate("/api/auth/info").catch(() => {});
+      },
+      fixtureReleaseAuth: () => {
+        authStatus = "ready";
+        for (const resolve of pendingAuth.splice(0)) resolve();
+      },
+      fixtureInjectWrongBillingReceipt: async () => {
+        receiptOverride = "fixture-next";
+        await mutate(["/api/billing/me", quoteAccount]).catch(() => {});
+      },
+      fixtureRecoverBillingReceipt: () => {
+        receiptOverride = undefined;
+      },
+      fixtureFailAuthRefresh: async () => {
+        authStatus = "error";
+        await mutate("/api/auth/info").catch(() => {});
+      },
+      fixtureRecoverAuth: () => {
+        authStatus = "ready";
+      },
+      fixtureSwitchQuoteAccount: async () => {
+        quoteAccount = "fixture-next";
+        quoteCurrency = quoteCurrency === "NGN" ? "USD" : "NGN";
+        quoteStatus = "delay";
+        await mutate("/api/auth/info");
+      },
       fixtureRefresh: async (next: string, key: string) => {
         currentState = next;
         try {
-          await mutate(key);
+          await mutate(key === "/api/billing/me" ? [key, quoteAccount] : key);
         } catch {
           /* injected failure */
         }

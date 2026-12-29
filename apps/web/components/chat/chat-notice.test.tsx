@@ -119,7 +119,7 @@ describe("compact chat notice presentation", () => {
     const html = renderToStaticMarkup(
       <ChatComposerGateNotice
         reason="Temporarily unavailable"
-        onRetry={noop}
+        onRetry={async () => {}}
       />,
     );
     expect(html).toContain("Retry status");
@@ -175,6 +175,35 @@ describe("compact chat notice presentation", () => {
     expect(uncertain).toContain("Workspace needs verification");
     expect(uncertain).not.toContain("Retry request");
     checkNeutral(queued + uncertain + reserved);
+  });
+
+  test("stale workspace admission never announces current start or queue position", () => {
+    for (const status of ["reserved", "waiting", "uncertain"] as const) {
+      const html = renderToStaticMarkup(
+        <SandboxAdmissionNotice
+          admission={{ queueId: "fixture", status, position: 2 }}
+          workerStartFailed={status === "waiting"}
+          statusError="Workspace queue status could not be refreshed."
+          cancelError={null}
+          cancelling={false}
+          onCancel={noop}
+          onRetry={noop}
+          onCheckStatus={async () => {}}
+        />,
+      );
+      expect(html).toContain(
+        status === "uncertain"
+          ? "Workspace needs verification"
+          : "Workspace status unavailable",
+      );
+      expect(html).toContain("Check status");
+      expect(html).not.toContain("Starting workspace");
+      expect(html).not.toContain("Queue position:");
+      expect(html).not.toContain("Retry request");
+      expect(html).not.toContain("animate-spin");
+      expect(html.includes(">Cancel<")).toBe(status === "waiting");
+      checkNeutral(html);
+    }
   });
 
   test("claim notice stays neutral and billing action stays explicit", () => {

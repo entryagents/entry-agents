@@ -7,19 +7,32 @@ import { useSession } from "@/hooks/use-session";
 import { GitHubReconnectDialog } from "./github-reconnect-dialog";
 
 // Pages where GitHub access actually matters: session/chat pages (repo
-// selection and repo-backed actions live there) and the connections
-// settings page itself. Everywhere else -- Models, Profile, Preferences,
+// selection and repo-backed actions live there). The Accounts page owns its
+// own connection status check. Everywhere else -- Models, Profile, Preferences,
 // Usage, the marketing/landing pages, etc. -- has nothing to
 // do with git and must stay usable even if the GitHub connection is
 // broken. Not all users use GitHub for their sessions at all, so this
 // gate should never be the thing standing between someone and an
 // unrelated setting.
 function pathNeedsGitHub(pathname: string): boolean {
-  return pathname.startsWith("/chats") || pathname.startsWith("/sessions");
+  return (
+    pathname === "/chats" ||
+    pathname.startsWith("/chats/") ||
+    pathname === "/sessions" ||
+    pathname.startsWith("/sessions/")
+  );
 }
 
 export function GitHubReconnectGate() {
   const pathname = usePathname();
+  // Keep the status/auth hooks out of unrelated route startup entirely,
+  // not just the dialog. The status endpoint reconciles GitHub installations
+  // and can perform provider requests and database writes.
+  if (!pathname || !pathNeedsGitHub(pathname)) return null;
+  return <GitHubReconnectPrompt pathname={pathname} />;
+}
+
+function GitHubReconnectPrompt({ pathname }: { pathname: string }) {
   const { isAuthenticated, loading } = useSession();
   const { reconnectRequired, reason, isLoading } = useGitHubConnectionStatus({
     enabled: isAuthenticated,
@@ -39,9 +52,7 @@ export function GitHubReconnectGate() {
     !isAuthenticated ||
     isLoading ||
     !reconnectRequired ||
-    dismissed ||
-    pathname === "/get-started" ||
-    !pathNeedsGitHub(pathname)
+    dismissed
   ) {
     return null;
   }

@@ -161,7 +161,10 @@ import {
 import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
 import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
-import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
+import {
+  resolveChatWorkspaceActivity,
+  resolveChatWorkspaceAdmissionPresentation,
+} from "@/components/sandbox/workspace-admission-presentation";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -331,7 +334,7 @@ function SandboxInputOverlay({
   transientGate?: boolean;
   onSwitchToFreeModel?: () => void;
   onViewOptions?: () => void;
-  onRetryGate?: () => void;
+  onRetryGate?: () => Promise<unknown>;
 }) {
   const [unarchiving, setUnarchiving] = useState(false);
 
@@ -3250,6 +3253,9 @@ export function SessionChatContent({
   );
 
   const handleStopStream = useCallback(() => {
+    // Other workspace controls can also call this handler. A known-offline
+    // browser cannot request a server stop; do not mark the run stopped locally.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const stopRequest = stopChatStream();
     setHasPendingResponse(false);
     setUserStopped(true);
@@ -3973,8 +3979,11 @@ export function SessionChatContent({
                         <ChatMessageFeed
                           cwd={sandboxCwd}
                           messages={presentationMessages}
+                          session={session}
                           managedTaskMessageId={
-                            managedChatPresentation?.taskMessageId
+                            presentationMessages !== renderMessages
+                              ? managedChatPresentation?.taskMessageId
+                              : undefined
                           }
                           isStreaming={effectiveStatus === "streaming"}
                           onOpenFile={openFileTab}
@@ -4006,11 +4015,10 @@ export function SessionChatContent({
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}
-                          workspaceStatusMessage={
-                            admissionPresentation.startingInTranscript
-                              ? "Starting workspace"
-                              : (workspaceStatus?.message ?? "Working")
-                          }
+                          workspaceStatusMessage={resolveChatWorkspaceActivity(
+                            admissionPresentation,
+                            workspaceStatus?.message,
+                          )}
                           workspaceStarting={
                             admissionPresentation.startingInTranscript
                           }
@@ -4076,6 +4084,7 @@ export function SessionChatContent({
                         cancelling={sandboxAdmission.cancelling}
                         cancelError={sandboxAdmission.cancelError}
                         onCancel={() => void sandboxAdmission.cancel()}
+                        onCheckStatus={() => sandboxAdmission.refresh()}
                         retrying={isCreatingSandbox}
                         onRetry={(queueId) => {
                           if (
@@ -4249,9 +4258,7 @@ export function SessionChatContent({
                           onRetryGate={
                             freeTierGate ||
                             (creditGate?.blocked && !creditGate.kind)
-                              ? () => {
-                                  void mutateWorkspaceCache("/api/models");
-                                }
+                              ? () => mutateWorkspaceCache("/api/models")
                               : undefined
                           }
                           freeTierBlocked={Boolean(composerGate)}

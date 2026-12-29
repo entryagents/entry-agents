@@ -389,13 +389,12 @@ function PlanManagementCard({
       <CardHeader>
         <CardTitle>Plan &amp; credit</CardTitle>
         <CardDescription>
-          Override this user&apos;s subscription tier and expiration window.
-          Takes effect immediately, no redeploy.
+          Edit the recorded plan and expiration window.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span className="text-muted-foreground">Current balance</span>
+          <span className="text-muted-foreground">Recorded balance</span>
           <span className="font-medium font-mono tabular-nums">
             {formatUsdCents(profile.creditBalanceCents)}
           </span>
@@ -416,7 +415,7 @@ function PlanManagementCard({
                   <SelectItem key={id} value={id}>
                     {PLAN_CATALOG[id].name}
                     {PLAN_CATALOG[id].priceUsdCents > 0
-                      ? ` — $${(PLAN_CATALOG[id].priceUsdCents / 100).toFixed(0)}/mo`
+                      ? ` — $${(PLAN_CATALOG[id].priceUsdCents / 100).toFixed(2)}/${PLAN_CATALOG[id].cadence === "weekly" ? "7d" : "mo"}`
                       : " — Free"}
                   </SelectItem>
                 ))}
@@ -735,8 +734,14 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                       {data.profile.name ?? data.profile.username}
                     </h2>
                     <Badge variant="outline" className="text-xs font-normal">
-                      {PLAN_CATALOG[(data.profile.plan as PlanId) ?? "free"]
-                        ?.name ?? data.profile.plan}
+                      {data.deepTelemetry
+                        ? data.deepTelemetry.billingAndUsage.planName
+                        : `Recorded: ${PLAN_CATALOG[(data.profile.plan as PlanId) ?? "free"]?.name ?? data.profile.plan}`}
+                      {data.deepTelemetry &&
+                      data.deepTelemetry.billingAndUsage.planId !==
+                        data.profile.plan
+                        ? " (telemetry)"
+                        : ""}
                     </Badge>
                     {data.profile.isAdmin && (
                       <Badge
@@ -809,22 +814,31 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
           {/* Top-level KPI strip */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <AdminStatCard
-              label="Credit balance"
+              label="Recorded balance"
               value={formatUsdCents(data.profile.creditBalanceCents)}
               description={
                 data.deepTelemetry
-                  ? `${data.deepTelemetry.creditLots.filter((l) => l.remainingCents > 0).length.toLocaleString("en-US")} active lots`
+                  ? `${data.deepTelemetry.creditLots.filter((l) => !l.expired && l.remainingCents > 0).length.toLocaleString("en-US")} active lots`
                   : undefined
               }
             />
             <AdminStatCard
-              label="All-time spend"
-              value={`${formatUsd(data.profile.estimatedCostUsd)}${data.profile.hasUnpricedUsage ? "+" : ""}`}
-              description={
-                data.deepTelemetry
-                  ? `30d: ${formatUsdCents(data.deepTelemetry.billingAndUsage.spend30dCents)}`
-                  : undefined
+              label={
+                data.deepTelemetry?.billingAndUsage.monthlyCreditReport
+                  ? `${new Date(data.deepTelemetry.billingAndUsage.monthlyCreditReport.start).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })} · posted debits`
+                  : "Monthly posted debits"
               }
+              value={
+                data.deepTelemetry?.billingAndUsage.monthlyCreditReport
+                  ? formatUsdCents(
+                      data.deepTelemetry.billingAndUsage.monthlyCreditReport
+                        .modelDebitCents +
+                        data.deepTelemetry.billingAndUsage.monthlyCreditReport
+                          .sandboxDebitCents,
+                    )
+                  : "Unavailable"
+              }
+              description={`All-time estimated cost: ${formatUsd(data.profile.estimatedCostUsd)}${data.profile.hasUnpricedUsage ? "+" : ""}`}
             />
             <AdminStatCard
               label="Total tokens"

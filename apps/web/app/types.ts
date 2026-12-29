@@ -111,6 +111,9 @@ export type WebAgentMessageMetadata = {
    * and subsequent recovery steps are never split by an inline error string.
    */
   turnError?: string;
+  /** Server-authored receipt for a compatibility text part appended on stop.
+   * Null explicitly clears an older receipt when no text was appended. */
+  syntheticTerminalText?: { id: string; text: string } | null;
   /** Fixed, non-content diagnostic for a rejected managed PR review. */
   reviewSubmissionDiagnostic?: ReviewSubmissionDiagnostic;
   /** Setup admission stop reason; temporary concurrency is not a hard credit gate. */

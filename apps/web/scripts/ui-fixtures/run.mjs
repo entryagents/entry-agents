@@ -10,6 +10,17 @@ import { createPage, launchChrome } from "./chromium.mjs";
 const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
+const newSaveBaseline = process.argv.includes("--new-save-baseline");
+const offlineComposerBaseline = process.argv.includes(
+  "--offline-composer-baseline",
+);
+const workspaceCompactBaseline = process.argv.includes(
+  "--workspace-compact-baseline",
+);
+const managedParityBaseline = process.argv.includes(
+  "--managed-parity-baseline",
+);
+const reviewDraftBaseline = process.argv.includes("--review-draft-baseline");
 const match = process.argv
   .find((arg) => arg.startsWith("--match="))
   ?.slice("--match=".length);
@@ -254,6 +265,130 @@ async function textSelectorCheck(page, viewport, _theme, _state, name) {
   return geometry;
 }
 
+async function offlineComposerCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('.sable-cmp-card textarea')");
+  const kind = state.slice("offline-composer-".length);
+  const action =
+    kind === "shell"
+      ? "Run command"
+      : kind === "stop"
+        ? "Stop response"
+        : kind === "queue"
+          ? "Queue message"
+          : kind === "inbox"
+            ? "Send to agent inbox"
+            : "Send message";
+  const selector = `button[aria-label="${action}"]`;
+  const read = () =>
+    page.evaluate(`(() => {
+    const card=document.querySelector('.sable-cmp-card'), notice=[...document.querySelectorAll('[role=status]')].find(n=>n.innerText.includes('Offline')), b=notice?.getBoundingClientRect();
+    const button=document.querySelector('${selector}'), inbox=document.querySelector('button[aria-label="Send to agent inbox"]');
+    return {notice:notice?.innerText,noticeHeight:b?.height,cardHeight:card.getBoundingClientRect().height,toolbarHeight:card.querySelector('.composer-controls').getBoundingClientRect().height,draft:card.querySelector('textarea').value,editable:!card.querySelector('textarea').disabled&&!card.querySelector('form').inert,disabled:button?.disabled,inboxDisabled:inbox?.disabled,calls:window.fixtureCalls.filter(c=>['send','shell','queue','inbox','stop'].includes(c[0])),overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  const before = await read();
+  assert.ok(
+    before.editable && !before.overflow && before.notice?.includes("Offline"),
+    "Draft stays editable and offline status visible",
+  );
+  if (offlineComposerBaseline) {
+    equal(
+      before.disabled,
+      false,
+      "Pre-fix known offline action remains enabled",
+    );
+    if (kind === "queue")
+      equal(
+        before.inboxDisabled,
+        false,
+        "Pre-fix inbox remains enabled while offline",
+      );
+    await activate(page, `document.querySelector('${selector}')`);
+    await page.wait(`window.fixtureCalls.some(c=>c[0]==='${kind}')`);
+    if (kind === "shell")
+      equal(
+        (await read()).draft,
+        "",
+        "Pre-fix offline shell eagerly clears draft",
+      );
+  } else {
+    equal(before.disabled, true, "Known offline action blocked");
+    if (kind === "queue")
+      equal(before.inboxDisabled, true, "Known offline inbox blocked");
+    assert.ok(
+      before.noticeHeight <= 36 && !before.notice.includes("Durable stream"),
+      "Compact truthful status",
+    );
+    await page.evaluate(
+      `document.querySelector('${selector}').click();document.querySelector('.sable-cmp-card form').requestSubmit()`,
+    );
+    if (kind === "queue")
+      await page.evaluate(
+        "document.querySelector('button[aria-label=\"Send to agent inbox\"]').click()",
+      );
+    await delay(80);
+    const blocked = await read();
+    equal(blocked.calls, [], "No network-intent callbacks while offline");
+    equal(blocked.draft, before.draft, "Draft retained (including shell)");
+    await page.evaluate("window.fixtureComposerConnection(true)");
+    await page.wait(`!document.querySelector('${selector}').disabled`);
+    const connected = await read();
+    equal(connected.calls, [], "Reconnect does not auto-submit");
+    equal(connected.draft, before.draft, "Draft survives reconnect");
+    assert.ok(!connected.notice, "Offline label cleared on online hint");
+    // A false navigator hint can arrive before React observes the event.
+    // Explicitly test direct handler recheck while the DOM looks enabled.
+    await page.evaluate(
+      `window.fixtureComposerConnection(false,false);document.querySelector('${selector}').click();document.querySelector('.sable-cmp-card form').requestSubmit();window.fixtureComposerConnection(true,false)`,
+    );
+    equal(
+      (await read()).calls,
+      [],
+      "Action rechecks known-offline hint before stale UI event",
+    );
+    equal(
+      (await read()).draft,
+      before.draft,
+      "Stale-control click retains draft",
+    );
+    let expectedCalls = 1;
+    if (kind === "send") {
+      await page.evaluate("window.fixtureRejectNextComposerSend()");
+      await activate(page, `document.querySelector('${selector}')`);
+      await page.wait(
+        "window.fixtureCalls.filter(c=>c[0]==='send').length===1",
+      );
+      await page.wait(`!document.querySelector('${selector}').disabled`);
+      equal(
+        (await read()).draft,
+        before.draft,
+        "Online hint does not imply server acceptance",
+      );
+      expectedCalls = 2;
+    }
+    await activate(page, `document.querySelector('${selector}')`);
+    await page.wait(
+      `window.fixtureCalls.filter(c=>c[0]==='${kind}').length===${expectedCalls}`,
+    );
+    equal(
+      (await read()).calls.length,
+      expectedCalls,
+      "Only explicit retry action invoked",
+    );
+    // Exercise transition back offline while already mounted; the guarded
+    // button and submit path remain blocked, not just initial mount.
+    await page.evaluate("window.fixtureComposerConnection(false)");
+    await page.wait(
+      "[...document.querySelectorAll('[role=status]')].some(n=>n.innerText.includes('Offline'))",
+    );
+    equal(
+      (await read()).calls.length,
+      expectedCalls,
+      "No automatic extra request on disconnect",
+    );
+  }
+  await capture(page, name);
+  return before;
+}
 async function composerCheck(page, viewport, theme, state, name) {
   await page.wait(
     "document.querySelector('.composer-controls') && document.querySelector('.sable-cmp-card textarea')",
@@ -971,9 +1106,127 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   } else if (state === "reserved-awaiting") {
     await bodyContains(page, "Waiting for you");
     await bodyContains(page, "Starting workspace");
-  } else if (state === "reserved-error") {
-    await bodyContains(page, "Workspace status could not be checked.");
-    await bodyContains(page, "Starting workspace");
+  } else if (
+    [
+      "reserved-error",
+      "waiting-error",
+      "waiting-error-away",
+      "uncertain-error",
+    ].includes(state)
+  ) {
+    await bodyContains(
+      page,
+      state === "uncertain-error"
+        ? "Workspace needs verification"
+        : "Workspace status unavailable",
+    );
+    const notice = "#fixture-composer-notices [data-chat-notice]";
+    const check = notice + " button[aria-busy]";
+    assert.ok(!(await text()).includes("Starting workspace"));
+    assert.ok(!(await text()).includes("Queue position:"));
+    assert.ok(!(await text()).includes("Retry request"));
+    assert.equal(
+      (await text()).includes("Cancel"),
+      state.startsWith("waiting-error"),
+    );
+    assert.equal(
+      await page.evaluate(
+        `!!document.querySelector(${JSON.stringify(notice + " .animate-spin")})`,
+      ),
+      false,
+    );
+    await focus(page, check);
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureReleaseAdmissionStatus === 'function'",
+    );
+    await bodyContains(page, "Checking…");
+    assert.equal(
+      await page.evaluate(
+        `document.activeElement===document.querySelector(${JSON.stringify(check)})`,
+      ),
+      true,
+    );
+    await press(page, "Enter");
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(check)}).click()`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='check-admission-status').length",
+      ),
+      1,
+    );
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(
+      `document.querySelector(${JSON.stringify(check)}).getAttribute('aria-busy')==='false'`,
+    );
+    assert.ok(!(await text()).includes("Starting workspace"));
+    assert.ok(!(await text()).includes("Retry request"));
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureReleaseAdmissionStatus === 'function'",
+    );
+    if (state.startsWith("waiting-error")) {
+      // A successful concurrent poll can clear the stale receipt while the
+      // explicitly requested status GET still has not settled.
+      if (state === "waiting-error-away")
+        await focus(page, "#fixture-other-control");
+      await page.evaluate("window.fixtureRecoverAdmissionStatus()");
+      await bodyContains(page, "Retry request");
+      const waitingActions = `${notice} button`;
+      assert.equal(
+        await page.evaluate(
+          `Array.from(document.querySelectorAll(${JSON.stringify(waitingActions)})).every(button=>button.disabled)`,
+        ),
+        true,
+        "All mutations disabled until the explicit read settles",
+      );
+      await page.evaluate(
+        `Array.from(document.querySelectorAll(${JSON.stringify(waitingActions)})).forEach(button=>button.click())`,
+      );
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+        ),
+        0,
+      );
+    }
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(`!document.querySelector(${JSON.stringify(check)})`);
+    if (state === "reserved-error") {
+      await bodyContains(page, "Starting workspace");
+      equal(
+        await page.evaluate(
+          "!!document.querySelector('#fixture-composer-notices [data-chat-notice]')",
+        ),
+        false,
+      );
+    } else if (state.startsWith("waiting-error")) {
+      await bodyContains(page, "Queue position: 2");
+      await bodyContains(page, "Retry request");
+      await page.wait(
+        `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).every(button=>!button.disabled)`,
+      );
+      assert.equal(
+        await page.evaluate(
+          state === "waiting-error-away"
+            ? "document.activeElement===document.querySelector('#fixture-other-control')"
+            : "document.activeElement?.textContent.trim()==='Retry request'",
+        ),
+        true,
+        "Restore keyboard focus only when the removed status button owned it",
+      );
+    } else {
+      await bodyContains(page, "Workspace needs verification");
+      assert.ok(!(await text()).includes("Retry request"));
+    }
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
   } else if (state === "waiting") {
     await bodyContains(page, "Queue position: 2");
     await clickNoticeAction("Cancel");
@@ -990,6 +1243,71 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   } else if (state === "uncertain") {
     await bodyContains(page, "Workspace needs verification");
     assert.ok(!(await text()).includes("Retry request"));
+  } else if (state.endsWith("terminal-stops")) {
+    await bodyContains(page, "Prior answer is still here.");
+    await bodyContains(page, "Step limit reached");
+    await bodyContains(page, "Model request interrupted");
+    await bodyContains(page, "Send a follow-up or switch models.");
+    const rendered = await text();
+    equal(rendered.split("Step limit reached").length - 1, 2);
+    equal(rendered.split("Model request interrupted").length - 1, 2);
+    assert.ok(
+      !rendered.includes("This turn reached its step limit before finishing."),
+    );
+    equal(
+      rendered.split("The model request was interrupted before finishing.")
+        .length - 1,
+      1,
+      "Real matching model prose is preserved; marked synthetic copy is absent",
+    );
+    assert.ok(
+      await page.evaluate(
+        `document.querySelector('[data-find-msg-id="fixture-real-output"]').innerText.includes('The model request was interrupted before finishing.')`,
+      ),
+    );
+    assert.equal(
+      await page.evaluate(
+        "document.querySelectorAll('#fixture-transcript [data-chat-notice]').length",
+      ),
+      4,
+    );
+    assert.equal(
+      await page.evaluate(
+        "document.querySelectorAll('#fixture-transcript [data-chat-notice] a[href^=\"/settings/\"]').length",
+      ),
+      0,
+    );
+    const work = '[data-find-msg-id="fixture-budget"] .sable-work-head';
+    const workButton = work + " button";
+    await page.wait(`document.querySelector(${JSON.stringify(workButton)})`);
+    assert.ok(
+      (
+        await page.evaluate(
+          `document.querySelector(${JSON.stringify(work)}).innerText`,
+        )
+      ).includes("3 steps"),
+    );
+    const explore = '[data-find-msg-id="fixture-budget"] .sable-explore-row';
+    if (
+      await page.evaluate(
+        `document.querySelector(${JSON.stringify(workButton)}).getAttribute('aria-expanded')==='false'`,
+      )
+    )
+      await activate(
+        page,
+        `document.querySelector(${JSON.stringify(workButton)})`,
+      );
+    await page.wait(`document.querySelector(${JSON.stringify(explore)})`);
+    await focus(page, explore);
+    await press(page, "Enter");
+    await bodyContains(page, "file-0.ts");
+    equal(
+      await page.evaluate(
+        `document.querySelector(${JSON.stringify(explore)}).getAttribute('aria-expanded')`,
+      ),
+      "true",
+      "Tool evidence stays expandable after a compact stop",
+    );
   } else if (["limits", "readonly-limits", "unowned-limits"].includes(state)) {
     await bodyContains(page, "Partial answer survives.");
     await bodyContains(page, "5-hour limit reached");
@@ -1228,6 +1546,179 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   );
   await capture(page, name);
   return geometry;
+}
+
+async function costFooterCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "document.querySelector('[data-find-msg-id=assistant] button[aria-label=\"Copy assistant response\"]')",
+  );
+  const snap = await page.evaluate(`(() => {
+    const copy=document.querySelector('[data-find-msg-id=assistant] button[aria-label="Copy assistant response"]');
+    const footer=copy.parentElement.parentElement, b=footer.getBoundingClientRect(), c=copy.getBoundingClientRect();
+    const usage=footer.querySelector('button[aria-label^="Show usage breakdown"]'), cost=usage?.querySelector('.tabular-nums'), t=footer.querySelector("time");
+    const r=cost?.getBoundingClientRect(), u=usage?.getBoundingClientRect(), tr=t?.getBoundingClientRect();
+    return {width:b.width,height:b.height,scrollWidth:footer.scrollWidth,footerRight:b.right,copyTop:c.top,usageTop:u?.top,timeTop:tr?.top,costRight:r?.right,costText:cost?.textContent,usageLabel:usage?.getAttribute('aria-label'),overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.ok(
+    !snap.overflow && snap.scrollWidth <= snap.width + 1,
+    "Footer contained " + JSON.stringify(snap),
+  );
+  const expected =
+    state === "cost-footer-tokens"
+      ? "1,999,999 tok"
+      : state === "cost-footer-large"
+        ? "$1,234.56"
+        : state === "cost-footer-zero"
+          ? "$0"
+          : state === "cost-footer-estimated"
+            ? "$0.0030"
+            : state === "cost-footer-no-breakdown"
+              ? undefined
+              : "$0.0123";
+  equal(snap.costText, expected, "Exact cost/token text");
+  if (
+    state === "cost-footer-short" ||
+    state === "cost-footer-today" ||
+    state === "cost-footer-zero"
+  )
+    assert.ok(
+      snap.height <= 32 && Math.abs(snap.copyTop - snap.usageTop) < 5,
+      "Common usage remains a single compact row",
+    );
+  if (state === "cost-footer-estimated")
+    assert.ok(
+      snap.usageLabel.includes(
+        "estimated base model cost before credit value adjustment",
+      ),
+    );
+  if (state === "cost-footer-no-breakdown")
+    assert.equal(snap.usageLabel, undefined);
+  if (expected) {
+    assert.ok(
+      snap.costRight <= snap.footerRight + 1,
+      "Whole value inside footer",
+    );
+    await activate(
+      page,
+      "document.querySelector('button[aria-label^=\"Show usage breakdown\"]')",
+    );
+    await bodyContains(page, "Turn Usage");
+    await press(page, "Escape");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')?.startsWith('Show usage breakdown')",
+    );
+  }
+  await capture(page, name);
+  return snap;
+}
+async function managedParityCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "document.querySelector('[data-nav-msg-id=user] .sable-user-card')",
+  );
+  const managed =
+    state === "managed-parity-review" || state === "managed-parity-automation";
+  const unprojected = state === "managed-parity-unprojected";
+  const isolated =
+    managed || unprojected || state === "managed-parity-readonly-github";
+  const root = "[data-nav-msg-id=user]";
+  const snap = await page.evaluate(`(() => {
+    const root=document.querySelector('${root}'), bubble=root.querySelector('.sable-user-card');
+    const followup=document.querySelector('[data-nav-msg-id=followup]');
+    return {task:bubble.innerText, rootCopy:!!root.querySelector('button[aria-label="Copy message"]'), timestamp:root.querySelector('time')?.dateTime??null, followupActions:[...followup.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')), rootActions:[...root.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')), bubbleRole:bubble.getAttribute('role'), followupCopy:!!followup.querySelector('button[aria-label="Copy message"]'), forks:document.querySelectorAll('button[aria-label="Fork conversation from this response"]').length, assistantCopies:document.querySelectorAll('button[aria-label="Copy assistant response"]').length, overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.equal(snap.overflow, false);
+  assert.equal(snap.assistantCopies, 2);
+  assert.equal(snap.followupCopy, true);
+  assert.ok(
+    snap.followupActions.includes("Rewind to here"),
+    "Follow-up retains ordinary rewind action",
+  );
+  assert.equal(
+    snap.timestamp,
+    (managedParityBaseline && managed) || unprojected
+      ? null
+      : "2026-12-27T00:00:00.000Z",
+    "Task's recorded timestamp is retained when safe copy actions are shown",
+  );
+  assert.ok(
+    !snap.task.includes("taskType") &&
+      !snap.task.includes("Fixture hidden review rules"),
+  );
+  if (managed && managedParityBaseline) {
+    equal(snap.rootCopy, false, "Pre-fix managed task cannot copy");
+    equal(snap.forks, 2, "Pre-fix impossible managed forks offered");
+  } else if (unprojected) {
+    equal(
+      snap.rootCopy,
+      false,
+      "No new raw-copy action for unprojected managed root",
+    );
+    equal(
+      snap.rootActions,
+      [],
+      "Missing task receipt does not unlock root mutation",
+    );
+    equal(snap.forks, 0, "Isolated fork unavailable without task projection");
+  } else {
+    equal(snap.rootCopy, true, "Visible task is copyable");
+    equal(snap.forks, isolated ? 0 : 2, "Fork matches server policy");
+    await activate(
+      page,
+      `document.querySelector('${root} button[aria-label="Copy message"]')`,
+    );
+    const copied = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='copy-user').at(-1)[1]",
+    );
+    equal(
+      copied,
+      {
+        id: "user",
+        text:
+          state === "managed-parity-review"
+            ? "Review pull request fixture/repo #12.\n\nCommit: aaaaaaa\n\nFocus: Check the change"
+            : "Check the build",
+      },
+      "Copy projected text, never raw envelope",
+    );
+    if (managed)
+      equal(
+        snap.rootActions,
+        ["Copy message"],
+        "No edit/retry/rewind for immutable task",
+      );
+    else if (!isolated) {
+      await activate(
+        page,
+        "document.querySelector('button[aria-label=\"Fork conversation from this response\"]')",
+      );
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='fork').at(-1)[1]",
+        ),
+        "assistant",
+        "Ordinary fork callback works",
+      );
+    }
+  }
+  if (state === "managed-parity-review") {
+    const body = await page.evaluate("document.body.innerText");
+    assert.ok(body.includes("Verified review result."));
+    assert.ok(!body.includes("Private terminal"));
+    await activate(
+      page,
+      "document.querySelector('button[aria-label=\"Copy assistant response\"]')",
+    );
+    const copied = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='copy-assistant').at(-1)[1]",
+    );
+    assert.ok(
+      copied.text.includes("Build result retained.") &&
+        copied.text.includes("Verified review result.") &&
+        !copied.text.includes("Private terminal"),
+    );
+  }
+  await capture(page, name);
+  return snap;
 }
 
 async function transcriptCheck(page, viewport, theme, state, name) {
@@ -1643,7 +2134,53 @@ async function usageCheckRepair(page, viewport, _theme, state, name) {
     true,
   );
   await capture(page, name);
+  const requestCount = () =>
+    page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='fetch'&&c[1]==='/api/models').length",
+    );
+  const initialRequests = await requestCount();
+  await focus(page, ".sable-cmp-card [data-chat-notice] button");
+  await press(page, "Enter");
+  await page.wait("typeof window.fixtureReleaseUsage === 'function'");
+  await bodyContains(page, "Checking…");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-disabled') === 'true'",
+  );
+  equal(
+    await page.evaluate(
+      "document.activeElement === document.querySelector('.sable-cmp-card [data-chat-notice] button')",
+    ),
+    true,
+    "Keyboard focus retained while checking",
+  );
+  assert.ok(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card [data-chat-notice]').getBoundingClientRect().height <= 40 && document.documentElement.scrollWidth <= innerWidth",
+    ),
+    "Pending status remains compact",
+  );
+  await press(page, "Enter");
+  await page.evaluate(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').click()",
+  );
+  equal(
+    await requestCount(),
+    initialRequests + 1,
+    "One in-flight status check",
+  );
+  await page.evaluate("window.fixtureReleaseUsage()");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-disabled') === 'false'",
+  );
+  await bodyContains(page, "Usage check unavailable");
+  equal(
+    await requestCount(),
+    initialRequests + 1,
+    "No extra manual request after failure",
+  );
   await activate(page, byText("button", "Retry"));
+  await page.wait("typeof window.fixtureReleaseUsage === 'function'");
+  await page.evaluate("window.fixtureReleaseUsage()");
   await page.wait(
     "!document.body.innerText.includes('Usage check unavailable')",
   );
@@ -2211,6 +2748,142 @@ const extraWorkViewports = [
     panelWidth: "100%",
   },
 ];
+async function workspaceCompactCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('.rail-head [role=tab]')");
+  if (
+    !(await page.evaluate(
+      "Boolean(document.querySelector('#rail-pane-review[data-active]'))",
+    ))
+  ) {
+    await activate(
+      page,
+      "document.querySelector('.rail-tablist [data-tab=\"review\"]')",
+    );
+  }
+  await page.wait(
+    "document.querySelector('#rail-pane-review[data-active] .rail-col')",
+  );
+  const isEmptyClean = [
+    "compact-local-clean",
+    "compact-local-unstarted",
+  ].includes(state);
+  const snap =
+    await page.evaluate(`(()=>{const pane=document.querySelector('#rail-pane-review[data-active]'),bar=pane.querySelector('.ch-bar'),b=bar?.getBoundingClientRect(),head=document.querySelector('.rail-head').getBoundingClientRect(); const all=[...pane.querySelectorAll('button')].filter(x=>x.querySelector('.lucide-github')&&x.getBoundingClientRect().height);
+    return {text:pane.innerText,branch:bar?.querySelector('.ch-branch')?.innerText??null,connect:all.map(x=>({name:x.getAttribute('aria-label')||x.innerText,toolbar:bar?.contains(x)??false,width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height})),barHeight:b?.height??0,barWidth:b?.width??0,barScroll:bar?.scrollWidth??0,headHeight:head.height,overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.ok(
+    !snap.overflow && snap.barScroll <= snap.barWidth + 1,
+    "Workspace chrome contained",
+  );
+  if (workspaceCompactBaseline) {
+    equal(
+      snap.branch,
+      "Edited in this session",
+      "Baseline misleading local label",
+    );
+    equal(
+      snap.connect.length,
+      isEmptyClean ? 2 : 1,
+      "Baseline duplicate Connect action",
+    );
+    if (viewport.mobile)
+      equal(snap.connect[0].name, "", "Baseline icon-only button unnamed");
+  } else {
+    equal(
+      snap.branch,
+      isEmptyClean ? null : "Workspace",
+      "Compact truthful local label only when useful",
+    );
+    equal(
+      snap.barHeight,
+      isEmptyClean ? 0 : 40,
+      "No redundant secondary header in settled local empty state",
+    );
+    equal(snap.connect.length, 1, "Exactly one Connect action when supported");
+    equal(
+      snap.connect[0].name,
+      "Connect GitHub",
+      "Connect action named on all viewports",
+    );
+    equal(
+      snap.connect[0].toolbar,
+      !isEmptyClean,
+      "Center action only for clean/initial empty state",
+    );
+  }
+  if (state === "compact-local-stale")
+    assert.ok(
+      snap.text.includes("No changes in last known diff") &&
+        snap.text.includes("Could not verify current workspace changes."),
+    );
+  if (state === "compact-local-error")
+    assert.ok(
+      snap.text.includes("Changes unavailable") &&
+        snap.text.includes("Could not verify current workspace changes."),
+    );
+  if (state === "compact-local-loading")
+    assert.ok(snap.text.includes("Loading changes"));
+  if (state === "compact-local-clean")
+    assert.ok(snap.text.includes("No local changes"));
+  if (state === "compact-local-unstarted")
+    assert.ok(snap.text.includes("No changes yet"));
+  {
+    const target = isEmptyClean
+      ? "document.querySelector('#rail-pane-review[data-active] .rail-empty button:has(.lucide-github)')"
+      : "document.querySelector('#rail-pane-review[data-active] .ch-bar button:has(.lucide-github)')";
+    await activate(page, target);
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='connect-repo').length",
+      ),
+      1,
+      "Connect click invokes existing callback once",
+    );
+  }
+  if (
+    [
+      "compact-local-clean",
+      "compact-local-stale",
+      "compact-local-error",
+    ].includes(state)
+  ) {
+    await activate(
+      page,
+      "[...document.querySelectorAll('#rail-pane-review[data-active] button')].find(b=>b.innerText==='Refresh changes')",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='refresh-diff').length",
+      ),
+      1,
+      "Refresh still available",
+    );
+  }
+  if (!workspaceCompactBaseline && state === "compact-local-clean") {
+    const center =
+      "document.querySelector('#rail-pane-review[data-active] .rail-empty button[aria-label=\"Connect GitHub\"]')";
+    const toolbar =
+      "document.querySelector('#rail-pane-review[data-active] .ch-bar button[aria-label=\"Connect GitHub\"]')";
+    await page.evaluate(
+      `(${center}).focus();window.fixtureCompactLocalState("compact-local-changed")`,
+    );
+    await page.wait(
+      `Boolean(${toolbar})&&document.activeElement===(${toolbar})`,
+    );
+    await page.evaluate(
+      'window.fixtureCompactLocalState("compact-local-clean")',
+    );
+    await page.wait(`Boolean(${center})&&document.activeElement===(${center})`);
+    const tab = "document.querySelector('.rail-tablist [data-tab=\"review\"]')";
+    await page.evaluate(
+      `(${tab}).focus();window.fixtureCompactLocalState("compact-local-changed")`,
+    );
+    await page.wait(`Boolean(${toolbar})&&document.activeElement===(${tab})`);
+    snap.focusTransfer = "both directions, no focus theft";
+  }
+  await capture(page, name);
+  return snap;
+}
 async function workspaceExtraCheck(page, viewport, theme, state, name) {
   const labels = {
     review: "Changes",
@@ -2689,6 +3362,341 @@ const publicViewports = [
     panelWidth: "100%",
   },
 ];
+async function reviewDraftCheck(page, _viewport, _theme, state, _name) {
+  const snapshot = () =>
+    page.evaluate(
+      `(()=>({body:document.body.innerText,draft:document.querySelector('.sable-cmp-card textarea')?.value??null,requests:window.fixtureCalls.filter(c=>c[0]==="review-draft-request").map(c=>c[1])}))()`,
+    );
+  const typeSuffix = async () => {
+    await focus(page, ".sable-cmp-card textarea");
+    await page.evaluate(
+      "(()=>{const el=document.querySelector('.sable-cmp-card textarea');el.setSelectionRange(el.value.length,el.value.length)})()",
+    );
+    await page.send("Input.insertText", { text: " + typed edit" });
+  };
+  const noOld = async () => {
+    const s = await snapshot();
+    assert.ok(
+      !s.body.includes("Private A review prompt") &&
+        !s.draft?.includes("Private A review prompt"),
+      JSON.stringify(s),
+    );
+    return s;
+  };
+  if (state === "review-draft-url-prefill") {
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    await typeSuffix();
+    await page.evaluate("window.fixtureSwitchReviewViewer()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    const s = await snapshot();
+    equal(s.requests.length, 0);
+    return s;
+  }
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===1",
+  );
+  if (state === "review-draft-mismatch") {
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    if (reviewDraftBaseline) {
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt')",
+      );
+    } else {
+      await bodyContains(page, "Review draft account could not be verified.");
+      await noOld();
+    }
+    return await snapshot();
+  }
+  if (state === "review-draft-leave") {
+    await page.evaluate("window.fixtureLeaveReviewToPrompt()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    await typeSuffix();
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(200);
+    const s = await snapshot();
+    equal(
+      s.draft,
+      "Fixture URL seed + typed edit",
+      "Late review fetch must not replace user-owned URL draft",
+    );
+    return s;
+  }
+  if (state === "review-draft-pending" || state === "review-draft-aba") {
+    await page.evaluate("window.fixtureSwitchReviewViewer()");
+    await delay(100);
+    if (state === "review-draft-aba") {
+      await page.evaluate("window.fixtureReturnReviewViewer()");
+      await delay(100);
+    }
+    if (reviewDraftBaseline) {
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 1')",
+      );
+      return await snapshot();
+    }
+    const expected = state === "review-draft-aba" ? 3 : 2;
+    await page.wait(
+      `window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===${expected}`,
+    );
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(100);
+    await noOld();
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(100);
+    if (state === "review-draft-aba") {
+      await noOld();
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 3')",
+      );
+    } else {
+      await bodyContains(page, "Review fix is not available for this account.");
+      await noOld();
+    }
+    return await snapshot();
+  }
+  await page.evaluate("window.fixtureReleaseReviewDraft()");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 1')",
+  );
+  await typeSuffix();
+  const previous = await snapshot();
+  if (
+    state === "review-draft-same-selection" ||
+    state === "review-draft-canonical-equivalent"
+  ) {
+    await page.evaluate("window.fixtureChangeReviewUnrelatedQuery()");
+    await delay(200);
+    if (reviewDraftBaseline) {
+      equal((await snapshot()).requests.length, 2);
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 2')",
+      );
+      assert.ok(!(await snapshot()).draft.includes("typed edit"));
+    } else {
+      const s = await snapshot();
+      equal(
+        s.requests.length,
+        1,
+        "No refetch for unchanged scoped review selection",
+      );
+      equal(s.draft, previous.draft, "Preserve current typed review draft");
+    }
+    return await snapshot();
+  }
+  if (state === "review-draft-unverified") {
+    await page.evaluate("window.fixtureClearReviewViewer()");
+    await delay(100);
+    const s = await snapshot();
+    if (reviewDraftBaseline)
+      assert.ok(
+        s.body.includes("PR #123"),
+        "Pre-fix private review metadata remains on screen",
+      );
+    else {
+      await noOld();
+      assert.ok(!s.body.includes("PR #123"));
+      assert.ok(
+        !s.body.includes("Validating review draft…"),
+        "Unverified viewer must not claim a draft fetch is active",
+      );
+      equal(s.requests.length, 1);
+    }
+    return s;
+  }
+  await page.evaluate("window.fixtureSwitchReviewViewer()");
+  await delay(100);
+  if (reviewDraftBaseline) {
+    const s = await snapshot();
+    assert.ok(s.draft?.includes("Private A review prompt receipt 1"));
+    assert.ok(s.body.includes("PR #123"));
+    return s;
+  }
+  await noOld();
+  assert.ok(!(await snapshot()).body.includes("PR #123"));
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===2",
+  );
+  await page.evaluate("window.fixtureReleaseReviewDraft()");
+  await bodyContains(page, "Review fix is not available for this account.");
+  return await noOld();
+}
+
+async function newChatSaveCheck(page, _viewport, _theme, state, name) {
+  await page.wait("document.querySelector('.sable-cmp-card textarea')");
+  await delay(300);
+  await focus(page, ".sable-cmp-card textarea");
+  await page.send("Input.insertText", {
+    text: "Fixture prompt stays until acknowledged",
+  });
+  await press(page, "Enter");
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='create-session').length===1",
+  );
+  const during = await page.evaluate(
+    `(()=>({body:document.body.innerText,queue:!!document.querySelector('[aria-label="Queue message"]'),stop:!!document.querySelector('[aria-label="Stop response"]'),overlay:[...document.querySelectorAll('[role=status]')].some(e=>getComputedStyle(e).position==="fixed"&&e.getBoundingClientRect().height>=innerHeight-1),draft:document.querySelector('.sable-cmp-card textarea')?.value,sidebar:!!document.querySelector('[data-sidebar=trigger]'),inert:!!document.querySelector('.sable-cmp-card')?.closest('[inert]')}))()`,
+  );
+  await capture(page, name + "-pending");
+  if (newSaveBaseline) {
+    assert.ok(during.body.includes("Starting workspace..."));
+    assert.equal(during.overlay, true);
+    assert.equal(during.queue, true);
+    await page.evaluate("window.fixtureResolveNewChat()");
+    return during;
+  }
+  assert.ok(during.body.includes("Saving chat…"), during.body);
+  assert.ok(!during.body.includes("Starting workspace"));
+  assert.equal(during.overlay, false);
+  assert.equal(during.queue, false);
+  assert.equal(during.stop, false);
+  assert.equal(
+    during.inert,
+    true,
+    "Pending new-chat controls must not accept another input",
+  );
+  assert.equal(during.draft, "Fixture prompt stays until acknowledged");
+  await press(page, "Enter");
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+    ),
+    1,
+    "Duplicate keyboard submit blocked",
+  );
+  if (state === "new-save-failure") {
+    await page.evaluate("window.fixtureRejectNewChat()");
+    await bodyContains(page, "Fixture save unavailable");
+    await page.wait("!document.body.innerText.includes('Saving chat…')");
+    equal(
+      await page.evaluate(
+        "document.querySelector('.sable-cmp-card textarea').value",
+      ),
+      "Fixture prompt stays until acknowledged",
+    );
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('[aria-label=\"Send message\"]').disabled===false",
+      ),
+    );
+    await page.wait(
+      "document.activeElement.matches('.sable-cmp-card textarea')",
+    );
+  } else if (
+    state === "new-save-viewer-switch" ||
+    state === "new-save-viewer-aba" ||
+    state === "new-save-viewer-unverified"
+  ) {
+    if (state === "new-save-viewer-unverified") {
+      await page.evaluate("window.fixtureClearNewChatViewer()");
+      await page.wait("!document.querySelector('.sable-cmp-card textarea')");
+      await bodyContains(page, "Account not verified");
+      await page.evaluate("window.fixtureResolveNewChat()");
+      await delay(150);
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+        ),
+        0,
+      );
+      await page.evaluate("window.fixtureReturnNewChatViewer()");
+      await page.wait("document.querySelector('.sable-cmp-card textarea')");
+      equal(
+        await page.evaluate(
+          "document.querySelector('.sable-cmp-card textarea').value",
+        ),
+        "",
+      );
+      return during;
+    }
+    await page.evaluate("window.fixtureSwitchNewChatViewer()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value===''&&!document.body.innerText.includes('Saving chat…')",
+    );
+    if (state === "new-save-viewer-aba") {
+      await page.evaluate("window.fixtureReturnNewChatViewer()");
+      await delay(100);
+    }
+    await focus(page, ".sable-cmp-card textarea");
+    await page.send("Input.insertText", { text: "New viewer prompt" });
+    await press(page, "Enter");
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length===2",
+    );
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await delay(150);
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+      ),
+      0,
+      "Old viewer reply cannot navigate at same URL",
+    );
+    await bodyContains(page, "Saving chat…");
+    equal(
+      await page.evaluate(
+        "document.querySelector('.sable-cmp-card textarea').value",
+      ),
+      "New viewer prompt",
+      "Old reply cannot erase or reset newer pending draft",
+    );
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat-next')",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1].startsWith('/chats/fixture-chat')).length",
+      ),
+      1,
+    );
+    return during;
+  } else if (
+    state === "new-save-navigation" ||
+    state === "new-save-return-navigation"
+  ) {
+    await page.evaluate("window.fixtureChangeNewChatTarget()");
+    await delay(100);
+    if (state === "new-save-return-navigation") {
+      await page.evaluate("window.fixtureReturnNewChatTarget()");
+      await delay(100);
+    }
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait("!document.body.innerText.includes('Saving chat…')");
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+      ),
+      0,
+      "Acknowledgement cannot hijack later navigation",
+    );
+  } else {
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait(
+      `window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]===${JSON.stringify(state === "new-save-child" ? "/chats/fixture-child" : "/chats/fixture-chat")})`,
+    );
+    await bodyContains(page, "Opening chat…");
+    if (state === "new-save-opening-navigation") {
+      await page.evaluate("window.fixtureChangeNewChatTarget()");
+      await page.wait("!document.body.innerText.includes('Opening chat…')");
+    }
+  }
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+    ),
+    1,
+  );
+  return during;
+}
+
 async function publicCheck(page, viewport, theme, state, name) {
   await page.wait("document.querySelector('h1')");
   await delay(300);
@@ -3344,6 +4352,23 @@ try {
       );
     }
   }
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "offline-composer-send",
+        "offline-composer-queue",
+        "offline-composer-inbox",
+        "offline-composer-shell",
+        "offline-composer-stop",
+      ])
+        await runCase(
+          origin,
+          "composer",
+          viewport,
+          theme,
+          state,
+          offlineComposerCheck,
+        );
   for (const state of ["pending", "compacting", "awaiting", "unknown-cache"]) {
     await runCase(
       origin,
@@ -3424,10 +4449,15 @@ try {
         "reserved-awaiting",
         "reserved-error",
         "waiting",
+        "waiting-error",
+        "waiting-error-away",
         "uncertain",
+        "uncertain-error",
         "limits",
         "readonly-limits",
         "unowned-limits",
+        "terminal-stops",
+        "readonly-terminal-stops",
         "recovery",
         "readonly-recovery",
         "transport",
@@ -3441,6 +4471,42 @@ try {
           theme,
           state,
           chatNoticesCheck,
+        );
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "cost-footer-short",
+        "cost-footer-today",
+        "cost-footer-large",
+        "cost-footer-tokens",
+        "cost-footer-zero",
+        "cost-footer-estimated",
+        "cost-footer-no-breakdown",
+      ])
+        await runCase(
+          origin,
+          "transcript",
+          viewport,
+          theme,
+          state,
+          costFooterCheck,
+        );
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "managed-parity-interactive",
+        "managed-parity-review",
+        "managed-parity-automation",
+        "managed-parity-unprojected",
+        "managed-parity-readonly-github",
+      ])
+        await runCase(
+          origin,
+          "transcript",
+          viewport,
+          theme,
+          state,
+          managedParityCheck,
         );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"]) {
@@ -3481,6 +4547,24 @@ try {
         "switch-model",
         contextSwitchCheck,
       );
+  for (const viewport of extraWorkViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "compact-local-clean",
+        "compact-local-unstarted",
+        "compact-local-changed",
+        "compact-local-stale",
+        "compact-local-error",
+        "compact-local-loading",
+      ])
+        await runCase(
+          origin,
+          "workspace-extra",
+          viewport,
+          theme,
+          state,
+          workspaceCompactCheck,
+        );
   for (const viewport of extraWorkViewports)
     for (const theme of ["light", "dark"]) {
       for (const state of [
@@ -3542,6 +4626,48 @@ try {
         "new-empty",
       ])
         await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "review-draft-loaded",
+        "review-draft-pending",
+        "review-draft-aba",
+        "review-draft-unverified",
+        "review-draft-mismatch",
+        "review-draft-leave",
+        "review-draft-url-prefill",
+        "review-draft-same-selection",
+        "review-draft-canonical-equivalent",
+      ])
+        await runCase(
+          origin,
+          "public-ui",
+          viewport,
+          theme,
+          state,
+          reviewDraftCheck,
+        );
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "new-save-success",
+        "new-save-failure",
+        "new-save-navigation",
+        "new-save-return-navigation",
+        "new-save-opening-navigation",
+        "new-save-child",
+        "new-save-viewer-switch",
+        "new-save-viewer-aba",
+        "new-save-viewer-unverified",
+      ])
+        await runCase(
+          origin,
+          "public-ui",
+          viewport,
+          theme,
+          state,
+          newChatSaveCheck,
+        );
   for (const viewport of [
     {
       name: "short320",

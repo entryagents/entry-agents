@@ -310,6 +310,24 @@ describe("/api/sessions POST vercel project linking", () => {
     markedFixRuns.length = 0;
   });
 
+  test("list receipt derives from authenticated server account, not URL or prior session", async () => {
+    const { GET } = await routeModulePromise;
+    currentSession = { user: { id: "user-2", username: "two", name: "Two" } };
+    historyListCalls.length = 0;
+    const response = await GET(
+      new Request("http://localhost/api/sessions?status=active&userId=user-1"),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ userId: "user-2" });
+    expect(historyListCalls[0]?.userId).toBe("user-2");
+    currentSession = null;
+    expect(
+      (await GET(new Request("http://localhost/api/sessions?status=active")))
+        .status,
+    ).toBe(401);
+    expect(historyListCalls).toHaveLength(1);
+  });
+
   test("excludes managed sessions from archived history and its pagination count", async () => {
     const { GET } = await routeModulePromise;
     historyListCalls.length = 0;
@@ -319,6 +337,7 @@ describe("/api/sessions POST vercel project linking", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
+      userId: "user-1",
       sessions: [
         { id: "interactive-session", kind: "interactive", status: "archived" },
       ],
@@ -356,6 +375,7 @@ describe("/api/sessions POST vercel project linking", () => {
       );
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
+        userId: "user-1",
         sessions: [
           {
             id: "interactive-session",

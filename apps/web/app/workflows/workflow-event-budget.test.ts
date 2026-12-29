@@ -35,15 +35,71 @@ describe("workflow event budget consolidation", () => {
     expect(afterInStepFoldEvents(100)).toBe(303);
   });
 
+  test("run-control projection preserves existing preflight cancellation truth table", async () => {
+    let row: { status: string; activeStreamId?: string | null } | null = null;
+    let dbFail = false;
+    let worldStatus = "running";
+    let worldFail = false;
+    const read = mock(
+      async (_id: string, _options?: { runControlOnly?: boolean }) => {
+        if (dbFail) throw new Error("synthetic DB timeout");
+        return row;
+      },
+    );
+    mock.module("@/lib/db/sessions", () => ({
+      getChatById: read,
+      getSessionById: async () => null,
+    }));
+    mock.module("workflow/api", () => ({
+      getRun: () => ({
+        get status() {
+          return worldFail
+            ? Promise.reject(new Error("synthetic World timeout"))
+            : Promise.resolve(worldStatus);
+        },
+      }),
+    }));
+    const { checkChatCancelledInternal } = await import("./chat-batch-steps");
+    for (const fixture of [
+      { row: null, expected: true },
+      { row: { status: "cancelled", activeStreamId: "run-1" }, expected: true },
+      { row: { status: "running", activeStreamId: "run-2" }, expected: true },
+      { row: { status: "running", activeStreamId: "run-1" }, expected: false },
+      { row: { status: "running", activeStreamId: "" }, expected: false },
+      { row: { status: "running", activeStreamId: null }, expected: false },
+      { row: { status: "running" }, expected: false },
+    ]) {
+      row = fixture.row;
+      expect(await checkChatCancelledInternal("chat-1", "run-1")).toBe(
+        fixture.expected,
+      );
+    }
+    dbFail = true;
+    expect(await checkChatCancelledInternal("chat-1", "run-1")).toBe(false);
+    worldStatus = "cancelled";
+    expect(await checkChatCancelledInternal("chat-1", "run-1")).toBe(true);
+    worldFail = true;
+    expect(await checkChatCancelledInternal("chat-1", "run-1")).toBe(false);
+    expect(
+      read.mock.calls.every(
+        (c) => c[0] === "chat-1" && c[1]?.runControlOnly === true,
+      ),
+    ).toBe(true);
+    // Restore ordinary local status for subsequent tests.
+    worldFail = false;
+    worldStatus = "running";
+  });
+
   test("runStepPreflightChecks detects cancellation without swallowing unread inbox messages", async () => {
     const markReadSpy = mock(async () => {});
+    const sessionRead = mock(async () => null);
     mock.module("@/lib/db/sessions", () => ({
       getChatById: async () => ({
         id: "chat-1",
         status: "cancelled",
         activeStreamId: "run-1",
       }),
-      getSessionById: async () => null,
+      getSessionById: sessionRead,
     }));
     mock.module("@/lib/db/inbox", () => ({
       getUnreadInboxMessages: async () => [
@@ -69,20 +125,24 @@ describe("workflow event budget consolidation", () => {
     expect(result.permissionMode).toBe("fullAccess");
     expect(result.unreadInboxMessages).toEqual([]);
     expect(markReadSpy).not.toHaveBeenCalled();
+    expect(sessionRead).not.toHaveBeenCalled();
   });
 
   test("runStepPreflightChecks resolves live permission mode, marks inbox read when active, and formats steering message", async () => {
     const markReadSpy = mock(async () => {});
+    const sessionRead = mock(
+      async (_id: string, _options?: { omitCachedDiff?: boolean }) => ({
+        id: "sess-1",
+        permissionModeOverride: "autoAccept",
+      }),
+    );
     mock.module("@/lib/db/sessions", () => ({
       getChatById: async () => ({
         id: "chat-1",
         status: "running",
         activeStreamId: "run-1",
       }),
-      getSessionById: async () => ({
-        id: "sess-1",
-        permissionModeOverride: "autoAccept",
-      }),
+      getSessionById: sessionRead,
     }));
     mock.module("@/lib/db/inbox", () => ({
       getUnreadInboxMessages: async () => [
@@ -106,6 +166,9 @@ describe("workflow event budget consolidation", () => {
 
     expect(result.isCancelled).toBe(false);
     expect(result.permissionMode).toBe("autoAccept");
+    expect(sessionRead).toHaveBeenCalledWith("sess-1", {
+      omitCachedDiff: true,
+    });
     expect(result.unreadInboxMessages).toHaveLength(1);
     expect(result.unreadInboxMessages[0]?.content).toBe(
       "focus on workflow tests",

@@ -397,8 +397,10 @@ export function MessageModelPill({
   );
 
   const fullModelLabel = option?.label ?? displayLabel;
+  // The model name is the only flexible track. Cost/tokens and the provider
+  // marker retain intrinsic width rather than clipping inside the trigger.
   const pill = (
-    <span className="inline-flex min-w-0 max-w-[min(380px,100%)] items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground/70 transition-colors hover:text-muted-foreground">
+    <span className="inline-grid grid-flow-col grid-cols-[auto_minmax(0,1fr)] min-w-0 max-w-[min(380px,100%)] items-center gap-0.5 rounded px-1 py-0.5 text-[11px] leading-tight text-muted-foreground/70 transition-colors hover:text-muted-foreground">
       <ProviderIcon provider={provider} className="size-3 shrink-0" />
       <span className="min-w-0 truncate" title={fullModelLabel}>
         {shortLabel}
@@ -438,7 +440,7 @@ export function MessageModelPill({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="min-w-0 max-w-full cursor-pointer rounded transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="min-w-min max-w-full cursor-pointer rounded transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           aria-label={`Show usage breakdown for ${fullModelLabel}${displayCost !== undefined ? `, ${formatCostUsd(displayCost)} ${baseCostLabel.toLowerCase()} before credit value adjustment` : totalTokens > 0 ? `, ${formatTokenCount(totalTokens)} tokens` : ""}`}
         >
           {pill}
