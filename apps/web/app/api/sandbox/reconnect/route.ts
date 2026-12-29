@@ -4,7 +4,8 @@ import {
   requireOwnedSession,
   type SessionRecord,
 } from "@/app/api/sessions/_lib/session-context";
-import { updateSession } from "@/lib/db/sessions";
+import { getSessionById, updateSession } from "@/lib/db/sessions";
+import { boxdProbeBlocked } from "@/lib/sandbox/connection-observation";
 import {
   buildHibernatedLifecycleUpdate,
   getSandboxExpiresAtDate,
@@ -16,17 +17,20 @@ import {
   hasRuntimeSandboxState,
   isSandboxUnavailableError,
   isRetiredSandboxState,
+  isSandboxState,
 } from "@/lib/sandbox/utils";
 
 export type ReconnectStatus =
   | "connected"
   | "expired"
   | "not_found"
-  | "no_sandbox";
+  | "no_sandbox"
+  | "unverified";
 
 export type ReconnectResponse = {
   status: ReconnectStatus;
   hasSnapshot: boolean;
+  lifecycleVersion?: number;
   /** Timestamp (ms) when sandbox expires. Only present when status is "connected". */
   expiresAt?: number;
   lifecycle: {
@@ -56,6 +60,73 @@ function getStateExpiresAt(state: unknown): number | undefined {
   return typeof expiresAt === "number" ? expiresAt : undefined;
 }
 
+async function reconnectBoxd(
+  record: SessionRecord,
+  state: Extract<SandboxState, { type: "boxd" }>,
+): Promise<Response> {
+  const reply = (current: SessionRecord, status: ReconnectStatus) =>
+    Response.json(
+      {
+        status,
+        hasSnapshot: !!current.snapshotUrl,
+        lifecycleVersion: current.lifecycleVersion,
+        ...(status === "connected" &&
+        current.sandboxExpiresAt &&
+        current.sandboxExpiresAt.getTime() > Date.now()
+          ? { expiresAt: current.sandboxExpiresAt.getTime() }
+          : {}),
+        lifecycle: buildLifecyclePayload(current),
+      } satisfies ReconnectResponse,
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  if (boxdProbeBlocked(record)) return reply(record, "unverified");
+  if (!state.machineId)
+    return reply(record, state.machineName ? "unverified" : "no_sandbox");
+
+  // A page visit is never permission to wake, allocate, restart or reconfigure
+  // a VM. Do not publish refreshed provider state from a passive probe.
+  let reachable = false;
+  try {
+    const sandbox = await connectSandbox({
+      state,
+      options: { lightweight: true, resume: false, createIfMissing: false },
+    });
+    const observed = sandbox.getState?.();
+    if (
+      isSandboxState(observed) &&
+      observed.type === "boxd" &&
+      observed.machineId === state.machineId
+    ) {
+      reachable =
+        (await sandbox.exec("pwd", sandbox.workingDirectory, 15_000))
+          .success === true;
+    }
+  } catch {
+    // An unavailable or paused machine is not a deletion receipt.
+  }
+
+  let latest: SessionRecord | undefined;
+  try {
+    latest = await getSessionById(record.id, { omitCachedDiff: true });
+  } catch {
+    return Response.json(
+      { error: "Workspace status unavailable" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  if (!latest || latest.userId !== record.userId) {
+    return Response.json(
+      { error: "Session no longer available" },
+      { status: 404, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+  const matching =
+    latest.lifecycleVersion === record.lifecycleVersion &&
+    JSON.stringify(latest.sandboxState) === JSON.stringify(state) &&
+    !boxdProbeBlocked(latest);
+  return reply(latest, reachable && matching ? "connected" : "unverified");
+}
+
 export async function GET(req: Request): Promise<Response> {
   const authResult = await requireAuthenticatedUser();
   if (!authResult.ok) {
@@ -83,9 +154,13 @@ export async function GET(req: Request): Promise<Response> {
   if (isRetiredSandboxState(sessionRecord.sandboxState)) {
     return Response.json({
       status: "no_sandbox",
+      lifecycleVersion: sessionRecord.lifecycleVersion,
       hasSnapshot: !!sessionRecord.snapshotUrl,
       lifecycle: buildLifecyclePayload(sessionRecord),
     } satisfies ReconnectResponse);
+  }
+  if (sessionRecord.sandboxState?.type === "boxd") {
+    return reconnectBoxd(sessionRecord, sessionRecord.sandboxState);
   }
   const hasPausedState =
     !hasRuntimeSandboxState(sessionRecord.sandboxState) &&
@@ -99,6 +174,7 @@ export async function GET(req: Request): Promise<Response> {
     );
     return Response.json({
       status: "no_sandbox",
+      lifecycleVersion: sessionRecord.lifecycleVersion,
       hasSnapshot: hasPausedState,
       lifecycle: buildLifecyclePayload(sessionRecord),
     } satisfies ReconnectResponse);
@@ -111,6 +187,7 @@ export async function GET(req: Request): Promise<Response> {
     );
     return Response.json({
       status: "no_sandbox",
+      lifecycleVersion: sessionRecord.lifecycleVersion,
       hasSnapshot: hasPausedState,
       lifecycle: buildLifecyclePayload(sessionRecord),
     } satisfies ReconnectResponse);

@@ -27,6 +27,11 @@ import {
   readWorkspaceNoticeReceipt,
   type WorkspaceNoticeReceipt,
 } from "@/lib/sandbox/workspace-notice-receipt";
+import {
+  bindBoxdConnectionReceipt,
+  retainBoxdOnMetadataNoSandbox,
+  type BoxdConnectionReceipt,
+} from "@/lib/sandbox/connection-observation";
 import type { DiffResponse } from "@/app/api/sessions/[sessionId]/diff/route";
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
 import type { SkillSuggestion } from "@/app/api/sessions/[sessionId]/skills/route";
@@ -88,6 +93,7 @@ export type SandboxInfo = {
   createdAt: number;
   timeout: number | null;
   currentBranch?: string;
+  lifecycleVersion?: number;
 };
 
 export type ReconnectionStatus =
@@ -457,19 +463,66 @@ export function SessionChatProvider({
     contextLimit,
   });
 
-  const [sandboxInfo, setSandboxInfoState] = useState<SandboxInfo | null>(
-    () => sandboxInfoCache.get(sessionId) ?? null,
+  const isBoxdSession =
+    sessionRecord.sandboxState?.type === "boxd" ||
+    (!sessionRecord.sandboxState && DEFAULT_SANDBOX_PROVIDER === "boxd");
+  // Cached timers are not evidence of provider reachability on page entry.
+  const connectionRef = useRef({
+    sessionId,
+    epoch: 0,
+    version: initialSession.lifecycleVersion,
+    proof: null as BoxdConnectionReceipt | null,
+    lastProbeVersion: null as number | null,
+    lastProbeAt: 0,
+  });
+  if (connectionRef.current.sessionId !== sessionId) {
+    connectionRef.current = {
+      sessionId,
+      epoch: 0,
+      version: initialSession.lifecycleVersion,
+      proof: null,
+      lastProbeVersion: null,
+      lastProbeAt: 0,
+    };
+  }
+  const [sandboxInfo, setSandboxInfoState] = useState<SandboxInfo | null>(() =>
+    isBoxdSession ? null : (sandboxInfoCache.get(sessionId) ?? null),
   );
 
   const setSandboxInfo = useCallback(
     (info: SandboxInfo) => {
+      const observation = connectionRef.current;
+      observation.epoch++;
+      const version = info.lifecycleVersion;
+      observation.proof =
+        typeof version === "number" &&
+        Number.isSafeInteger(version) &&
+        version >= observation.version
+          ? { sessionId, lifecycleVersion: version }
+          : null;
+      if (observation.proof) {
+        observation.version = observation.proof.lifecycleVersion;
+        observation.lastProbeVersion = observation.version;
+        observation.lastProbeAt = Date.now();
+      } else {
+        observation.lastProbeVersion = null;
+      }
+      if (isBoxdSession && !observation.proof) {
+        setSandboxInfoState(null);
+        sandboxInfoCache.delete(sessionId);
+        setReconnectionStatus("idle");
+        return;
+      }
+      setReconnectionStatus("connected");
       setSandboxInfoState(info);
       sandboxInfoCache.set(sessionId, info);
     },
-    [sessionId],
+    [sessionId, isBoxdSession],
   );
 
   const clearSandboxInfo = useCallback(() => {
+    connectionRef.current.epoch++;
+    connectionRef.current.proof = null;
     setSandboxInfoState(null);
     sandboxInfoCache.delete(sessionId);
     setSessionRecord((prev) => ({
@@ -480,7 +533,7 @@ export function SessionChatProvider({
 
   const [reconnectionStatus, setReconnectionStatus] =
     useState<ReconnectionStatus>(() =>
-      sandboxInfoCache.has(sessionId) ? "connected" : "idle",
+      !isBoxdSession && sandboxInfoCache.has(sessionId) ? "connected" : "idle",
     );
   const statusSyncRef = useRef<{
     lastAt: number;
@@ -556,6 +609,24 @@ export function SessionChatProvider({
 
   const attemptReconnection =
     useCallback(async (): Promise<ReconnectionStatus> => {
+      const observation = connectionRef.current;
+      const epoch = ++observation.epoch;
+      const owns = () =>
+        connectionRef.current === observation && observation.epoch === epoch;
+      const unverified = (): ReconnectionStatus => {
+        if (!owns()) return "failed";
+        observation.epoch++;
+        observation.proof = null;
+        setSandboxInfoState(null);
+        sandboxInfoCache.delete(sessionId);
+        setReconnectionStatus("failed");
+        return "failed";
+      };
+      if (isBoxdSession) {
+        observation.proof = null;
+        observation.lastProbeVersion = observation.version;
+        observation.lastProbeAt = Date.now();
+      }
       setReconnectionStatus("checking");
 
       try {
@@ -563,13 +634,44 @@ export function SessionChatProvider({
           `/api/sandbox/reconnect?sessionId=${sessionRecord.id}`,
         );
 
+        if (!owns()) return "failed";
         if (!response.ok) {
+          if (isBoxdSession) return unverified();
           console.error("Reconnection request failed:", response.status);
           setReconnectionStatus("failed");
           return "failed";
         }
 
         const data = (await response.json()) as ReconnectResponse;
+        if (!owns()) return "failed";
+        if (isBoxdSession || data.status === "unverified") {
+          const version = data.lifecycleVersion;
+          if (
+            typeof version !== "number" ||
+            !Number.isSafeInteger(version) ||
+            version < observation.version
+          )
+            return unverified();
+          observation.version = version;
+          observation.lastProbeVersion = version;
+          setSessionRecord((prev) => ({
+            ...prev,
+            lifecycleVersion: Math.max(prev.lifecycleVersion, version),
+          }));
+          if (
+            data.status === "unverified" ||
+            data.status === "expired" ||
+            data.status === "not_found"
+          ) {
+            if (data.hasSnapshot) setHasSnapshotState(true);
+            applyLifecycleTiming(data.lifecycle);
+            return unverified();
+          }
+          if (data.status === "connected")
+            observation.proof = { sessionId, lifecycleVersion: version };
+          else observation.proof = null;
+          observation.epoch++;
+        }
         setHasSnapshotState(data.hasSnapshot);
         if (!data.hasSnapshot) {
           setSessionRecord((prev) => ({
@@ -599,9 +701,10 @@ export function SessionChatProvider({
           sandboxInfoCache.delete(sessionId);
           setSessionRecord((prev) => ({
             ...prev,
-            sandboxState: data.hasSnapshot
-              ? clearSandboxState(prev.sandboxState)
-              : clearSandboxResumeState(prev.sandboxState),
+            sandboxState:
+              isBoxdSession || !data.hasSnapshot
+                ? clearSandboxResumeState(prev.sandboxState)
+                : clearSandboxState(prev.sandboxState),
           }));
           setReconnectionStatus("no_sandbox");
           return "no_sandbox";
@@ -616,13 +719,15 @@ export function SessionChatProvider({
         setReconnectionStatus("failed");
         return "failed";
       } catch (error) {
+        if (!owns()) return "failed";
+        if (isBoxdSession) return unverified();
         console.error("Failed to reconnect to sandbox:", error);
         setSandboxInfoState(null);
         applyLifecycleTiming(null, "failed");
         setReconnectionStatus("failed");
         return "failed";
       }
-    }, [sessionRecord.id, sessionId, applyLifecycleTiming]);
+    }, [sessionRecord.id, sessionId, applyLifecycleTiming, isBoxdSession]);
 
   const syncSandboxStatus =
     useCallback(async (): Promise<SandboxStatusSyncResult> => {
@@ -636,6 +741,8 @@ export function SessionChatProvider({
         return statusSyncRef.current.lastResult;
       }
 
+      const observation = connectionRef.current;
+      const epoch = observation.epoch;
       const run = (async (): Promise<SandboxStatusSyncResult> => {
         try {
           const response = await fetch(
@@ -646,6 +753,28 @@ export function SessionChatProvider({
           }
 
           const data = (await response.json()) as SandboxStatusResponse;
+          if (
+            connectionRef.current !== observation ||
+            observation.epoch !== epoch
+          )
+            return "unknown";
+          const boxd =
+            isBoxdSession || data.boxdReferenceRetained !== undefined;
+          if (boxd) {
+            if (
+              !Number.isSafeInteger(data.lifecycleVersion) ||
+              data.lifecycleVersion < observation.version
+            )
+              return "unknown";
+            observation.version = data.lifecycleVersion;
+            setSessionRecord((prev) => ({
+              ...prev,
+              lifecycleVersion: Math.max(
+                prev.lifecycleVersion,
+                data.lifecycleVersion,
+              ),
+            }));
+          }
           const receipt = readWorkspaceNoticeReceipt(
             data,
             sessionRecord.id,
@@ -655,8 +784,37 @@ export function SessionChatProvider({
             setWorkspaceNoticeReceipt((previous) =>
               acceptWorkspaceNoticeReceipt(previous, receipt),
             );
-          setHasSnapshotState(data.hasSnapshot);
-          if (!data.hasSnapshot) {
+          const retained =
+            boxd &&
+            (data.boxdProbeBlocked === true ||
+              retainBoxdOnMetadataNoSandbox(
+                data,
+                sessionRecord.sandboxState?.type === "boxd" &&
+                  Boolean(
+                    sessionRecord.sandboxState.machineId ||
+                    sessionRecord.sandboxState.machineName,
+                  ),
+              ));
+          const recordedBackup =
+            data.hasSnapshot ||
+            data.workspaceBackup?.verification === "verified" ||
+            data.workspaceBackup?.verification === "legacy";
+          if (
+            !boxd ||
+            recordedBackup ||
+            (data.status === "no_sandbox" &&
+              !retained &&
+              data.workspaceBackup?.verification === "none")
+          ) {
+            setHasSnapshotState(recordedBackup);
+          }
+          if (
+            !recordedBackup &&
+            (!boxd ||
+              (data.status === "no_sandbox" &&
+                !retained &&
+                data.workspaceBackup?.verification === "none"))
+          ) {
             setSessionRecord((prev) => ({
               ...prev,
               snapshotUrl: null,
@@ -666,13 +824,21 @@ export function SessionChatProvider({
           applyLifecycleTiming(data.lifecycle);
 
           if (data.status === "no_sandbox") {
+            observation.proof = null;
             setSandboxInfoState(null);
             sandboxInfoCache.delete(sessionId);
+            if (retained) {
+              setReconnectionStatus((prev) =>
+                prev === "checking" ? prev : "failed",
+              );
+              return "unknown";
+            }
             setSessionRecord((prev) => ({
               ...prev,
-              sandboxState: data.hasSnapshot
-                ? clearSandboxState(prev.sandboxState)
-                : clearSandboxResumeState(prev.sandboxState),
+              sandboxState:
+                !boxd && data.hasSnapshot
+                  ? clearSandboxState(prev.sandboxState)
+                  : clearSandboxResumeState(prev.sandboxState),
             }));
             setReconnectionStatus((prev) =>
               prev === "checking" ? prev : "no_sandbox",
@@ -680,6 +846,35 @@ export function SessionChatProvider({
             return "no_sandbox";
           }
 
+          if (boxd) {
+            const bound = bindBoxdConnectionReceipt(
+              observation.proof,
+              sessionId,
+              data.lifecycleVersion,
+            );
+            if (!bound) {
+              const hadProof = Boolean(observation.proof);
+              observation.proof = null;
+              if (hadProof) {
+                setSandboxInfoState(null);
+                sandboxInfoCache.delete(sessionId);
+              }
+              // New admission or a transient failure can become reachable
+              // without changing the generation. Retry passively at most
+              // once per minute for an unchanged version while metadata is active.
+              if (
+                !data.boxdProbeBlocked &&
+                (observation.lastProbeVersion !== data.lifecycleVersion ||
+                  Date.now() - observation.lastProbeAt >= 60_000)
+              ) {
+                setReconnectionStatus((prev) =>
+                  prev === "checking" ? prev : "idle",
+                );
+              }
+              return "unknown";
+            }
+            observation.proof = bound;
+          }
           setSandboxInfoState((prev) => {
             const expiresAtMs = data.lifecycle.sandboxExpiresAt;
             if (expiresAtMs !== null) {
@@ -734,7 +929,13 @@ export function SessionChatProvider({
       } finally {
         statusSyncRef.current.inFlight = null;
       }
-    }, [sessionRecord.id, sessionId, applyLifecycleTiming]);
+    }, [
+      sessionRecord.id,
+      sessionRecord.sandboxState,
+      sessionId,
+      applyLifecycleTiming,
+      isBoxdSession,
+    ]);
 
   const updateSessionRepo = useCallback(
     (info: {

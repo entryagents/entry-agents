@@ -206,6 +206,11 @@ export async function createSandbox(
       type: providerType,
       createdAt: data.createdAt,
       timeout: data.timeout,
+      ...(typeof data.lifecycleVersion === "number" &&
+      Number.isSafeInteger(data.lifecycleVersion) &&
+      data.lifecycleVersion >= 0
+        ? { lifecycleVersion: data.lifecycleVersion }
+        : {}),
       ...(typeof data.currentBranch === "string"
         ? { currentBranch: data.currentBranch }
         : {}),

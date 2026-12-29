@@ -1319,6 +1319,15 @@ describe("/api/sandbox lifecycle kicks", () => {
 
     if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
+    const payload = await response.json();
+    expect(Number.isSafeInteger(payload.lifecycleVersion)).toBe(true);
+    expect(payload.lifecycleVersion).toBe(sessionRecord.lifecycleVersion + 1);
+    expect(
+      updateCalls.some(
+        (call) => call.patch.lifecycleVersion === payload.lifecycleVersion,
+      ),
+    ).toBe(true);
+
     expect(kickCalls).toEqual([
       {
         sessionId: "session-1",
