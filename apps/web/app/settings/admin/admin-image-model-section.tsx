@@ -22,16 +22,24 @@ import {
   getAdminImageModelSettings,
   setAdminImageModelPolicy,
 } from "@/lib/admin/image-model-actions";
-import { formatImageRetailRange } from "@/lib/media/image-catalog";
+import {
+  formatImageRetailRange,
+  type GatewayImageModel,
+} from "@/lib/media/image-catalog";
 import { IMAGE_TIERS, IMAGE_TIER_LABELS } from "@/lib/media/image-plan-tiers";
 import type { ImageModelPolicy } from "@/lib/media/image-model-policy";
 import type { PlanTierGroup } from "@/lib/billing/plans";
+import { StagedImageModelList } from "./staged-image-model-list";
 import { cn } from "@/lib/utils";
 
 type Settings = Awaited<ReturnType<typeof getAdminImageModelSettings>>;
 
 export function AdminImageModelSection() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [stagedModels, setStagedModels] = useState<GatewayImageModel[] | null>(
+    null,
+  );
+  const [stagedFailed, setStagedFailed] = useState(false);
   const [draft, setDraft] = useState<ImageModelPolicy | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -41,6 +49,24 @@ export function AdminImageModelSection() {
   useEffect(() => {
     let active = true;
     setError(false);
+    setStagedModels(null);
+    setStagedFailed(false);
+    const controller = new AbortController();
+    // Admin endpoint performs the metrics-authenticated server-side projection.
+    void fetch("/api/settings/gateway-metrics?path=%2Fstaged-image-models", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Staged catalog unavailable");
+        const data = await response.json();
+        if (!Array.isArray(data.models))
+          throw new Error("Invalid staged catalog");
+        if (active) setStagedModels(data.models);
+      })
+      .catch(() => {
+        if (active) setStagedFailed(true);
+      });
     getAdminImageModelSettings()
       .then((value) => {
         if (active) {
@@ -53,6 +79,7 @@ export function AdminImageModelSection() {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [attempt]);
 
@@ -162,6 +189,23 @@ export function AdminImageModelSection() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <StagedImageModelList
+          models={stagedModels ?? []}
+          liveIds={catalogIds}
+        />
+        {stagedFailed && !catalogUnavailable && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>Configured catalog unavailable.</span>
+            <button
+              type="button"
+              className="min-h-9 underline"
+              onClick={() => setAttempt((n) => n + 1)}
+              disabled={pending || dirty}
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {catalogUnavailable && (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>Catalog unavailable.</span>

@@ -188,3 +188,81 @@ test("auth and route allowlist remain enforced before querying any source", asyn
   expect(calls).toEqual([]);
   expect(queries).toEqual([]);
 });
+
+test("staged image catalog is admin-only, sanitized and never an operational model catalog", async () => {
+  const fixture = {
+    routes: [
+      {
+        id: "gpt-image-fixture",
+        protocol: "openai-images",
+        source: "configured",
+        enabled: false,
+        provider: "fixture-provider",
+        upstreamBaseURL: "https://private.invalid",
+        upstreamApiKeyEnv: "PRIVATE_ENV",
+        cost: { image: 0.025 },
+        image_sizes: ["1536x1024"],
+        image_default_size: "1536x1024",
+        image_default_quality: "low",
+        image_quote_version: "a".repeat(64),
+        image_tariffs: [
+          {
+            size: "1536x1024",
+            quality: "low",
+            retail_cost_usd: 0.025,
+            provider_max_cost_usd: 0.024,
+          },
+        ],
+      },
+      {
+        id: "text-only",
+        protocol: "openai-chat",
+        source: "configured",
+        enabled: true,
+      },
+      {
+        id: "invalid-price",
+        protocol: "openai-images",
+        source: "configured",
+        enabled: false,
+        cost: { image: -1 },
+      },
+    ],
+  };
+  let header = "";
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(new URL(String(input)).pathname);
+      header = new Headers(init?.headers).get("authorization") ?? "";
+      return Response.json(fixture);
+    },
+    { preconnect: () => {} },
+  );
+  actor = null;
+  expect((await GET(request("/staged-image-models"))).status).toBe(401);
+  actor = "fixture-user";
+  admin = false;
+  expect((await GET(request("/staged-image-models"))).status).toBe(403);
+  expect(calls).toEqual([]);
+  admin = true;
+  const result = await GET(request("/staged-image-models"));
+  expect(result.status).toBe(200);
+  expect(result.headers.get("cache-control")).toBe("no-store");
+  expect(calls).toEqual(["/v1/debug/routes"]);
+  expect(header).toBe("Bearer fixture-only");
+  expect(await result.json()).toEqual({
+    models: [
+      {
+        id: "gpt-image-fixture",
+        name: "gpt-image-fixture",
+        provider: "Gateway",
+        costMicros: 25000,
+        sizes: ["1536x1024"],
+        defaultSize: "1536x1024",
+        quality: "low",
+        quoteVersion: "a".repeat(64),
+        tariffs: [{ size: "1536x1024", quality: "low", costMicros: 25000 }],
+      },
+    ],
+  });
+});
