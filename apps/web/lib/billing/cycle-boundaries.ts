@@ -101,6 +101,50 @@ export function resolvePaidPassPeriod(params: {
   };
 }
 
+/** Durable Free allowance epoch. A missing paid/free billing anchor must
+ * never advance to the time of each request, and a known ended paid pass
+ * must not count its usage toward the subsequent Free allowance. */
+export function resolveFreeSandboxAnchor(params: {
+  accountCreatedAt: Date | string | number;
+  billingAnchorAt?: Date | string | number | null;
+  lastPaidPassEndedAt?: Date | string | number | null;
+  now?: Date | string | number;
+}): Date {
+  const now = toValidDate(params.now) ?? new Date();
+  const candidates = [
+    toValidDate(params.accountCreatedAt),
+    toValidDate(params.billingAnchorAt),
+    toValidDate(params.lastPaidPassEndedAt),
+  ].filter((date): date is Date => date !== null && date <= now);
+  if (!candidates.length)
+    throw new Error("Free sandbox allowance epoch unavailable");
+  return new Date(Math.max(...candidates.map((date) => date.getTime())));
+}
+
+/** Sandbox hours and overflow debits belong to the paid pass that supplied
+ * the allowance. Status webhooks can retain an older provider period, and
+ * rolling to the next calendar window would invent a fresh pass.
+ * For legacy accounts without a paid anchor, retain the anchored pacing
+ * fallback; provider status timestamps never establish an allowance. */
+export function resolveSandboxUsagePeriod(params: {
+  cadence: BillingCycleCadence;
+  billingCycleAnchor?: Date | string | number | null;
+  billingAnchorAt?: Date | string | number | null;
+  now?: Date | string | number;
+}): { periodStart: Date; periodEnd: Date } {
+  return (
+    resolvePaidPassPeriod({
+      cadence: params.cadence,
+      billingCycleAnchor: params.billingCycleAnchor,
+    }) ??
+    resolveBillingPeriod({
+      cadence: params.cadence,
+      billingAnchorAt: params.billingCycleAnchor ?? params.billingAnchorAt,
+      now: params.now,
+    })
+  );
+}
+
 /**
  * Resolves the authoritative `[periodStart, periodEnd)` billing window:
  * 1. Primary (Paid Bachs subscriptions): trusts verified Bachs UTC boundaries

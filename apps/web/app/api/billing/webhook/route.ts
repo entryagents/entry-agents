@@ -6,11 +6,8 @@ import { verifyBachsSignature } from "@/lib/billing/bachs";
 import { pickChargeReference } from "@/lib/billing/charge-dedup";
 import { processChargeSuccess } from "@/lib/billing/process-charge";
 import { resolvePlanForProductId } from "@/lib/billing/plans";
-import {
-  setBillingSubscriptionCode,
-  findUserIdByBillingCustomerCode,
-  downgradeToFreeOnSubscriptionEnd,
-} from "@/lib/billing/credit-ledger";
+import { downgradeToFreeOnSubscriptionEnd } from "@/lib/billing/credit-ledger";
+import { currentSubscriptionStatusPatch } from "@/lib/billing/subscription-status-sync";
 import { isUniqueConstraintViolation } from "./is-unique-constraint";
 
 interface BachsCollectionSucceededData {
@@ -62,6 +59,54 @@ async function claimEventOnce(
     }
     throw error;
   }
+}
+
+/** Status-only notifications never bind a customer to a subscription or
+ * advance a pass. The same owner lock as collection protects replacement
+ * passes and the event receipt is written in the same transaction. */
+async function syncCurrentSubscriptionStatus(input: {
+  eventKey: string;
+  eventType: string;
+  payload: unknown;
+  customerId: string;
+  subscriptionId: string;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  status?: string | null;
+  cancelAtPeriodEnd?: boolean | null;
+}) {
+  await db.transaction(async (tx) => {
+    const owners = input.customerId
+      ? await tx
+          .select({
+            id: users.id,
+            plan: users.plan,
+            billingSubscriptionCode: users.billingSubscriptionCode,
+            billingCycleAnchor: users.billingCycleAnchor,
+            currentPeriodEnd: users.currentPeriodEnd,
+          })
+          .from(users)
+          .where(eq(users.billingCustomerCode, input.customerId))
+          .orderBy(users.id)
+          .limit(2)
+          .for("update")
+      : [];
+    const receipt = await tx
+      .insert(billingWebhookEvents)
+      .values({
+        id: nanoid(),
+        eventKey: input.eventKey,
+        eventType: input.eventType,
+        payload: input.payload,
+      })
+      .onConflictDoNothing({ target: billingWebhookEvents.eventKey })
+      .returning({ id: billingWebhookEvents.id });
+    if (receipt.length !== 1 || owners.length !== 1) return;
+    const current = owners[0]!;
+    const patch = currentSubscriptionStatusPatch({ ...input, current });
+    if (!patch) return;
+    await tx.update(users).set(patch).where(eq(users.id, current.id));
+  });
 }
 
 /** Decimal string -> USD integer cents. Null for anything not USD. */
@@ -247,38 +292,17 @@ export async function POST(req: Request) {
         if (!subscriptionId) break;
 
         const eventKey = `customer.subscription.created:${subscriptionId}`;
-        const isNew = await claimEventOnce(eventKey, type, event.data);
-        if (!isNew) break;
-
-        const customerId =
-          data.customer?.id ?? data.customer?.customer_id ?? null;
-        if (customerId) {
-          const userId = await findUserIdByBillingCustomerCode(customerId);
-          if (userId) {
-            await setBillingSubscriptionCode(userId, subscriptionId);
-            const periodStartRaw =
-              data.current_period_start ?? data.previously_billed_at ?? null;
-            const periodEndRaw =
-              data.current_period_end ?? data.next_billed_at ?? null;
-            const periodStart = periodStartRaw
-              ? new Date(periodStartRaw)
-              : null;
-            const periodEnd = periodEndRaw ? new Date(periodEndRaw) : null;
-            await db
-              .update(users)
-              .set({
-                ...(periodStart && !Number.isNaN(periodStart.getTime())
-                  ? { currentPeriodStart: periodStart }
-                  : {}),
-                ...(periodEnd && !Number.isNaN(periodEnd.getTime())
-                  ? { currentPeriodEnd: periodEnd }
-                  : {}),
-                subscriptionStatus: data.status ?? "active",
-                cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
-              })
-              .where(eq(users.id, userId));
-          }
-        }
+        await syncCurrentSubscriptionStatus({
+          eventKey,
+          eventType: type,
+          payload: event.data,
+          customerId: data.customer?.id ?? data.customer?.customer_id ?? "",
+          subscriptionId,
+          periodStart: data.current_period_start ?? data.previously_billed_at,
+          periodEnd: data.current_period_end ?? data.next_billed_at,
+          status: data.status,
+          cancelAtPeriodEnd: data.cancel_at_period_end,
+        });
         break;
       }
 
@@ -369,75 +393,17 @@ export async function POST(req: Request) {
           break;
         }
 
-        const periodStartRaw =
-          data.current_period_start ?? data.previously_billed_at ?? null;
-        const periodEndRaw =
-          data.current_period_end ?? data.next_billed_at ?? null;
-        const periodStart = periodStartRaw ? new Date(periodStartRaw) : null;
-        const periodEnd = periodEndRaw ? new Date(periodEndRaw) : null;
-
-        let updatedUserId: string | null = null;
-        await db.transaction(async (tx) => {
-          const [existing] = await tx
-            .select({ id: billingWebhookEvents.id })
-            .from(billingWebhookEvents)
-            .where(eq(billingWebhookEvents.eventKey, eventKey))
-            .limit(1);
-
-          if (existing) {
-            return;
-          }
-
-          const [user] = await tx
-            .select({ id: users.id })
-            .from(users)
-            .where(eq(users.billingCustomerCode, customerId!));
-
-          if (user) {
-            // Never mint next cycle's lot while past_due/unpaid; only sync status & Bachs boundaries.
-            await tx
-              .update(users)
-              .set({
-                ...(planId && !isPastDueOrUnpaid ? { plan: planId } : {}),
-                billingSubscriptionCode: subscriptionId,
-                subscriptionStatus: normalizedStatus || "active",
-                cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
-                ...(periodStart && !Number.isNaN(periodStart.getTime())
-                  ? { currentPeriodStart: periodStart }
-                  : {}),
-                ...(periodEnd && !Number.isNaN(periodEnd.getTime())
-                  ? { currentPeriodEnd: periodEnd }
-                  : {}),
-              })
-              .where(eq(users.id, user.id));
-            updatedUserId = user.id;
-          }
-
-          await tx.insert(billingWebhookEvents).values({
-            id: nanoid(),
-            eventKey,
-            eventType: type,
-            payload: event.data,
-          });
+        await syncCurrentSubscriptionStatus({
+          eventKey,
+          eventType: type,
+          payload: event.data,
+          customerId,
+          subscriptionId,
+          periodStart: data.current_period_start ?? data.previously_billed_at,
+          periodEnd: data.current_period_end ?? data.next_billed_at,
+          status: data.status,
+          cancelAtPeriodEnd: data.cancel_at_period_end,
         });
-
-        if (
-          updatedUserId &&
-          !isPastDueOrUnpaid &&
-          planId &&
-          planId !== "free"
-        ) {
-          const { reconcileUserSandboxesOnPlanUpgrade } =
-            await import("@/lib/sandbox/upgrade-reconcile");
-          await reconcileUserSandboxesOnPlanUpgrade(updatedUserId).catch(
-            (err) => {
-              console.warn(
-                "[billing/webhook] Best-effort reconcileUserSandboxesOnPlanUpgrade failed:",
-                err,
-              );
-            },
-          );
-        }
         break;
       }
 

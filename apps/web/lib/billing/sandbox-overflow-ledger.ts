@@ -1,10 +1,11 @@
 import "server-only";
 
-import { and, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, lt, lte, sql } from "drizzle-orm";
 import { generateId } from "ai";
 import { db } from "@/lib/db/client";
 import {
   creditTransactions,
+  creditLots,
   projects,
   sessions,
   users,
@@ -15,7 +16,10 @@ import {
   type UserCreditBreakdown,
 } from "./credit-ledger";
 import { spendFromLots } from "./credit-lots";
-import { resolveBillingPeriod } from "./cycle-boundaries";
+import {
+  resolveFreeSandboxAnchor,
+  resolveSandboxUsagePeriod,
+} from "./cycle-boundaries";
 import { getPlanDefinition } from "./plans";
 import {
   BOXD_SIZE_SPECS,
@@ -102,16 +106,48 @@ async function computeUserSandboxUsageSummary(
   );
   const includedHours = Number((includedSeconds / 3600).toFixed(2));
 
-  const period = resolveBillingPeriod({
+  // Older Free accounts may lack a stable epoch, or carry provider dates
+  // from an ended pass. Never anchor their allowance to every request's now.
+  let allowanceAnchor = params.billingAnchorAt;
+  if (plan.cadence === "free") {
+    const [owner] = await db
+      .select({
+        plan: users.plan,
+        createdAt: users.createdAt,
+        billingAnchorAt: users.billingAnchorAt,
+      })
+      .from(users)
+      .where(eq(users.id, params.userId))
+      .limit(1);
+    if (!owner || getPlanDefinition(owner.plan).cadence !== "free")
+      throw new Error("Sandbox allowance changed; retry with current plan");
+    const now = new Date();
+    // Legacy downgraded rows (including manual passes) can retain stale
+    // anchors. Actual expired paid lots are stronger than status metadata.
+    const [priorPaid] = await db
+      .select({
+        endedAt: sql<Date | null>`max(${creditLots.expiresAt})`,
+      })
+      .from(creditLots)
+      .where(
+        and(
+          eq(creditLots.userId, params.userId),
+          eq(creditLots.kind, "plan"),
+          lte(creditLots.expiresAt, now),
+        ),
+      );
+    allowanceAnchor = resolveFreeSandboxAnchor({
+      accountCreatedAt: owner.createdAt,
+      billingAnchorAt: owner.billingAnchorAt,
+      lastPaidPassEndedAt: priorPaid?.endedAt,
+      now,
+    });
+  }
+  const period = resolveSandboxUsagePeriod({
     cadence: plan.cadence,
-    billingAnchorAt: params.billingAnchorAt ?? params.billingCycleAnchor,
-    bachs:
-      params.currentPeriodStart && params.currentPeriodEnd
-        ? {
-            currentPeriodStart: params.currentPeriodStart,
-            currentPeriodEnd: params.currentPeriodEnd,
-          }
-        : null,
+    billingCycleAnchor:
+      plan.cadence === "free" ? null : params.billingCycleAnchor,
+    billingAnchorAt: allowanceAnchor,
   });
 
   const [overflowAgg, runDurationAgg, breakdown] = await Promise.all([
