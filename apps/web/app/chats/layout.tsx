@@ -33,7 +33,7 @@ async function ChatsLayoutContent({ children }: ChatsLayoutProps) {
   return (
     <SessionsRouteShell
       currentUser={session.user}
-      initialSessionsData={{ sessions, archivedCount }}
+      initialSessionsData={{ userId: session.user.id, sessions, archivedCount }}
       lastRepo={lastRepo}
     >
       {children}

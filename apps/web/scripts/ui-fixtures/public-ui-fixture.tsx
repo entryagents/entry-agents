@@ -71,6 +71,9 @@ export function installPublicFixture(state: string, record: RecordCall) {
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
   let feedbackAttempts = 0;
+  let fixtureViewer: string | null = signedIn.user.id;
+  let saveSequence = 0;
+  const pendingSaves: Array<{ resolve: () => void; reject: () => void }> = [];
   window.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
@@ -86,6 +89,25 @@ export function installPublicFixture(state: string, record: RecordCall) {
         query: url.searchParams.get("query"),
         repo: url.searchParams.get("repo"),
       });
+      if (
+        state === "new-save-child" &&
+        url.origin === location.origin &&
+        url.pathname === "/api/sessions/fixture-existing/chats" &&
+        method === "POST"
+      ) {
+        record("create-session", JSON.parse(String(init?.body)));
+        return new Promise<Response>((resolve) => {
+          Object.assign(window, {
+            fixtureResolveNewChat: () =>
+              resolve(
+                Response.json({
+                  chat: { id: "fixture-child", title: "Fixture child" },
+                  initialMessagePersisted: true,
+                }),
+              ),
+          });
+        });
+      }
       if (
         state.startsWith("feedback") &&
         url.origin === location.origin &&
@@ -128,6 +150,9 @@ export function installPublicFixture(state: string, record: RecordCall) {
             ? { user: undefined }
             : {
                 ...signedIn,
+                user: fixtureViewer
+                  ? { ...signedIn.user, id: fixtureViewer }
+                  : undefined,
                 ...(state === "onboard-install"
                   ? { hasGitHubAccount: true }
                   : {}),
@@ -197,10 +222,14 @@ export function installPublicFixture(state: string, record: RecordCall) {
                   ],
         });
       if (url.pathname === "/api/sessions")
-        return json({ sessions: [], archivedCount: 0 });
+        return json({
+          userId: fixtureViewer,
+          sessions: [],
+          archivedCount: 0,
+        });
       if (url.pathname === "/api/billing/me")
         return json({
-          userId: signedIn.user.id,
+          userId: fixtureViewer,
           detectedCurrency: "USD",
           plan: "free",
           planName: "Free",
@@ -232,13 +261,31 @@ export function installPublicFixture(state: string, record: RecordCall) {
     { preconnect: () => {} },
   );
   return function PublicFixture() {
-    const initial = state.startsWith("branch")
-      ? new URLSearchParams({
-          repoOwner: project.repoOwner!,
-          repoName: project.repoName!,
-        })
-      : new URLSearchParams();
+    const initial =
+      state === "new-save-child"
+        ? new URLSearchParams({ sessionId: "fixture-existing" })
+        : state.startsWith("branch")
+          ? new URLSearchParams({
+              repoOwner: project.repoOwner!,
+              repoName: project.repoName!,
+            })
+          : new URLSearchParams();
     const [query, setQuery] = useState(initial);
+    const [viewer, setViewer] = useState<string | null>(signedIn.user.id);
+    const switchViewer = (next: string | null) => {
+      fixtureViewer = next;
+      setViewer(next);
+    };
+    if (state.startsWith("new-save")) {
+      Object.assign(window, {
+        fixtureChangeNewChatTarget: () =>
+          setQuery(new URLSearchParams({ projectId: "fixture-second" })),
+        fixtureReturnNewChatTarget: () => setQuery(initial),
+        fixtureSwitchNewChatViewer: () => switchViewer("fixture-viewer-b"),
+        fixtureReturnNewChatViewer: () => switchViewer(signedIn.user.id),
+        fixtureClearNewChatViewer: () => switchViewer(null),
+      });
+    }
     const router = useMemo(
       () => ({
         bfcacheId: "fixture-public",
@@ -330,14 +377,41 @@ export function installPublicFixture(state: string, record: RecordCall) {
                     </Sidebar>
                     <SessionsShellProvider
                       value={{
+                        viewerId: viewer,
                         openNewSessionDialog: () => record("unexpected-dialog"),
                         createSession: async (input) => {
                           record("create-session", input);
-                          return {
+                          const sequence = ++saveSequence;
+                          const result = {
                             session: { id: "fixture-created" },
-                            chat: { id: "fixture-chat" },
+                            chat: {
+                              id:
+                                sequence === 1
+                                  ? "fixture-chat"
+                                  : "fixture-chat-next",
+                            },
                             initialMessageAccepted: true,
                           };
+                          if (state.startsWith("new-save")) {
+                            return new Promise<typeof result>(
+                              (resolve, reject) => {
+                                pendingSaves.push({
+                                  resolve: () => resolve(result),
+                                  reject: () =>
+                                    reject(
+                                      new Error("Fixture save unavailable"),
+                                    ),
+                                });
+                                Object.assign(window, {
+                                  fixtureResolveNewChat: () =>
+                                    pendingSaves.shift()?.resolve(),
+                                  fixtureRejectNewChat: () =>
+                                    pendingSaves.shift()?.reject(),
+                                });
+                              },
+                            );
+                          }
+                          return result;
                         },
                       }}
                     >

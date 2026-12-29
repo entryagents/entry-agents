@@ -25,9 +25,16 @@ export function HomePage({
   currency = "USD",
 }: HomePageProps) {
   const router = useRouter();
-  const { loading: sessionLoading, isAuthenticated } = useSession();
+  const {
+    loading: sessionLoading,
+    isAuthenticated,
+    session,
+    error,
+  } = useSession();
   const { sessions, loading, createSession } = useSessions({
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && !error,
+    viewerId: error ? null : session?.user?.id,
+    includeArchived: false,
   });
 
   const activeSessionCount = sessions.filter(

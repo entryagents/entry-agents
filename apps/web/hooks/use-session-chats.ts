@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import type { Chat } from "@/lib/db/schema";
 import { fetcherNoStore } from "@/lib/swr";
+import { useSessionShellListMatcher } from "@/app/sessions/sessions-shell-context";
 
 export type SessionChatListItem = Omit<Chat, "queuedPrompts"> & {
   hasUnread: boolean;
@@ -266,6 +267,7 @@ export function useSessionChats(
     },
   );
   const { mutate: mutateSessionSummaries } = useSWRConfig();
+  const sessionListMatcher = useSessionShellListMatcher();
 
   const updateOverlay = useCallback(
     (
@@ -384,13 +386,13 @@ export function useSessionChats(
     };
 
     void mutateSessionSummaries<SessionsResponse>(
-      "/api/sessions",
+      sessionListMatcher,
       (current) => applySessionSummary(current, sessionId, summary),
       { revalidate: false },
     );
 
     if (wasStreamingInSession && !summary.hasStreaming) {
-      void mutateSessionSummaries("/api/sessions");
+      void mutateSessionSummaries(sessionListMatcher);
     }
   }, [
     sessionId,
@@ -398,6 +400,7 @@ export function useSessionChats(
     summaryHasStreaming,
     summaryLatestChatId,
     mutateSessionSummaries,
+    sessionListMatcher,
   ]);
 
   useEffect(() => {
@@ -795,7 +798,7 @@ export function useSessionChats(
     }
 
     void mutateSessionSummaries<SessionsResponse>(
-      "/api/sessions",
+      sessionListMatcher,
       (current) => {
         if (!current) {
           return current;

@@ -19,6 +19,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useSWRConfig } from "swr";
+import { useSessionShellListMatcher } from "@/app/sessions/sessions-shell-context";
 import type { ReconnectResponse } from "@/app/api/sandbox/reconnect/route";
 import type { SandboxStatusResponse } from "@/app/api/sandbox/status/route";
 import type { DiffResponse } from "@/app/api/sessions/[sessionId]/diff/route";
@@ -384,6 +385,7 @@ export function SessionChatProvider({
   children,
 }: SessionChatProviderProps) {
   const { mutate } = useSWRConfig();
+  const sessionListMatcher = useSessionShellListMatcher();
   const sessionId = initialSession.id;
   const [sessionRecord, setSessionRecord] = useState<Session>(initialSession);
   const [chatInfo, setChatInfo] = useState<Chat>(initialChat);
@@ -743,7 +745,7 @@ export function SessionChatProvider({
       }));
 
       void mutate<SessionsResponse>(
-        "/api/sessions",
+        sessionListMatcher,
         (current) =>
           current
             ? {
@@ -762,7 +764,7 @@ export function SessionChatProvider({
         { revalidate: false },
       );
     },
-    [mutate, sessionId],
+    [mutate, sessionId, sessionListMatcher],
   );
 
   const checkBranchAndPr = useCallback(async () => {
@@ -786,7 +788,7 @@ export function SessionChatProvider({
 
       // Optimistically update the sessions list cache so sidebar reflects changes
       void mutate<SessionsResponse>(
-        "/api/sessions",
+        sessionListMatcher,
         (current) =>
           current
             ? {
@@ -812,6 +814,7 @@ export function SessionChatProvider({
     sessionRecord.repoOwner,
     sessionRecord.repoName,
     mutate,
+    sessionListMatcher,
     sessionId,
   ]);
 
@@ -957,7 +960,7 @@ export function SessionChatProvider({
 
     setSessionRecord(optimisticSession);
     await mutate<SessionsResponse>(
-      "/api/sessions",
+      sessionListMatcher,
       (current) =>
         current
           ? {
@@ -983,7 +986,7 @@ export function SessionChatProvider({
     if (!res.ok) {
       setSessionRecord(previousSession);
       await mutate<SessionsResponse>(
-        "/api/sessions",
+        sessionListMatcher,
         (current) =>
           current
             ? {
@@ -1003,7 +1006,7 @@ export function SessionChatProvider({
     const nextSession = data.session ?? optimisticSession;
     setSessionRecord(nextSession);
     await mutate<SessionsResponse>(
-      "/api/sessions",
+      sessionListMatcher,
       (current) =>
         current
           ? {
@@ -1017,7 +1020,7 @@ export function SessionChatProvider({
           : current,
       { revalidate: true },
     );
-  }, [sessionRecord, mutate]);
+  }, [sessionRecord, mutate, sessionListMatcher]);
 
   const unarchiveSession = useCallback(async () => {
     // Wait for server confirmation before updating local state so that
@@ -1042,7 +1045,7 @@ export function SessionChatProvider({
     };
     setSessionRecord(nextSession);
     await mutate<SessionsResponse>(
-      "/api/sessions",
+      sessionListMatcher,
       (current) =>
         current
           ? {
@@ -1056,7 +1059,7 @@ export function SessionChatProvider({
           : current,
       { revalidate: true },
     );
-  }, [sessionRecord, mutate]);
+  }, [sessionRecord, mutate, sessionListMatcher]);
 
   const updateSessionTitle = useCallback(
     async (title: string) => {
@@ -1082,7 +1085,7 @@ export function SessionChatProvider({
         );
       }
       await mutate<SessionsResponse>(
-        "/api/sessions",
+        sessionListMatcher,
         (current) =>
           current
             ? {
@@ -1095,7 +1098,7 @@ export function SessionChatProvider({
         { revalidate: false },
       );
     },
-    [sessionRecord, mutate],
+    [sessionRecord, mutate, sessionListMatcher],
   );
 
   const updatePermissionMode = useCallback(

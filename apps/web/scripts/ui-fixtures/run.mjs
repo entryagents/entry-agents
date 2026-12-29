@@ -10,6 +10,7 @@ import { createPage, launchChrome } from "./chromium.mjs";
 const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
+const newSaveBaseline = process.argv.includes("--new-save-baseline");
 const match = process.argv
   .find((arg) => arg.startsWith("--match="))
   ?.slice("--match=".length);
@@ -2918,6 +2919,173 @@ const publicViewports = [
     panelWidth: "100%",
   },
 ];
+async function newChatSaveCheck(page, _viewport, _theme, state, name) {
+  await page.wait("document.querySelector('.sable-cmp-card textarea')");
+  await delay(300);
+  await focus(page, ".sable-cmp-card textarea");
+  await page.send("Input.insertText", {
+    text: "Fixture prompt stays until acknowledged",
+  });
+  await press(page, "Enter");
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='create-session').length===1",
+  );
+  const during = await page.evaluate(
+    `(()=>({body:document.body.innerText,queue:!!document.querySelector('[aria-label="Queue message"]'),stop:!!document.querySelector('[aria-label="Stop response"]'),overlay:[...document.querySelectorAll('[role=status]')].some(e=>getComputedStyle(e).position==="fixed"&&e.getBoundingClientRect().height>=innerHeight-1),draft:document.querySelector('.sable-cmp-card textarea')?.value,sidebar:!!document.querySelector('[data-sidebar=trigger]'),inert:!!document.querySelector('.sable-cmp-card')?.closest('[inert]')}))()`,
+  );
+  await capture(page, name + "-pending");
+  if (newSaveBaseline) {
+    assert.ok(during.body.includes("Starting workspace..."));
+    assert.equal(during.overlay, true);
+    assert.equal(during.queue, true);
+    await page.evaluate("window.fixtureResolveNewChat()");
+    return during;
+  }
+  assert.ok(during.body.includes("Saving chat…"), during.body);
+  assert.ok(!during.body.includes("Starting workspace"));
+  assert.equal(during.overlay, false);
+  assert.equal(during.queue, false);
+  assert.equal(during.stop, false);
+  assert.equal(
+    during.inert,
+    true,
+    "Pending new-chat controls must not accept another input",
+  );
+  assert.equal(during.draft, "Fixture prompt stays until acknowledged");
+  await press(page, "Enter");
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+    ),
+    1,
+    "Duplicate keyboard submit blocked",
+  );
+  if (state === "new-save-failure") {
+    await page.evaluate("window.fixtureRejectNewChat()");
+    await bodyContains(page, "Fixture save unavailable");
+    await page.wait("!document.body.innerText.includes('Saving chat…')");
+    equal(
+      await page.evaluate(
+        "document.querySelector('.sable-cmp-card textarea').value",
+      ),
+      "Fixture prompt stays until acknowledged",
+    );
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('[aria-label=\"Send message\"]').disabled===false",
+      ),
+    );
+    await page.wait(
+      "document.activeElement.matches('.sable-cmp-card textarea')",
+    );
+  } else if (
+    state === "new-save-viewer-switch" ||
+    state === "new-save-viewer-aba" ||
+    state === "new-save-viewer-unverified"
+  ) {
+    if (state === "new-save-viewer-unverified") {
+      await page.evaluate("window.fixtureClearNewChatViewer()");
+      await page.wait("!document.querySelector('.sable-cmp-card textarea')");
+      await bodyContains(page, "Account not verified");
+      await page.evaluate("window.fixtureResolveNewChat()");
+      await delay(150);
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+        ),
+        0,
+      );
+      await page.evaluate("window.fixtureReturnNewChatViewer()");
+      await page.wait("document.querySelector('.sable-cmp-card textarea')");
+      equal(
+        await page.evaluate(
+          "document.querySelector('.sable-cmp-card textarea').value",
+        ),
+        "",
+      );
+      return during;
+    }
+    await page.evaluate("window.fixtureSwitchNewChatViewer()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value===''&&!document.body.innerText.includes('Saving chat…')",
+    );
+    if (state === "new-save-viewer-aba") {
+      await page.evaluate("window.fixtureReturnNewChatViewer()");
+      await delay(100);
+    }
+    await focus(page, ".sable-cmp-card textarea");
+    await page.send("Input.insertText", { text: "New viewer prompt" });
+    await press(page, "Enter");
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length===2",
+    );
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await delay(150);
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+      ),
+      0,
+      "Old viewer reply cannot navigate at same URL",
+    );
+    await bodyContains(page, "Saving chat…");
+    equal(
+      await page.evaluate(
+        "document.querySelector('.sable-cmp-card textarea').value",
+      ),
+      "New viewer prompt",
+      "Old reply cannot erase or reset newer pending draft",
+    );
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat-next')",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1].startsWith('/chats/fixture-chat')).length",
+      ),
+      1,
+    );
+    return during;
+  } else if (
+    state === "new-save-navigation" ||
+    state === "new-save-return-navigation"
+  ) {
+    await page.evaluate("window.fixtureChangeNewChatTarget()");
+    await delay(100);
+    if (state === "new-save-return-navigation") {
+      await page.evaluate("window.fixtureReturnNewChatTarget()");
+      await delay(100);
+    }
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait("!document.body.innerText.includes('Saving chat…')");
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-navigation'&&c[1]==='/chats/fixture-chat').length",
+      ),
+      0,
+      "Acknowledgement cannot hijack later navigation",
+    );
+  } else {
+    await page.evaluate("window.fixtureResolveNewChat()");
+    await page.wait(
+      `window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]===${JSON.stringify(state === "new-save-child" ? "/chats/fixture-child" : "/chats/fixture-chat")})`,
+    );
+    await bodyContains(page, "Opening chat…");
+    if (state === "new-save-opening-navigation") {
+      await page.evaluate("window.fixtureChangeNewChatTarget()");
+      await page.wait("!document.body.innerText.includes('Opening chat…')");
+    }
+  }
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+    ),
+    1,
+  );
+  return during;
+}
+
 async function publicCheck(page, viewport, theme, state, name) {
   await page.wait("document.querySelector('h1')");
   await delay(300);
@@ -3776,6 +3944,27 @@ try {
         "new-empty",
       ])
         await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "new-save-success",
+        "new-save-failure",
+        "new-save-navigation",
+        "new-save-return-navigation",
+        "new-save-opening-navigation",
+        "new-save-child",
+        "new-save-viewer-switch",
+        "new-save-viewer-aba",
+        "new-save-viewer-unverified",
+      ])
+        await runCase(
+          origin,
+          "public-ui",
+          viewport,
+          theme,
+          state,
+          newChatSaveCheck,
+        );
   for (const viewport of [
     {
       name: "short320",

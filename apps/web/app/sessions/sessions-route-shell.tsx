@@ -1,6 +1,8 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
+import { useSWRConfig } from "swr";
+import { useSession } from "@/hooks/use-session";
 import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import type { CSSProperties, ReactNode } from "react";
 import {
@@ -27,12 +29,16 @@ import { useSessions, type SessionWithUnread } from "@/hooks/use-sessions";
 import { useProjects } from "@/hooks/use-projects";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
 import type { Session as AuthSession } from "@/lib/session/types";
-import { SessionsShellProvider } from "./sessions-shell-context";
+import {
+  SessionTitlesProvider,
+  SessionsShellProvider,
+} from "./sessions-shell-context";
 
 type SessionsRouteShellProps = {
   children: ReactNode;
   currentUser: AuthSession["user"];
   initialSessionsData?: {
+    userId: string;
     sessions: SessionWithUnread[];
     archivedCount: number;
   };
@@ -69,6 +75,32 @@ export function SessionsRouteShell({
   >(null);
   const [isNavigating, startNavigationTransition] = useTransition();
   const prefetchedSessionHrefsRef = useRef(new Set<string>());
+  const clientIdentity = useSession();
+  const { mutate: mutateIdentity } = useSWRConfig();
+  const actor = clientIdentity.session?.user?.id ?? null;
+  // The initial server identity is authoritative while client verification is
+  // pending; a contrary or failed client identity must not show a stale list.
+  const identityMismatch =
+    clientIdentity.session !== null && actor !== currentUser.id;
+  const viewerId =
+    clientIdentity.error || identityMismatch ? null : currentUser.id;
+  const lastIdentityMismatch = useRef<string | null>(null);
+  useEffect(() => {
+    if (!identityMismatch || clientIdentity.error) {
+      lastIdentityMismatch.current = null;
+      return;
+    }
+    const fingerprint = `${currentUser.id}:${actor ?? "signed-out"}`;
+    if (lastIdentityMismatch.current === fingerprint) return;
+    lastIdentityMismatch.current = fingerprint;
+    void mutateIdentity("/api/auth/info");
+  }, [
+    identityMismatch,
+    clientIdentity.error,
+    currentUser.id,
+    actor,
+    mutateIdentity,
+  ]);
 
   const {
     sessions,
@@ -80,7 +112,8 @@ export function SessionsRouteShell({
     archiveSession,
     unarchiveSession,
   } = useSessions({
-    enabled: true,
+    enabled: Boolean(viewerId),
+    viewerId,
     includeArchived: false,
     initialData: initialSessionsData,
   });
@@ -101,7 +134,7 @@ export function SessionsRouteShell({
     createRepoProject,
     renameProject,
     deleteProject,
-  } = useProjects({ enabled: true });
+  } = useProjects({ enabled: Boolean(viewerId), viewerId });
 
   const getSessionHref = useCallback((targetSession: SessionWithUnread) => {
     if (targetSession.latestChatId) {
@@ -261,11 +294,12 @@ export function SessionsRouteShell({
 
   const shellContextValue = useMemo(
     () => ({
+      viewerId,
       openNewSessionDialog,
       createSession,
       reportActiveChat: setConfirmedActiveChat,
     }),
-    [createSession, openNewSessionDialog],
+    [viewerId, createSession, openNewSessionDialog],
   );
 
   const handleStartChatInFolder = useCallback(
@@ -293,6 +327,7 @@ export function SessionsRouteShell({
         <Sidebar collapsible="offcanvas" className="border-r border-border">
           <SidebarContent className="bg-muted/20">
             <InboxSidebar
+              key={viewerId ?? "unverified-account"}
               sessions={sessions}
               customProjects={customProjects}
               archivedCount={archivedCount}
@@ -328,12 +363,14 @@ export function SessionsRouteShell({
               onStartChatInFolder={handleStartChatInFolder}
               onCreateSessionForRepo={handleCreateSessionForRepo}
               onCreateSessionFromBranch={handleCreateSessionFromBranch}
-              initialUser={currentUser}
+              initialUser={viewerId ? currentUser : undefined}
             />
           </SidebarContent>
         </Sidebar>
         <SidebarResize />
-        <RouteContentShell>{children}</RouteContentShell>
+        <SessionTitlesProvider viewerId={viewerId} sessions={sessions}>
+          <RouteContentShell>{children}</RouteContentShell>
+        </SessionTitlesProvider>
       </SidebarProvider>
 
       <QuickSwitch

@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
+import { sessionListCacheMatcher } from "@/lib/sessions/list-cache";
 import { toast } from "sonner";
 import useSWR, { useSWRConfig } from "swr";
 import type { Project } from "@/lib/db/schema";
@@ -10,8 +11,15 @@ interface ProjectsResponse {
   projects: Project[];
 }
 
-export function useProjects(options?: { enabled?: boolean }) {
+export function useProjects(options?: {
+  enabled?: boolean;
+  viewerId?: string | null;
+}) {
   const enabled = options?.enabled ?? true;
+  const sessionListMatcher = useMemo(
+    () => sessionListCacheMatcher(options?.viewerId),
+    [options?.viewerId],
+  );
   const { data, error, isLoading, mutate } = useSWR<ProjectsResponse>(
     enabled ? "/api/projects" : null,
     () => fetcher<ProjectsResponse>("/api/projects"),
@@ -28,7 +36,7 @@ export function useProjects(options?: { enabled?: boolean }) {
       if (sessionIds.length === 0) return;
       const idSet = new Set(sessionIds);
       await globalMutate(
-        "/api/sessions",
+        sessionListMatcher,
         (
           current:
             | { sessions?: Array<{ id: string; projectId?: string | null }> }
@@ -45,7 +53,7 @@ export function useProjects(options?: { enabled?: boolean }) {
         { revalidate: false },
       );
     },
-    [globalMutate],
+    [globalMutate, sessionListMatcher],
   );
 
   const createProject = useCallback(
@@ -210,7 +218,7 @@ export function useProjects(options?: { enabled?: boolean }) {
       );
 
       await globalMutate(
-        "/api/sessions",
+        sessionListMatcher,
         (
           current:
             | { sessions?: Array<{ projectId?: string | null }> }
@@ -227,7 +235,7 @@ export function useProjects(options?: { enabled?: boolean }) {
         { revalidate: false },
       );
     },
-    [globalMutate, mutate],
+    [globalMutate, mutate, sessionListMatcher],
   );
 
   return {
