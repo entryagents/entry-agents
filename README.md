@@ -44,6 +44,12 @@ Entry is built with Nigerian developers in mind, where unreliable electricity, i
 
 Capabilities depend on the configured providers, user permissions, plan and deployment. For current availability and limits, see the [hosted builder guide](https://entry-agents.dev/guide) and [pricing page](https://entry-agents.dev/pricing). This README describes the source repository; a merge into `main` is not proof that the change is deployed on the hosted service.
 
+## Deploy your own Entry
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents)
+
+Follow the [deployment guide](docs/DEPLOYMENT.md) for Vercel-managed Workflow or a self-hosted PostgreSQL Workflow backend. It includes a copyable setup prompt for AI coding agents. The button opens Vercel setup; configure your own services before launching.
+
 ## How Entry works
 
 ```mermaid
