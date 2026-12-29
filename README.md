@@ -25,7 +25,7 @@
   </p>
 </div>
 
-Entry is an open-source, cloud-based coding-agent workspace. Give an AI agent a task and a real Linux environment where it can read and edit files, run commands, test software, preview applications and deliver changes back to a GitHub repository.
+Entry is an open-source, cloud-based coding-agent workspace. Give an AI agent a task and a real Linux environment where it can read and edit files, run commands, test software, preview applications and deliver changes back to a GitHub repository. Use the hosted product or run your own instance with the cloud and compatible model gateway of your choice.
 
 Entry is built with Nigerian developers in mind, where unreliable electricity, inconsistent connectivity and limited hardware can interrupt a good day of building. Durable execution separates the agent's work from the browser connection. Leave the tab, reconnect later and pick up the work that the server has saved. Runs still obey model, time, credit and workspace limits.
 
@@ -36,7 +36,7 @@ Entry is built with Nigerian developers in mind, where unreliable electricity, i
 | **Cloud coding**               | Start with a prompt, files or a GitHub repository, then work with an agent in an isolated Linux workspace.                             |
 | **Durable execution**          | Agent turns execute on the server as workflows. The chat reconnects to the saved run and its output.                                   |
 | **Workspace tools**            | Inspect and edit files, execute shell commands, install dependencies, run tests and use port-based previews.                           |
-| **Models and context**         | Select supported models and reasoning options from the Entry Gateway catalog, with context management and usage visibility.            |
+| **Models and context**         | Choose models from Entry Gateway or another compatible gateway, with reasoning controls, context management and usage visibility.      |
 | **GitHub**                     | Connect repositories, inspect changes and create commits or pull requests through configured, authorized integrations.                 |
 | **PR reviews and automations** | Configure automated repository reviews and scheduled agent tasks, with eligibility and cost controls.                                  |
 | **Steering and follow-ups**    | Send instructions while a turn is running, or queue a follow-up rather than restarting a healthy run.                                  |
@@ -48,7 +48,7 @@ Capabilities depend on the configured providers, user permissions, plan and depl
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents&env=POSTGRES_URL,BETTER_AUTH_SECRET&envDescription=Use%20a%20fresh%20isolated%20application%20database%20and%20unique%20authentication%20secret.%20Configure%20the%20remaining%20settings%20in%20the%20deployment%20guide.&envLink=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents%2Fblob%2Fmain%2Fdocs%2FDEPLOYMENT.md%231-before-you-start-both-routes)
 
-Follow the [deployment guide](docs/DEPLOYMENT.md) for Vercel-managed Workflow or a self-hosted PostgreSQL Workflow backend. It includes a copyable setup prompt for AI coding agents. The button opens Vercel setup; configure your own services before launching.
+Deploy to Vercel or self-host on an always-on Linux VM from your preferred cloud provider. Both options use the same agent engine. Follow the [deployment guide](docs/DEPLOYMENT.md), including the copyable prompt for AI coding agents. The button opens Vercel setup; configure your own services before launching.
 
 ## How Entry works
 
@@ -58,8 +58,8 @@ flowchart LR
     API["Next.js API<br/>auth · admission · billing"]
     WF["Durable Workflow<br/>agent turns · recovery"]
     AG["Agent runtime<br/>AI SDK · tools · context"]
-    GW["Entry Gateway<br/>models · pricing"]
-    VM["Boxd<br/>isolated Linux VM"]
+    GW["Compatible gateway<br/>models · pricing"]
+    VM["Boxd workspace<br/>isolated Linux VM"]
     DB[("Application PostgreSQL<br/>chats · credits · receipts")]
     R2[("Private R2<br/>workspace archives")]
 
@@ -78,9 +78,9 @@ The browser, workflow engine, model gateway and sandbox are separate layers. A V
 
 - **Web:** Next.js 16 App Router, React 19, Tailwind CSS, Better Auth and Drizzle.
 - **Agent:** Vercel AI SDK 6, ToolLoopAgent, scoped tools and subagents, cache-aware context and compaction.
-- **Execution:** Workflow DevKit with a supported self-hosted PostgreSQL World; Boxd provides cloud workspaces.
+- **Execution:** Managed Vercel Workflow or self-hosted PostgreSQL Workflow on your own infrastructure. Boxd provides the current production workspace sandbox adapter, independently of where you host Entry.
 - **Storage:** Application PostgreSQL (Neon-compatible), with optional Cloudflare R2 workspace archives.
-- **Model routing:** Entry Gateway is a separate service, not a package in this monorepo.
+- **Model routing:** [Entry Gateway](https://github.com/thirdbase1/entry-gateway) is Entry’s companion model router. The gateway layer supports a configurable API endpoint, so compatible gateways can be used too. Full model, streaming, tool-call and usage support depends on the gateway contract; see [gateway setup](docs/DEPLOYMENT.md#model-gateway-options).
 
 For the full architecture, including boundaries and source entry points, read [How to understand this codebase](HOW_TO_UNDERSTAND_THIS_CODEBASE.md).
 
@@ -136,7 +136,7 @@ Initialize a **disposable development database**, then launch the app:
 pnpm web
 ```
 
-Open [http://localhost:3000](http://localhost:3000). A full agent turn needs the configured model gateway; real sandbox work requires authorized Boxd access. The local sandbox adapter is for trusted development, tests and desktop contexts, not multi-tenant production isolation. Prefer fixtures to paid provider requests when developing.
+Open [http://localhost:3000](http://localhost:3000). A full agent turn needs an authorized compatible model gateway; production sandbox work requires authorized Boxd access. The local sandbox adapter is for trusted development, tests and desktop contexts, not multi-tenant production isolation. Prefer fixtures to paid provider requests when developing.
 
 ## Repository structure
 
@@ -179,7 +179,7 @@ See [Contributing](CONTRIBUTING.md) for focused tests, conventions, UI quality a
 
 ## Self-hosting and deployment
 
-The repository includes a Next.js deployment path and an explicit self-hosted PostgreSQL Workflow World path. Hosting the web server is separate from creating customer workspace VMs. For self-hosted production, the entry point validates a dedicated loopback workflow database, separate from application PostgreSQL, with encrypted workflow data and an explicit deployment identity. See [workflow startup validation](apps/web/lib/workflow-postgres-startup.ts) and [Boxd operational cost accounting](docs/operations/boxd-costs.md).
+Entry can run on Vercel, a Linux VM from a cloud provider, or your own always-on server using its self-hosted PostgreSQL Workflow World path. Hosting the web server is independent of the workspace sandbox provider: the current cloud workspace adapter is Boxd, even if Entry itself runs elsewhere. For self-hosted production, the entry point validates a dedicated loopback workflow database, separate from application PostgreSQL, with encrypted workflow data and an explicit deployment identity. See [workflow startup validation](apps/web/lib/workflow-postgres-startup.ts) and [Boxd operational cost accounting](docs/operations/boxd-costs.md).
 
 Treat deployment as its own verification step: use isolated databases, private secrets, provider credentials scoped to their role, and verified workload handoff. Production builds can run database migrations. Build with the correct environment; do not point preview builds at production.
 
@@ -187,16 +187,17 @@ Workspace backups and destructive cleanup involve additional safety gates. Read 
 
 ## Documentation
 
-| Resource                                                             | Purpose                                          |
-| -------------------------------------------------------------------- | ------------------------------------------------ |
-| [Codebase guide](HOW_TO_UNDERSTAND_THIS_CODEBASE.md)                 | System map, data flow and navigation by task     |
-| [Agent instructions](AGENTS.md)                                      | Repository-specific contributor and coding rules |
-| [Code style](docs/agents/code-style.md)                              | TypeScript, validation and module conventions    |
-| [Lessons learned](docs/agents/lessons-learned.md)                    | Engineering failures and regression lessons      |
-| [Durable context architecture](docs/durable-context-architecture.md) | Compaction, continuation and context contracts   |
-| [Review bot reliability](docs/review-bot-reliability.md)             | Review lifecycle, evidence and publication       |
-| [Security policy](SECURITY.md)                                       | Reporting vulnerabilities responsibly            |
-| [Contributing](CONTRIBUTING.md)                                      | Local verification, migrations and PR workflow   |
+| Resource                                                             | Purpose                                           |
+| -------------------------------------------------------------------- | ------------------------------------------------- |
+| [Deployment guide](docs/DEPLOYMENT.md)                               | Vercel, self-hosting and compatible gateway setup |
+| [Codebase guide](HOW_TO_UNDERSTAND_THIS_CODEBASE.md)                 | System map, data flow and navigation by task      |
+| [Agent instructions](AGENTS.md)                                      | Repository-specific contributor and coding rules  |
+| [Code style](docs/agents/code-style.md)                              | TypeScript, validation and module conventions     |
+| [Lessons learned](docs/agents/lessons-learned.md)                    | Engineering failures and regression lessons       |
+| [Durable context architecture](docs/durable-context-architecture.md) | Compaction, continuation and context contracts    |
+| [Review bot reliability](docs/review-bot-reliability.md)             | Review lifecycle, evidence and publication        |
+| [Security policy](SECURITY.md)                                       | Reporting vulnerabilities responsibly             |
+| [Contributing](CONTRIBUTING.md)                                      | Local verification, migrations and PR workflow    |
 
 Machine-readable product docs: [llms.txt](https://entry-agents.dev/llms.txt) · [llms-full.txt](https://entry-agents.dev/llms-full.txt).
 

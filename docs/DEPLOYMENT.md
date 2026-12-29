@@ -4,12 +4,12 @@ Run your own Entry instance. The application code is open source; model inferenc
 
 Choose one route:
 
-| Route            | Best for                                                                                                         |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **A. Vercel**    | Easiest managed deployment, with Vercel's built-in durable Workflow backend.                                     |
-| **B. Self-host** | An always-on Linux host (including a dedicated Boxd machine), with a separate local PostgreSQL Workflow backend. |
+| Route            | Best for                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **A. Vercel**    | Easiest managed deployment, with Vercel's built-in durable Workflow backend.                                             |
+| **B. Self-host** | Your own always-on Linux VM or server on a compatible cloud provider, with a separate local PostgreSQL Workflow backend. |
 
-Both use the same Entry agent code and application database schema. Do not mix their Workflow backends.
+Both use the same Entry agent code and application database schema. Do not mix their Workflow backends. The hosting provider, model gateway and workspace sandbox provider are independent choices.
 
 [Start Vercel setup](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents&env=POSTGRES_URL,BETTER_AUTH_SECRET&envDescription=Use%20a%20fresh%20isolated%20application%20database%20and%20unique%20authentication%20secret.%20Configure%20the%20remaining%20settings%20in%20the%20deployment%20guide.&envLink=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents%2Fblob%2Fmain%2Fdocs%2FDEPLOYMENT.md%231-before-you-start-both-routes) · [Self-host setup](#2b-deploy-on-your-linux-host-self-hosted-workflow) · [Copy the AI-agent prompt](#deploy-with-an-ai-agent)
 
@@ -19,9 +19,9 @@ The Vercel link opens project setup and requests the application database URL an
 
 1. Fork [Entry Agents](https://github.com/entryagents/entry-agents) if you want automatic deployments from your own repository. Clone your fork, or clone the public source directly for a local/self-host install.
 2. Install Node.js 24 and pnpm 11.5.1. Install Bun 1.3.12 if running the full test suite.
-3. Create a fresh [Neon PostgreSQL](https://neon.tech/) database or isolated development branch. Use a separate database for every production/preview environment.
-4. Set up an authorized, compatible Entry Gateway account with a model catalog and a low spend limit. Your model credentials belong on the gateway, not in the browser. The [gateway source](https://github.com/thirdbase1/entry-gateway) is a separate project.
-5. Obtain your own [Boxd](https://boxd.sh/) workspace credentials and create a private [Cloudflare R2](https://developers.cloudflare.com/r2/) bucket for workspace archives. For a production coding workspace, configure both. A text-only instance may omit the workspace provider and archive storage.
+3. Create a fresh PostgreSQL application database (for example, [Neon](https://neon.tech/)). Use a separate database for every production/preview environment.
+4. Choose [Entry Gateway](https://github.com/thirdbase1/entry-gateway), the companion model router, or another gateway implementing Entry’s model contract. Set an appropriate provider spend limit. See [gateway options](#model-gateway-options).
+5. Obtain your own [Boxd](https://boxd.sh/) workspace credentials and create a private [Cloudflare R2](https://developers.cloudflare.com/r2/) bucket for workspace archives, regardless of where the Entry web server runs. For a production coding workspace, configure both. A text-only instance may omit the workspace provider and archive storage.
 
 For a direct local/self-host clone:
 
@@ -44,7 +44,7 @@ Fill the server-side variables through your host's secret store (or the ignored 
 | `POSTGRES_URL`                                                                | Application database connection.                                                                                                                                                      |
 | `BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL`              | Same actual public HTTPS origin for all three (localhost in development); the app URL also controls integration, email and automation links.                                          |
 | `BETTER_AUTH_SECRET`                                                          | Unique, securely generated auth secret.                                                                                                                                               |
-| `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`                                         | Authorized gateway's API base (including `/v1`) and key.                                                                                                                              |
+| `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`                                         | Authorized Entry Gateway or compatible gateway API base (including `/v1`) and key.                                                                                                    |
 | `BOXD_API_KEY` **or** `BOXD_TOKEN`                                            | Workspace provider credential. `BOXD_BASE_URL` only for the intended explicit endpoint; leave unset for default SDK behavior. The older `BOXD_API_URL` is an alias, not a second URL. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Your private workspace archive bucket and scoped credentials, with optional `R2_ENDPOINT` override.                                                                                   |
 
@@ -63,6 +63,16 @@ pnpm web
 
 Open the URL printed by Next.js. Local Workflow development is useful for testing but is not a production durable backend.
 
+### Model gateway options
+
+[Entry Gateway](https://github.com/thirdbase1/entry-gateway) is the companion router for Entry, exposing model discovery, pricing and multiple inference protocols. Use your own authorized gateway endpoint and key. A different gateway can work without modifying Entry if it implements the contract below; adapters may be needed when its API differs.
+
+- **Catalog:** authenticated `GET /v1/models` returning `{"data":[...]}`. Every model needs a stable `id`; provide accurate context/output limits, capabilities, reasoning options, and `cost.input` / `cost.output` in USD per million tokens, plus cache rates where relevant. An ID-only catalog may parse, but it does not establish safe billing or accurate context management.
+- **Inference:** support authenticated usage-reporting, streaming and tool calls for advertised language protocols. Entry understands `openai-chat` (`/v1/chat/completions`), `openai-responses` (`/v1/responses`), `anthropic-messages` (`/v1/messages`) and `gemini-generate` (native `/v1beta/models/...`). Advertise `protocols` for each model; a missing declaration triggers the legacy model-ID heuristic, not universal OpenAI compatibility.
+- **Verify:** test the catalog, one streamed tool-capable turn, context limits and usage accounting in isolation before allowing paid traffic. Image generation, provider cost metrics and other gateway extensions have separate contracts and are not guaranteed by ordinary Chat Completions compatibility.
+
+OpenAI-compatible inference alone is not full Entry compatibility. Provider pricing, model availability, included free usage and any credit adjustment depend on your configured services and plans; the open-source license does not promise free model inference or zero markup.
+
 ## 2A. Deploy to Vercel (managed Workflow)
 
 1. Import your fork in [Vercel](https://vercel.com/new). Select **Next.js**, root directory **`apps/web`**, Node.js **24.x**. Enable access to source files outside the root directory so the pnpm workspace packages are available.
@@ -76,7 +86,7 @@ Official references: [Vercel monorepos](https://vercel.com/docs/monorepos), [env
 
 ## 2B. Deploy on your Linux host (self-hosted Workflow)
 
-This is the repository's explicit PostgreSQL World path, not a universal one-click deployment. Use an always-on host, such as a dedicated Boxd VM. Never use a customer workspace as the host, and keep the host outside all tenant cleanup/admission controls. Size it against actual build, worker and database load.
+Use an always-on Linux VM or server with Node.js, persistent storage, a private local PostgreSQL instance and HTTPS ingress. A VPS on your chosen cloud, a dedicated Boxd machine or a privately operated Linux server can meet these requirements; compatibility must be verified on the target. This path does not require Boxd to host the Entry app. The Boxd sandbox adapter still provisions isolated workspace VMs separately. Never use a customer workspace as the app host; size it against actual build, worker and database load.
 
 1. Install Node.js 24, pnpm and PostgreSQL on the host. Keep the **application database** (`POSTGRES_URL`) separate from a dedicated PostgreSQL **instance** for Workflow. Bind the Workflow database to IPv4 loopback only; use its own password-authenticated role, database and persistent data directory.
 2. Inject the common runtime settings from step 1 and these **additional** settings. The literal non-secret choices below are intentional. Keep connection strings and key lists in the private secret store.
