@@ -24,7 +24,8 @@ beforeEach(() => {
   );
 });
 
-const { resolveChatModelSelection } = await import("./model-selection");
+const { resolveChatModelSelection, resolveExactChatModelSelection } =
+  await import("./model-selection");
 
 describe("resolveChatModelSelection", () => {
   test("uses live conifer protocol instead of Claude model-name heuristic", async () => {
@@ -161,5 +162,39 @@ describe("resolveChatModelSelection", () => {
         missingModelLabel: "Selected model",
       }),
     ).rejects.toThrow(/no AI models are reachable right now/);
+  });
+});
+
+describe("resolveExactChatModelSelection", () => {
+  test("preserves the concrete model even when another is default", async () => {
+    expect(
+      await resolveExactChatModelSelection({
+        modelId: "deepseek-v4-pro",
+        reasoningEffort: "high",
+      }),
+    ).toEqual({
+      id: "deepseek-v4-pro",
+      providerOptionsOverrides: {
+        openai: { reasoningEffort: "high", store: false },
+      },
+    });
+  });
+
+  test("a disabled, missing or ambiguous pin cannot fall back", async () => {
+    getEnabled.mockImplementationOnce(async () => new Set(["openai/gpt-5"]));
+    expect(
+      await resolveExactChatModelSelection({ modelId: "deepseek-v4-pro" }),
+    ).toBeNull();
+    fetchModels.mockImplementationOnce(async () => [defaultModels[0]]);
+    expect(
+      await resolveExactChatModelSelection({ modelId: "deepseek-v4-pro" }),
+    ).toBeNull();
+    fetchModels.mockImplementationOnce(async () => [
+      defaultModels[2],
+      defaultModels[2],
+    ]);
+    expect(
+      await resolveExactChatModelSelection({ modelId: "deepseek-v4-pro" }),
+    ).toBeNull();
   });
 });
