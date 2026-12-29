@@ -45,6 +45,24 @@ import "@/app/sessions/[sessionId]/chats/[chatId]/workspace/rail.css";
 const params = new URLSearchParams(location.search);
 const state = params.get("state") ?? "idle";
 const surface = params.get("surface") ?? "composer";
+const offlineComposer = state.startsWith("offline-composer-");
+let offlineFixtureRejectSend = false;
+if (offlineComposer) {
+  let online = false;
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    get: () => online,
+  });
+  Object.assign(window, {
+    fixtureComposerConnection: (next: boolean, notify = true) => {
+      online = next;
+      if (notify) window.dispatchEvent(new Event(next ? "online" : "offline"));
+    },
+    fixtureRejectNextComposerSend: () => {
+      offlineFixtureRejectSend = true;
+    },
+  });
+}
 const theme = params.get("theme") === "dark" ? "dark" : "light";
 const width = params.get("width") ?? "100%";
 const noop = () => {};
@@ -342,7 +360,12 @@ function ComposerBody() {
       },
     });
   }, [mutate]);
-  const busy = state === "busy" || state === "stop";
+  const busy =
+    state === "busy" ||
+    state === "stop" ||
+    state === "offline-composer-queue" ||
+    state === "offline-composer-inbox" ||
+    state === "offline-composer-stop";
   const pending = state === "pending";
   const gated = state === "gate";
   const mobile = useIsMobile();
@@ -452,6 +475,10 @@ function ComposerBody() {
         isSendingInbox={false}
         onSubmitMessage={(v) => {
           record("send", v);
+          if (offlineFixtureRejectSend) {
+            offlineFixtureRejectSend = false;
+            return false;
+          }
           return true;
         }}
         onEnqueueMessage={(v) => {
@@ -463,16 +490,23 @@ function ComposerBody() {
           return true;
         }}
         onStopStream={() => record("stop")}
+        onRunShellCommand={
+          state === "offline-composer-shell"
+            ? (text) => record("shell", text)
+            : undefined
+        }
         initialDraftText={
-          state === "stop"
+          state === "stop" || state === "offline-composer-stop"
             ? ""
-            : gated
-              ? "A draft must remain legible"
-              : busy
-                ? "A draft to queue"
-                : pending
+            : state === "offline-composer-shell"
+              ? "!echo fixture-only"
+              : gated
+                ? "A draft must remain legible"
+                : busy
                   ? "A draft to queue"
-                  : "Continue working on the current task"
+                  : pending
+                    ? "A draft to queue"
+                    : "Continue working on the current task"
         }
         contextInfo={contextInfo}
         contextUsageSlot={

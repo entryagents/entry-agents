@@ -11,6 +11,9 @@ const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
 const newSaveBaseline = process.argv.includes("--new-save-baseline");
+const offlineComposerBaseline = process.argv.includes(
+  "--offline-composer-baseline",
+);
 const workspaceCompactBaseline = process.argv.includes(
   "--workspace-compact-baseline",
 );
@@ -262,6 +265,130 @@ async function textSelectorCheck(page, viewport, _theme, _state, name) {
   return geometry;
 }
 
+async function offlineComposerCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('.sable-cmp-card textarea')");
+  const kind = state.slice("offline-composer-".length);
+  const action =
+    kind === "shell"
+      ? "Run command"
+      : kind === "stop"
+        ? "Stop response"
+        : kind === "queue"
+          ? "Queue message"
+          : kind === "inbox"
+            ? "Send to agent inbox"
+            : "Send message";
+  const selector = `button[aria-label="${action}"]`;
+  const read = () =>
+    page.evaluate(`(() => {
+    const card=document.querySelector('.sable-cmp-card'), notice=[...document.querySelectorAll('[role=status]')].find(n=>n.innerText.includes('Offline')), b=notice?.getBoundingClientRect();
+    const button=document.querySelector('${selector}'), inbox=document.querySelector('button[aria-label="Send to agent inbox"]');
+    return {notice:notice?.innerText,noticeHeight:b?.height,cardHeight:card.getBoundingClientRect().height,toolbarHeight:card.querySelector('.composer-controls').getBoundingClientRect().height,draft:card.querySelector('textarea').value,editable:!card.querySelector('textarea').disabled&&!card.querySelector('form').inert,disabled:button?.disabled,inboxDisabled:inbox?.disabled,calls:window.fixtureCalls.filter(c=>['send','shell','queue','inbox','stop'].includes(c[0])),overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  const before = await read();
+  assert.ok(
+    before.editable && !before.overflow && before.notice?.includes("Offline"),
+    "Draft stays editable and offline status visible",
+  );
+  if (offlineComposerBaseline) {
+    equal(
+      before.disabled,
+      false,
+      "Pre-fix known offline action remains enabled",
+    );
+    if (kind === "queue")
+      equal(
+        before.inboxDisabled,
+        false,
+        "Pre-fix inbox remains enabled while offline",
+      );
+    await activate(page, `document.querySelector('${selector}')`);
+    await page.wait(`window.fixtureCalls.some(c=>c[0]==='${kind}')`);
+    if (kind === "shell")
+      equal(
+        (await read()).draft,
+        "",
+        "Pre-fix offline shell eagerly clears draft",
+      );
+  } else {
+    equal(before.disabled, true, "Known offline action blocked");
+    if (kind === "queue")
+      equal(before.inboxDisabled, true, "Known offline inbox blocked");
+    assert.ok(
+      before.noticeHeight <= 36 && !before.notice.includes("Durable stream"),
+      "Compact truthful status",
+    );
+    await page.evaluate(
+      `document.querySelector('${selector}').click();document.querySelector('.sable-cmp-card form').requestSubmit()`,
+    );
+    if (kind === "queue")
+      await page.evaluate(
+        "document.querySelector('button[aria-label=\"Send to agent inbox\"]').click()",
+      );
+    await delay(80);
+    const blocked = await read();
+    equal(blocked.calls, [], "No network-intent callbacks while offline");
+    equal(blocked.draft, before.draft, "Draft retained (including shell)");
+    await page.evaluate("window.fixtureComposerConnection(true)");
+    await page.wait(`!document.querySelector('${selector}').disabled`);
+    const connected = await read();
+    equal(connected.calls, [], "Reconnect does not auto-submit");
+    equal(connected.draft, before.draft, "Draft survives reconnect");
+    assert.ok(!connected.notice, "Offline label cleared on online hint");
+    // A false navigator hint can arrive before React observes the event.
+    // Explicitly test direct handler recheck while the DOM looks enabled.
+    await page.evaluate(
+      `window.fixtureComposerConnection(false,false);document.querySelector('${selector}').click();document.querySelector('.sable-cmp-card form').requestSubmit();window.fixtureComposerConnection(true,false)`,
+    );
+    equal(
+      (await read()).calls,
+      [],
+      "Action rechecks known-offline hint before stale UI event",
+    );
+    equal(
+      (await read()).draft,
+      before.draft,
+      "Stale-control click retains draft",
+    );
+    let expectedCalls = 1;
+    if (kind === "send") {
+      await page.evaluate("window.fixtureRejectNextComposerSend()");
+      await activate(page, `document.querySelector('${selector}')`);
+      await page.wait(
+        "window.fixtureCalls.filter(c=>c[0]==='send').length===1",
+      );
+      await page.wait(`!document.querySelector('${selector}').disabled`);
+      equal(
+        (await read()).draft,
+        before.draft,
+        "Online hint does not imply server acceptance",
+      );
+      expectedCalls = 2;
+    }
+    await activate(page, `document.querySelector('${selector}')`);
+    await page.wait(
+      `window.fixtureCalls.filter(c=>c[0]==='${kind}').length===${expectedCalls}`,
+    );
+    equal(
+      (await read()).calls.length,
+      expectedCalls,
+      "Only explicit retry action invoked",
+    );
+    // Exercise transition back offline while already mounted; the guarded
+    // button and submit path remain blocked, not just initial mount.
+    await page.evaluate("window.fixtureComposerConnection(false)");
+    await page.wait(
+      "[...document.querySelectorAll('[role=status]')].some(n=>n.innerText.includes('Offline'))",
+    );
+    equal(
+      (await read()).calls.length,
+      expectedCalls,
+      "No automatic extra request on disconnect",
+    );
+  }
+  await capture(page, name);
+  return before;
+}
 async function composerCheck(page, viewport, theme, state, name) {
   await page.wait(
     "document.querySelector('.composer-controls') && document.querySelector('.sable-cmp-card textarea')",
@@ -4225,6 +4352,23 @@ try {
       );
     }
   }
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "offline-composer-send",
+        "offline-composer-queue",
+        "offline-composer-inbox",
+        "offline-composer-shell",
+        "offline-composer-stop",
+      ])
+        await runCase(
+          origin,
+          "composer",
+          viewport,
+          theme,
+          state,
+          offlineComposerCheck,
+        );
   for (const state of ["pending", "compacting", "awaiting", "unknown-cache"]) {
     await runCase(
       origin,

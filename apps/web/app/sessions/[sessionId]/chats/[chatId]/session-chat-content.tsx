@@ -3253,6 +3253,9 @@ export function SessionChatContent({
   );
 
   const handleStopStream = useCallback(() => {
+    // Other workspace controls can also call this handler. A known-offline
+    // browser cannot request a server stop; do not mark the run stopped locally.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const stopRequest = stopChatStream();
     setHasPendingResponse(false);
     setUserStopped(true);
