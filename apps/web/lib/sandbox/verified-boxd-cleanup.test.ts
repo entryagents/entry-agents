@@ -20,6 +20,7 @@ type TestSession = {
     machineName: string;
   } | null;
   lifecycleState: string;
+  lifecycleError: string | null;
   lifecycleRunId: string | null;
   activeSandboxCommand: null;
   sandboxProvisioningRunId: null;
@@ -41,6 +42,7 @@ function sessionFor(machineId: string): TestSession {
       machineName: machineId,
     },
     lifecycleState: "active",
+    lifecycleError: null,
     lifecycleRunId: null,
     activeSandboxCommand: null,
     sandboxProvisioningRunId: null,
@@ -365,6 +367,31 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(row.snapshotUrl).toBeNull();
     expect(row.lifecycleState).toBe("failed");
   });
+  test("unknown archive outcome never persists a replacement snapshot or dispatches deletion", async () => {
+    const before = structuredClone(row);
+    const unknown = new Error(
+      "R2 workspace backup outcome unconfirmed; machine retained",
+    );
+    unknown.name = "VerifiedBackupOutcomeUnknownError";
+    saveVerifiedSandboxWorkspaceToR2.mockRejectedValueOnce(unknown);
+    let observed: unknown;
+    try {
+      await cleanupBoxdWorkspace(SESSION_ID);
+    } catch (error) {
+      observed = error;
+    }
+    expect(observed).toBe(unknown);
+    expect(row.sandboxState).toEqual(before.sandboxState);
+    expect(row.snapshotUrl).toBe(before.snapshotUrl);
+    expect(row.snapshotSizeBytes).toBe(before.snapshotSizeBytes);
+    expect(row.lifecycleRunId).toBeNull();
+    expect(row.lifecycleError).toContain(
+      "No terminal upload failure was established",
+    );
+    expect(prepareVerifiedExistingBoxdDeletion).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
   test("delete timeout retains durable claim; present or unavailable provider never triggers a second deletion", async () => {
     destroy.mockRejectedValueOnce(new Error("timeout"));
     await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");

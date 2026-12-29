@@ -278,10 +278,21 @@ export function r2PresignUrl(params: {
   expiresSeconds?: number;
   /** Bind the create-once condition to the signature; only valid for PUT. */
   putIfAbsent?: boolean;
+  /** Write identity bound to conditional PUT; never accepted on read URLs. */
+  writeId?: string;
   now?: Date;
 }): string {
   if (params.putIfAbsent && params.method !== "PUT")
     throw new Error("Conditional create is only valid for PUT");
+  if (
+    params.writeId !== undefined &&
+    (params.method !== "PUT" ||
+      !params.putIfAbsent ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(
+        params.writeId,
+      ))
+  )
+    throw new Error("Write identity requires a conditional PUT and UUID");
   const now = params.now ?? new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -297,7 +308,9 @@ export function r2PresignUrl(params: {
     .map((seg) => encodeRfc3986(seg))
     .join("/");
 
-  const signedHeaders = params.putIfAbsent ? "host;if-none-match" : "host";
+  const signedHeaders = params.putIfAbsent
+    ? "host;if-none-match" + (params.writeId ? ";x-amz-meta-write-id" : "")
+    : "host";
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const queryParams: Record<string, string> = {
     "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
@@ -313,7 +326,9 @@ export function r2PresignUrl(params: {
     .join("&");
 
   const canonicalHeaders =
-    `host:${host}\n` + (params.putIfAbsent ? "if-none-match:*\n" : "");
+    `host:${host}\n` +
+    (params.putIfAbsent ? "if-none-match:*\n" : "") +
+    (params.writeId ? `x-amz-meta-write-id:${params.writeId}\n` : "");
   const canonicalRequest = [
     params.method,
     canonicalUri,
@@ -438,6 +453,7 @@ export async function r2VerifyObjectDigest(
   key: string,
   expectedBytes: number,
   expectedSha256: string,
+  expectedWriteId?: string,
 ): Promise<boolean> {
   if (
     !Number.isSafeInteger(expectedBytes) ||
@@ -465,7 +481,12 @@ export async function r2VerifyObjectDigest(
     });
     if (!res.body) return false;
     reader = res.body.getReader();
-    if (res.status !== 200) return false;
+    if (
+      res.status !== 200 ||
+      (expectedWriteId &&
+        res.headers.get("x-amz-meta-write-id") !== expectedWriteId)
+    )
+      return false;
     const length = res.headers.get("content-length");
     if (
       length !== null &&
@@ -501,7 +522,12 @@ export async function r2VerifyObjectDigest(
 export async function r2HeadObject(
   config: R2Config,
   key: string,
-): Promise<{ exists: boolean; bytes: number; lastModified: string | null }> {
+): Promise<{
+  exists: boolean;
+  bytes: number;
+  lastModified: string | null;
+  writeId?: string;
+}> {
   const signed = signR2Request({
     config,
     method: "HEAD",
@@ -521,6 +547,9 @@ export async function r2HeadObject(
     exists: true,
     bytes: Number(res.headers.get("content-length") ?? "0"),
     lastModified: res.headers.get("last-modified"),
+    ...(res.headers.get("x-amz-meta-write-id")
+      ? { writeId: res.headers.get("x-amz-meta-write-id")! }
+      : {}),
   };
 }
 

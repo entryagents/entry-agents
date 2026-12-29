@@ -377,7 +377,10 @@ export async function cleanupBoxdWorkspace(
           ? "Workspace deletion unconfirmed; verified archive and machine handle retained."
           : error instanceof Error && error.name === "VerifiedBackupSizeLimit"
             ? error.message
-            : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
+            : error instanceof Error &&
+                error.name === "VerifiedBackupOutcomeUnknownError"
+              ? "Workspace backup outcome unconfirmed; machine and existing snapshot retained. No terminal upload failure was established."
+              : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
       })
       .where(and(whereMachine, eq(sessions.lifecycleRunId, claim)));
     throw error;
