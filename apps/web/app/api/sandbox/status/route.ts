@@ -3,6 +3,7 @@ import {
   requireOwnedSession,
 } from "@/app/api/sessions/_lib/session-context";
 import { getChatsBySessionId } from "@/lib/db/sessions";
+import { boxdProbeBlocked } from "@/lib/sandbox/connection-observation";
 import { SANDBOX_EXPIRES_BUFFER_MS } from "@/lib/sandbox/config";
 import { getLifecycleDueAtMs } from "@/lib/sandbox/lifecycle";
 import { hasRetainedLegacyWorkspace } from "@/lib/sandbox/provisioning-blockers";
@@ -16,6 +17,9 @@ import {
 export type SandboxStatusResponse = {
   status: "active" | "no_sandbox";
   hasSnapshot: boolean;
+  /** Metadata only; retained does not mean reachable. */
+  boxdReferenceRetained?: boolean;
+  boxdProbeBlocked?: boolean;
   workspaceBackup?: {
     recordedAt: number | null;
     bytes: number | null;
@@ -109,6 +113,16 @@ export async function GET(req: Request): Promise<Response> {
   return Response.json({
     status: isActive ? "active" : "no_sandbox",
     hasSnapshot: hasPausedState,
+    ...(!sessionRecord.sandboxState ||
+    sessionRecord.sandboxState.type === "boxd"
+      ? {
+          boxdProbeBlocked: boxdProbeBlocked(sessionRecord),
+          boxdReferenceRetained: Boolean(
+            sessionRecord.sandboxState?.machineId ||
+            sessionRecord.sandboxState?.machineName,
+          ),
+        }
+      : {}),
     workspaceBackup: {
       recordedAt: effectiveSessionRecord.snapshotCreatedAt?.getTime() ?? null,
       bytes: effectiveSessionRecord.snapshotSizeBytes ?? null,

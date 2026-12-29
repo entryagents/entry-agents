@@ -97,6 +97,30 @@ describe("durable workspace admission UI", () => {
     expect(html).not.toContain("Upgrade");
   });
 
+  test("explicit create returns only a valid committed lifecycle generation", async () => {
+    for (const value of [7, 0, -1, 1.2, "7", undefined]) {
+      respond(200, {
+        mode: "workspace",
+        createdAt: 123,
+        timeout: 1000,
+        sandboxState: { type: "boxd", machineId: "machine" },
+        lifecycleVersion: value,
+      });
+      const result = await createSandbox(
+        undefined,
+        undefined,
+        false,
+        "workspace",
+        "boxd",
+      );
+      expect(result.kind).toBe("ready");
+      if (result.kind === "ready")
+        expect(result.sandbox.lifecycleVersion).toBe(
+          value === 7 || value === 0 ? value : undefined,
+        );
+    }
+  });
+
   test("ready requires real runtime identity and valid timing, not an HTTP 2xx alone", async () => {
     const missingState = {
       mode: "workspace",

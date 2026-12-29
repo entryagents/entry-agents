@@ -1,230 +1,191 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realLibSessionContext from "@/app/api/sessions/_lib/session-context";
 import * as realDbSessions from "@/lib/db/sessions";
+import * as realSandbox from "@entry-agents/sandbox";
 
 mock.module("server-only", () => ({}));
-
-const updateCalls: Array<{
-  sessionId: string;
-  patch: Record<string, unknown>;
-}> = [];
-
-let probeResult: {
-  success: boolean;
-  stdout: string;
-  stderr: string;
-};
-
-let sessionRecord: {
+interface FixtureSession {
   id: string;
   userId: string;
+  status: string;
+  lifecycleVersion: number;
+  lifecycleState: string;
+  lifecycleError: string;
   snapshotUrl: string | null;
-  lifecycleState: "failed" | "active" | "hibernated";
-  lifecycleError: string | null;
   sandboxState: {
-    type: "modal" | "boxd";
+    type: string;
     machineId?: string;
+    machineName?: string;
     volumeName?: string;
-    expiresAt?: number;
   };
   lastActivityAt: Date | null;
   hibernateAfter: Date | null;
   sandboxExpiresAt: Date | null;
-};
-
+  sandboxProvisioningRunId?: string | null;
+}
+let current: FixtureSession;
+let probe: { success: boolean; stdout: string; stderr: string };
+let connectError: Error | undefined;
+let afterProbe: (() => void) | undefined;
+let observedId: string | undefined;
+const connectCalls: unknown[] = [];
+const updates: unknown[] = [];
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
   ...realLibSessionContext,
   requireAuthenticatedUser: async () => ({ ok: true, userId: "user-1" }),
-  requireOwnedSession: async () => ({ ok: true, sessionRecord }),
+  requireOwnedSession: async () => ({ ok: true, sessionRecord: current }),
 }));
-
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
-  updateSession: async (sessionId: string, patch: Record<string, unknown>) => {
-    updateCalls.push({ sessionId, patch });
-    sessionRecord = {
-      ...sessionRecord,
-      ...patch,
-    } as typeof sessionRecord;
-    return sessionRecord;
+  getSessionById: async () => current,
+  updateSession: async (...args: unknown[]) => {
+    updates.push(args);
+    return current;
   },
 }));
-
-mock.module("@/lib/sandbox/lifecycle", () => ({
-  buildHibernatedLifecycleUpdate: () => ({
-    lifecycleState: "hibernated",
-    sandboxExpiresAt: null,
-    hibernateAfter: null,
-    lifecycleRunId: null,
-    lifecycleError: null,
-  }),
-  getSandboxExpiresAtDate: (
-    state: { expiresAt?: unknown } | null | undefined,
-  ) =>
-    typeof state?.expiresAt === "number" ? new Date(state.expiresAt) : null,
-}));
-
 mock.module("@entry-agents/sandbox", () => ({
-  connectSandbox: async (state: {
-    type: "modal" | "boxd";
-    volumeName?: string;
-    machineId?: string;
-    expiresAt?: number;
+  ...realSandbox,
+  connectSandbox: async (config: {
+    state: Record<string, unknown>;
+    options: unknown;
   }) => {
-    const expiresAt = Date.now() + 2 * 60_000;
+    connectCalls.push(config);
+    if (connectError) throw connectError;
     return {
       workingDirectory: "/workspace",
-      expiresAt,
-      exec: async () => probeResult,
+      exec: async () => {
+        afterProbe?.();
+        return probe;
+      },
       getState: () => ({
-        ...state,
-        ...(state.volumeName ? { volumeName: state.volumeName } : {}),
-        expiresAt,
+        ...config.state,
+        machineId: observedId ?? config.state.machineId,
       }),
     };
   },
 }));
-
-const routeModulePromise = import("./route");
-
-describe("/api/sandbox/reconnect", () => {
-  beforeEach(() => {
-    updateCalls.length = 0;
-    probeResult = {
-      success: true,
-      stdout: "ok",
-      stderr: "",
-    };
-
-    const now = Date.now();
-    sessionRecord = {
-      id: "session-1",
-      userId: "user-1",
-      snapshotUrl: "snap-1",
-      lifecycleState: "failed",
-      lifecycleError: "snapshot failed",
-      sandboxState: {
-        type: "boxd",
-        machineId: "entry-machine-1",
-        expiresAt: now + 5 * 60_000,
+const route = import("./route");
+async function get() {
+  return (await route).GET(
+    new Request("http://localhost/api/sandbox/reconnect?sessionId=s"),
+  );
+}
+beforeEach(() => {
+  current = {
+    id: "s",
+    userId: "user-1",
+    status: "completed",
+    lifecycleVersion: 7,
+    lifecycleState: "failed",
+    lifecycleError: "snapshot failed",
+    snapshotUrl: "snap-1",
+    sandboxState: { type: "boxd", machineId: "machine-1" },
+    lastActivityAt: null,
+    hibernateAfter: null,
+    sandboxExpiresAt: new Date(Date.now() + 60_000),
+  };
+  probe = { success: true, stdout: "ok", stderr: "" };
+  connectError = undefined;
+  afterProbe = undefined;
+  observedId = undefined;
+  connectCalls.length = 0;
+  updates.length = 0;
+});
+describe("passive workspace reconnect", () => {
+  test("exact running Boxd probe is read only and preserves recorded snapshot", async () => {
+    const response = await get();
+    const result = await response.json();
+    expect(result.status).toBe("connected");
+    expect(result.lifecycleVersion).toBe(7);
+    expect(result.lifecycle.state).toBe("failed");
+    expect(result.hasSnapshot).toBe(true);
+    expect(connectCalls).toEqual([
+      {
+        state: current.sandboxState,
+        options: { lightweight: true, resume: false, createIfMissing: false },
       },
-      lastActivityAt: new Date(now - 5_000),
-      hibernateAfter: new Date(now + 10_000),
-      sandboxExpiresAt: new Date(now + 5 * 60_000),
-    };
+    ]);
+    expect(updates).toHaveLength(0);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
-
-  test("does not connect to a retired Modal volume or claim it is a snapshot", async () => {
-    const { GET } = await routeModulePromise;
-    const retained = {
-      type: "modal" as const,
-      volumeName: "legacy-volume",
-      expiresAt: Date.now() + 600_000,
-    };
-    sessionRecord.sandboxState = retained;
-    sessionRecord.snapshotUrl = null;
-    sessionRecord.lifecycleState = "active";
-    const response = await GET(
-      new Request("http://localhost/api/sandbox/reconnect?sessionId=session-1"),
-    );
-    const payload = await response.json();
-    expect(payload.status).toBe("no_sandbox");
-    expect(payload.hasSnapshot).toBe(false);
-    expect(updateCalls).toHaveLength(0);
-    expect(sessionRecord.sandboxState).toEqual(retained);
+  test.each(["410 gone", "404 not found", "timeout", "generic probe failure"])(
+    "unsuccessful probe is unverified: %s",
+    async (failure) => {
+      current.snapshotUrl = null;
+      probe = { success: false, stdout: "", stderr: failure };
+      const result = await (await get()).json();
+      expect(result.status).toBe("unverified");
+      expect(result.hasSnapshot).toBe(false);
+      expect(current.sandboxState.machineId).toBe("machine-1");
+      expect(updates).toHaveLength(0);
+    },
+  );
+  test("non-running exception and wrong machine are not connected", async () => {
+    connectError = new Error("Boxd sandbox is not running");
+    expect((await (await get()).json()).status).toBe("unverified");
+    connectError = undefined;
+    observedId = "other-machine";
+    expect((await (await get()).json()).status).toBe("unverified");
+    expect(updates).toHaveLength(0);
   });
-
-  test("recovers failed lifecycle state when reconnect succeeds", async () => {
-    const { GET } = await routeModulePromise;
-
-    const response = await GET(
-      new Request("http://localhost/api/sandbox/reconnect?sessionId=session-1"),
-    );
-    const payload = (await response.json()) as {
-      status: string;
-      hasSnapshot: boolean;
-      expiresAt?: number;
-      lifecycle: { state: string | null };
+  test("stale probe cannot republish removed machine", async () => {
+    afterProbe = () => {
+      current = {
+        ...current,
+        lifecycleVersion: 8,
+        sandboxState: { type: "boxd" },
+      };
     };
-
-    expect(response.ok).toBe(true);
-    expect(payload.status).toBe("connected");
-    expect(payload.hasSnapshot).toBe(false);
-    expect(payload.lifecycle.state).toBe("active");
-    expect(typeof payload.expiresAt).toBe("number");
-
-    expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0]?.sessionId).toBe("session-1");
-    expect(updateCalls[0]?.patch.lifecycleState).toBe("active");
-    expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
+    const result = await (await get()).json();
+    expect(result.status).toBe("unverified");
+    expect(result.lifecycleVersion).toBe(8);
+    expect(current.sandboxState).toEqual({ type: "boxd" });
+    expect(updates).toHaveLength(0);
   });
-
-  test("marks sandbox expired when the reconnect probe hits a 410", async () => {
-    const { GET } = await routeModulePromise;
-
-    probeResult = {
-      success: false,
-      stdout: "",
-      stderr: "Status code 410 is not ok",
+  test("replaced identity and owner loss are refused", async () => {
+    afterProbe = () => {
+      current = {
+        ...current,
+        sandboxState: { type: "boxd", machineId: "new-machine" },
+      };
     };
-
-    const response = await GET(
-      new Request("http://localhost/api/sandbox/reconnect?sessionId=session-1"),
-    );
-    const payload = (await response.json()) as {
-      status: string;
-      lifecycle: { state: string | null };
+    expect((await (await get()).json()).status).toBe("unverified");
+    afterProbe = () => {
+      current = { ...current, userId: "other" };
     };
-
-    expect(response.ok).toBe(true);
-    expect(payload.status).toBe("expired");
-    expect(payload.lifecycle.state).toBe("hibernated");
-
-    expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0]?.sessionId).toBe("session-1");
-    expect(updateCalls[0]?.patch.lifecycleState).toBe("hibernated");
-    expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
-    expect(updateCalls[0]?.patch.sandboxState).toEqual({
-      type: "boxd",
-      machineId: "entry-machine-1",
-    });
+    expect((await get()).status).toBe(404);
+    expect(updates).toHaveLength(0);
   });
-
-  test("retains a Boxd machine handle pending verified cleanup when the reconnect probe hits a 404", async () => {
-    const { GET } = await routeModulePromise;
-
-    sessionRecord.snapshotUrl = null;
-    sessionRecord.sandboxState = {
-      type: "boxd",
-      machineId: "entry-machine-1",
-    } as unknown as typeof sessionRecord.sandboxState;
-    probeResult = {
-      success: false,
-      stdout: "",
-      stderr: "Status code 404 is not ok",
-    };
-
-    const response = await GET(
-      new Request("http://localhost/api/sandbox/reconnect?sessionId=session-1"),
-    );
-    const payload = (await response.json()) as {
-      status: string;
-      hasSnapshot: boolean;
-      lifecycle: { state: string | null };
-    };
-
-    expect(response.ok).toBe(true);
-    expect(payload.status).toBe("expired");
-    expect(payload.hasSnapshot).toBe(true);
-    expect(payload.lifecycle.state).toBe("hibernated");
-
-    expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0]?.sessionId).toBe("session-1");
-    expect(updateCalls[0]?.patch.lifecycleState).toBe("hibernated");
-    expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
-    expect(updateCalls[0]?.patch.sandboxState).toEqual({
-      type: "boxd",
-      machineId: "entry-machine-1",
-    });
+  test.each([
+    "hibernating",
+    "migrating",
+    "provisioning",
+    "restoring",
+    "archived",
+  ])("busy lifecycle not probed: %s", async (lifecycleState) => {
+    current.lifecycleState = lifecycleState;
+    expect((await (await get()).json()).status).toBe("unverified");
+    expect(connectCalls).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+  test("name-only and active claim never connect; truly empty is no sandbox", async () => {
+    current.sandboxState = { type: "boxd", machineName: "retained-name" };
+    expect((await (await get()).json()).status).toBe("unverified");
+    current.sandboxState = { type: "boxd" };
+    current.sandboxProvisioningRunId = "pending";
+    expect((await (await get()).json()).status).toBe("unverified");
+    current.sandboxProvisioningRunId = null;
+    expect((await (await get()).json()).status).toBe("no_sandbox");
+    expect(connectCalls).toHaveLength(0);
+    expect(updates).toHaveLength(0);
+  });
+  test("retired Modal volume remains untouched", async () => {
+    current.sandboxState = { type: "modal", volumeName: "legacy" };
+    current.snapshotUrl = null;
+    const result = await (await get()).json();
+    expect(result.status).toBe("no_sandbox");
+    expect(result.hasSnapshot).toBe(false);
+    expect(connectCalls).toHaveLength(0);
+    expect(updates).toHaveLength(0);
   });
 });

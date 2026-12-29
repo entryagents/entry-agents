@@ -199,6 +199,7 @@ export async function POST(req: Request) {
       currentBranch: repoUrl ? branch : undefined,
       mode: activeProviderId === "boxd" ? "workspace" : activeProviderId,
       sandboxState: provisioned.sandboxState,
+      lifecycleVersion: provisioned.session.lifecycleVersion,
       timing: { readyMs },
     });
   } catch (error: unknown) {

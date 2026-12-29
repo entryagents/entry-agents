@@ -179,4 +179,21 @@ describe("/api/sandbox/status lifecycle safety net", () => {
     expect(updateCalls).toHaveLength(0);
     expect(kickCalls).toHaveLength(0);
   });
+  test("retained name-only Boxd record and actual backup are reported separately", async () => {
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineName: "legacy-name",
+      expiresAt: 0,
+    };
+    sessionRecord.snapshotUrl = "archive";
+    const result = await (
+      await (await routeModulePromise).GET(
+        new Request("http://localhost/api/sandbox/status?sessionId=session-1"),
+      )
+    ).json();
+    expect(result.status).toBe("no_sandbox");
+    expect(result.boxdReferenceRetained).toBe(true);
+    expect(result.workspaceBackup.verification).toBe("legacy");
+    expect(updateCalls).toHaveLength(0);
+  });
 });
