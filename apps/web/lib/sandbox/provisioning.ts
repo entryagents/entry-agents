@@ -76,9 +76,11 @@ import {
 } from "@/lib/sandbox/lifecycle";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
 import {
+  checkRecordedR2Archive,
   isR2SnapshotUrl,
   restoreSandboxWorkspaceFromR2,
 } from "@/lib/sandbox/r2-sandbox-io";
+import { requireRecordedArchive } from "./recorded-archive-restore";
 import { isSandboxActive, isSandboxState } from "@/lib/sandbox/utils";
 import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
 import { eq } from "drizzle-orm";
@@ -547,6 +549,17 @@ export async function provisionSessionSandbox(params: {
       getSandboxRuntimeHandle(session.sandboxState) === null);
 
   if (needsFreshDedicatedVm) {
+    if (restorableR2SnapshotUrl) {
+      await requireRecordedArchive(
+        () =>
+          checkRecordedR2Archive({
+            snapshotUrl: restorableR2SnapshotUrl,
+            expectedUserId: session.userId,
+            expectedBytes: session.snapshotSizeBytes,
+          }),
+        (result) => result.available,
+      );
+    }
     const freshState = await buildSandboxState(
       session,
       reuseDecision.mode === "detach-and-provision-fresh" ? null : undefined,
@@ -646,23 +659,15 @@ export async function provisionSessionSandbox(params: {
       !reusedExistingWorkspace &&
       (didSetupWorkspace || needsFreshDedicatedVm)
     ) {
-      const restoreResult = await restoreSandboxWorkspaceFromR2({
-        sandbox,
-        snapshotUrl: effectiveR2SnapshotUrl,
-        expectedUserId: session.userId,
-      }).catch((restoreErr) => {
-        console.warn(
-          `[sandbox] Failed to restore R2 workspace ${effectiveR2SnapshotUrl} for session ${session.id}:`,
-          restoreErr instanceof Error ? restoreErr.message : restoreErr,
-        );
-        if (effectiveR2SnapshotUrl?.includes("/verified/")) throw restoreErr;
-        return { restored: false, bytes: 0 };
-      });
-      if (
-        effectiveR2SnapshotUrl.includes("/verified/") &&
-        !restoreResult.restored
-      )
-        throw new Error("Verified workspace archive could not be restored");
+      const restore = () =>
+        restoreSandboxWorkspaceFromR2({
+          sandbox,
+          snapshotUrl: effectiveR2SnapshotUrl!,
+          expectedUserId: session.userId,
+        });
+      const restoreResult = restorableR2SnapshotUrl
+        ? await requireRecordedArchive(restore, (result) => result.restored)
+        : await restore().catch(() => ({ restored: false, bytes: 0 }));
       restoredFromR2 = restoreResult.restored;
     }
 

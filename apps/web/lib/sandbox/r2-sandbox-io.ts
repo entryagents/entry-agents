@@ -115,6 +115,38 @@ export async function saveSandboxWorkspaceToR2(params: {
   };
 }
 
+/** A recorded archive must exist before admission can allocate a replacement
+ * VM. HEAD is an availability check only; restore still verifies the bytes. */
+export async function checkRecordedR2Archive(params: {
+  snapshotUrl: string;
+  expectedUserId: string;
+  expectedBytes?: number | null;
+}): Promise<{ available: boolean }> {
+  const config = getR2Config();
+  if (!config || !isR2SnapshotUrl(params.snapshotUrl))
+    return { available: false };
+  const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
+  const safeExpectedUser = params.expectedUserId.replace(
+    /[^a-zA-Z0-9_-]/g,
+    "_",
+  );
+  if (!key.startsWith(`workspaces/${safeExpectedUser}/`))
+    return { available: false };
+  const verified = params.snapshotUrl.includes("/verified/");
+  if (verified && !/#sha256=[a-f0-9]{64}$/.test(params.snapshotUrl))
+    return { available: false };
+  const head = await r2HeadObject(config, key);
+  return {
+    available:
+      head.exists &&
+      Number.isSafeInteger(head.bytes) &&
+      head.bytes > 0 &&
+      (!verified ||
+        (Number.isSafeInteger(params.expectedBytes) &&
+          head.bytes === params.expectedBytes)),
+  };
+}
+
 /**
  * Streams a workspace tarball directly from Cloudflare R2 into the Boxd VM
  * using a 10-minute presigned GET URL and extracts it into `workingDirectory`.
@@ -143,7 +175,7 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   }
 
   const head = await r2HeadObject(config, key);
-  if (!head.exists || head.bytes === 0) {
+  if (!head.exists || !Number.isSafeInteger(head.bytes) || head.bytes <= 0) {
     return { restored: false, bytes: 0 };
   }
 
