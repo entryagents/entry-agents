@@ -124,6 +124,48 @@ describe("Snap shadow admission, privacy and provider receipt", () => {
       false,
     );
   });
+  test("real Snap confidence and selected probability are separately calibrated", () => {
+    // Synthetic review/complex diagnostic returned these distinct values.
+    const review = receipt("review", "complex");
+    const realChoice = {
+      ...review.answers.complexity,
+      confidence: 0.9117504060268402,
+      probabilities: {
+        routine: 0.013509051874279976,
+        complex: 0.9411669373512268,
+        uncertain: 0.04532402753829956,
+      },
+    };
+    const result = (choice: typeof realChoice) =>
+      parseSnapResponse({
+        ...review,
+        answers: { ...review.answers, complexity: choice },
+      });
+    expect(result(realChoice)).toEqual({
+      family: "review",
+      complexity: "complex",
+    });
+    expect(result({ ...realChoice, confidence: 0.69 })).toBeNull();
+    expect(
+      result({
+        ...realChoice,
+        confidence: 0.9,
+        probabilities: { routine: 0.2, complex: 0.69, uncertain: 0.11 },
+      }),
+    ).toBeNull();
+    expect(
+      result({
+        ...realChoice,
+        probabilities: { routine: 0.8, complex: 0.1, uncertain: 0.1 },
+      }),
+    ).toBeNull();
+    expect(
+      result({
+        ...realChoice,
+        probabilities: { routine: 0.01, complex: 0.8, uncertain: 0.01 },
+      }),
+    ).toBeNull();
+  });
   test("strict mocked native shape; malformed, ambiguous or expensive receipts fall back", () => {
     expect(parseSnapResponse(receipt())).toEqual(labels);
     const good = receipt();
