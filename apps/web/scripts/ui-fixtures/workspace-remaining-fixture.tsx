@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
 import type { DevServerControls } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-dev-server";
@@ -177,7 +178,8 @@ export function installWorkspaceRemainingFixture(
     },
     { preconnect: () => {} },
   );
-  const canRun = state !== "offline";
+  const local = state.startsWith("compact-local-");
+  const canRun = state !== "offline" && state !== "compact-local-unstarted";
   const devServer: DevServerControls = {
     state: canRun
       ? {
@@ -192,39 +194,69 @@ export function installWorkspaceRemainingFixture(
     handleStopAction: async () => record("unexpected-dev-stop"),
   };
   return function RemainingFixture() {
+    const [mode, setMode] = useState(state);
+    useEffect(() => {
+      if (local) Object.assign(window, { fixtureCompactLocalState: setMode });
+    }, []);
+
     const panelProps: WorkspacePanelProps = {
       ...props,
       session: {
         ...props.session,
-        repoName:
-          state === "terminal-ime"
+        repoName: local
+          ? null
+          : mode === "terminal-ime"
             ? "a-repository-with-an-extremely-long-name-that-needs-a-compact-prompt"
             : "fixture-repo",
-        repoOwner: "fixture-owner",
+        repoOwner: local ? null : "fixture-owner",
+        ...(local ? { cloneUrl: null, branch: null } : {}),
       },
-      messages: state === "tasks-empty" ? [] : todosMessages,
+      messages: mode === "tasks-empty" || local ? [] : todosMessages,
+      hasRepo: local ? false : props.hasRepo,
+      onCreateRepoClick: local
+        ? () => record("connect-repo")
+        : props.onCreateRepoClick,
+      refreshDiff: local
+        ? async () => {
+            record("refresh-diff");
+          }
+        : props.refreshDiff,
       contextMessages: [],
       hasSandbox: canRun,
       diffIsStale:
-        state === "offline" ||
-        state === "diff-stale" ||
-        state === "diff-stale-empty",
+        mode === "offline" ||
+        mode === "diff-stale" ||
+        mode === "diff-stale-empty" ||
+        mode === "compact-local-stale",
       diffCachedAt:
-        state === "offline" || state === "diff-stale"
+        mode === "offline" || mode === "diff-stale"
           ? new Date("2026-01-01T00:00:00Z")
           : null,
-      diffError: state === "diff-error" ? "Fixture refresh unavailable" : null,
-      diffLoading: state === "diff-loading",
+      diffError:
+        mode === "diff-error" || mode === "compact-local-error"
+          ? "Fixture refresh unavailable"
+          : null,
+      diffLoading: mode === "diff-loading" || mode === "compact-local-loading",
       diffFiles:
-        state === "diff-clean" || state === "diff-stale-empty"
+        mode === "diff-clean" ||
+        mode === "diff-stale-empty" ||
+        (local &&
+          ![
+            "compact-local-loading",
+            "compact-local-error",
+            "compact-local-changed",
+          ].includes(mode))
           ? []
-          : state === "diff-error" || state === "diff-loading"
+          : mode === "diff-error" ||
+              mode === "diff-loading" ||
+              mode === "compact-local-error" ||
+              mode === "compact-local-loading"
             ? null
             : props.diffFiles,
-      hasDiff: state !== "diff-error" && state !== "diff-loading",
+      hasDiff: mode !== "diff-error" && mode !== "diff-loading",
 
-      files: state === "loading" || state === "offline" ? [] : files,
-      filesLoading: state === "loading",
+      files: mode === "loading" || mode === "offline" ? [] : files,
+      filesLoading: mode === "loading",
       devServer,
       onMentionInChat: (mention) => record("mention", mention),
       refreshFiles: () => record("refresh-files"),

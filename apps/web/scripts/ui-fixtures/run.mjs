@@ -11,6 +11,9 @@ const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
 const newSaveBaseline = process.argv.includes("--new-save-baseline");
+const workspaceCompactBaseline = process.argv.includes(
+  "--workspace-compact-baseline",
+);
 const managedParityBaseline = process.argv.includes(
   "--managed-parity-baseline",
 );
@@ -2618,6 +2621,142 @@ const extraWorkViewports = [
     panelWidth: "100%",
   },
 ];
+async function workspaceCompactCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('.rail-head [role=tab]')");
+  if (
+    !(await page.evaluate(
+      "Boolean(document.querySelector('#rail-pane-review[data-active]'))",
+    ))
+  ) {
+    await activate(
+      page,
+      "document.querySelector('.rail-tablist [data-tab=\"review\"]')",
+    );
+  }
+  await page.wait(
+    "document.querySelector('#rail-pane-review[data-active] .rail-col')",
+  );
+  const isEmptyClean = [
+    "compact-local-clean",
+    "compact-local-unstarted",
+  ].includes(state);
+  const snap =
+    await page.evaluate(`(()=>{const pane=document.querySelector('#rail-pane-review[data-active]'),bar=pane.querySelector('.ch-bar'),b=bar?.getBoundingClientRect(),head=document.querySelector('.rail-head').getBoundingClientRect(); const all=[...pane.querySelectorAll('button')].filter(x=>x.querySelector('.lucide-github')&&x.getBoundingClientRect().height);
+    return {text:pane.innerText,branch:bar?.querySelector('.ch-branch')?.innerText??null,connect:all.map(x=>({name:x.getAttribute('aria-label')||x.innerText,toolbar:bar?.contains(x)??false,width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height})),barHeight:b?.height??0,barWidth:b?.width??0,barScroll:bar?.scrollWidth??0,headHeight:head.height,overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.ok(
+    !snap.overflow && snap.barScroll <= snap.barWidth + 1,
+    "Workspace chrome contained",
+  );
+  if (workspaceCompactBaseline) {
+    equal(
+      snap.branch,
+      "Edited in this session",
+      "Baseline misleading local label",
+    );
+    equal(
+      snap.connect.length,
+      isEmptyClean ? 2 : 1,
+      "Baseline duplicate Connect action",
+    );
+    if (viewport.mobile)
+      equal(snap.connect[0].name, "", "Baseline icon-only button unnamed");
+  } else {
+    equal(
+      snap.branch,
+      isEmptyClean ? null : "Workspace",
+      "Compact truthful local label only when useful",
+    );
+    equal(
+      snap.barHeight,
+      isEmptyClean ? 0 : 40,
+      "No redundant secondary header in settled local empty state",
+    );
+    equal(snap.connect.length, 1, "Exactly one Connect action when supported");
+    equal(
+      snap.connect[0].name,
+      "Connect GitHub",
+      "Connect action named on all viewports",
+    );
+    equal(
+      snap.connect[0].toolbar,
+      !isEmptyClean,
+      "Center action only for clean/initial empty state",
+    );
+  }
+  if (state === "compact-local-stale")
+    assert.ok(
+      snap.text.includes("No changes in last known diff") &&
+        snap.text.includes("Could not verify current workspace changes."),
+    );
+  if (state === "compact-local-error")
+    assert.ok(
+      snap.text.includes("Changes unavailable") &&
+        snap.text.includes("Could not verify current workspace changes."),
+    );
+  if (state === "compact-local-loading")
+    assert.ok(snap.text.includes("Loading changes"));
+  if (state === "compact-local-clean")
+    assert.ok(snap.text.includes("No local changes"));
+  if (state === "compact-local-unstarted")
+    assert.ok(snap.text.includes("No changes yet"));
+  {
+    const target = isEmptyClean
+      ? "document.querySelector('#rail-pane-review[data-active] .rail-empty button:has(.lucide-github)')"
+      : "document.querySelector('#rail-pane-review[data-active] .ch-bar button:has(.lucide-github)')";
+    await activate(page, target);
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='connect-repo').length",
+      ),
+      1,
+      "Connect click invokes existing callback once",
+    );
+  }
+  if (
+    [
+      "compact-local-clean",
+      "compact-local-stale",
+      "compact-local-error",
+    ].includes(state)
+  ) {
+    await activate(
+      page,
+      "[...document.querySelectorAll('#rail-pane-review[data-active] button')].find(b=>b.innerText==='Refresh changes')",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='refresh-diff').length",
+      ),
+      1,
+      "Refresh still available",
+    );
+  }
+  if (!workspaceCompactBaseline && state === "compact-local-clean") {
+    const center =
+      "document.querySelector('#rail-pane-review[data-active] .rail-empty button[aria-label=\"Connect GitHub\"]')";
+    const toolbar =
+      "document.querySelector('#rail-pane-review[data-active] .ch-bar button[aria-label=\"Connect GitHub\"]')";
+    await page.evaluate(
+      `(${center}).focus();window.fixtureCompactLocalState("compact-local-changed")`,
+    );
+    await page.wait(
+      `Boolean(${toolbar})&&document.activeElement===(${toolbar})`,
+    );
+    await page.evaluate(
+      'window.fixtureCompactLocalState("compact-local-clean")',
+    );
+    await page.wait(`Boolean(${center})&&document.activeElement===(${center})`);
+    const tab = "document.querySelector('.rail-tablist [data-tab=\"review\"]')";
+    await page.evaluate(
+      `(${tab}).focus();window.fixtureCompactLocalState("compact-local-changed")`,
+    );
+    await page.wait(`Boolean(${toolbar})&&document.activeElement===(${tab})`);
+    snap.focusTransfer = "both directions, no focus theft";
+  }
+  await capture(page, name);
+  return snap;
+}
 async function workspaceExtraCheck(page, viewport, theme, state, name) {
   const labels = {
     review: "Changes",
@@ -4264,6 +4403,24 @@ try {
         "switch-model",
         contextSwitchCheck,
       );
+  for (const viewport of extraWorkViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "compact-local-clean",
+        "compact-local-unstarted",
+        "compact-local-changed",
+        "compact-local-stale",
+        "compact-local-error",
+        "compact-local-loading",
+      ])
+        await runCase(
+          origin,
+          "workspace-extra",
+          viewport,
+          theme,
+          state,
+          workspaceCompactCheck,
+        );
   for (const viewport of extraWorkViewports)
     for (const theme of ["light", "dark"]) {
       for (const state of [
