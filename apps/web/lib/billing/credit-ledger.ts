@@ -84,6 +84,11 @@ export async function getUserBillingState(
           planGrantBalanceCents: 0,
           billingSubscriptionCode: null,
           billingCycleAnchor: null,
+          billingAnchorAt: new Date(),
+          currentPeriodStart: null,
+          currentPeriodEnd: null,
+          subscriptionStatus: null,
+          cancelAtPeriodEnd: false,
         })
         .where(eq(users.id, userId))
         .returning(selection);
@@ -1032,10 +1037,12 @@ export async function downgradeToFreeOnSubscriptionEnd(
         plan: "free",
         billingSubscriptionCode: null,
         billingCycleAnchor: null,
+        billingAnchorAt: new Date(),
+        currentPeriodStart: null,
+        currentPeriodEnd: null,
         planGrantBalanceCents: 0,
-        ...(opts?.markCanceled
-          ? { subscriptionStatus: "canceled", cancelAtPeriodEnd: false }
-          : {}),
+        subscriptionStatus: opts?.markCanceled ? "canceled" : null,
+        cancelAtPeriodEnd: false,
       })
       .where(eq(users.id, row.id));
     return { downgraded: true, userId: row.id };
@@ -1192,6 +1199,11 @@ export async function getUserBillingReceipt(userId: string) {
           planGrantBalanceCents: 0,
           billingSubscriptionCode: null,
           billingCycleAnchor: null,
+          billingAnchorAt: new Date(),
+          currentPeriodStart: null,
+          currentPeriodEnd: null,
+          subscriptionStatus: null,
+          cancelAtPeriodEnd: false,
         })
         .where(eq(users.id, userId));
     }
