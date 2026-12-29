@@ -14,3 +14,11 @@ export function filterInteractiveHistory<
           : session.status === "archived")),
   );
 }
+
+/** The archive entry must remain reachable even with no active standalone chats. */
+export function shouldShowStandaloneHistory(
+  standaloneCount: number,
+  archivedCount: number,
+): boolean {
+  return standaloneCount > 0 || archivedCount > 0;
+}
