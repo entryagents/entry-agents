@@ -207,8 +207,8 @@ describe("1,000 distinct matrix scenarios: task capabilities × budget × admiss
           const candidate = live("small", null);
           const b = evidence(baseline, task, 1000);
           const c = evidence(candidate, task, 50);
-          // The baseline's verified warm cache makes it cheap, unless a candidate
-          // has independently measured equivalent quality/cost.
+          // The matching baseline cache identity is not proof of a hit. A candidate
+          // must win even against the optimistic baseline estimate.
           if (scenario === 1) candidate.eligible = false;
           if (scenario === 2) c.verifiedSuccesses = 70;
           if (scenario === 3) c.routeIdentity = "different-provider";
@@ -231,10 +231,9 @@ describe("1,000 distinct matrix scenarios: task capabilities × budget × admiss
             providerRemainingMicros: budget,
             nowMs,
           });
-          // Budget below $0.000115 cannot even support the baseline's conservative
-          // expected warm cost, so the existing route remains the only observation.
+          // Budget checks use the baseline's cold cost, not speculative savings.
           expect(actual.modelId).toBe(
-            scenario === 0 && budget >= 1000 ? "small" : "frontier",
+            scenario === 0 && budget >= 2000 ? "small" : "frontier",
           );
         });
       }
@@ -349,4 +348,294 @@ test("current credit multiplier and pre-turn window budget stay exact and separa
   expect(
     rankShadowCandidate({ ...input, userRemainingMicros: 1000 }).modelId,
   ).toBe("small");
+});
+
+test("cache probability uncertainty retains baseline when plausible reuse flips rank", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", "exact-prefix");
+  const b = evidence(baseline, labels, 60000);
+  const c = {
+    ...evidence(candidate, labels, 200000),
+    warmProviderMicros: 38000,
+    warmUserMicros: 38000,
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  // 100% assumed warm would forecast $0.038; at 80% probability
+  // it is $0.0704, more than the alternative's fully cold $0.060.
+  expect(200000 * 0.2 + 38000 * 0.8).toBe(70400);
+  const withReuse = (
+    verifiedWarmAttempts: number,
+    comparableAttempts = 1000,
+    measuredAtMs = nowMs - 1,
+  ) =>
+    rankShadowCandidate({
+      ...input,
+      evidence: [
+        b,
+        {
+          ...c,
+          cacheReuse: {
+            measuredAtMs,
+            comparableAttempts,
+            verifiedWarmAttempts,
+          },
+        },
+      ],
+    }).modelId;
+  expect(rankShadowCandidate(input).modelId).toBe("baseline");
+  expect(withReuse(800)).toBe("baseline");
+  expect(withReuse(870, 1000)).toBe("baseline");
+  expect(withReuse(999)).toBe("candidate");
+  expect(withReuse(29, 29)).toBe("baseline");
+  expect(withReuse(1001)).toBe("baseline");
+  expect(withReuse(999, 1000, nowMs - 3600001)).toBe("baseline");
+  expect(withReuse(999, 1000, nowMs + 1)).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      liveModels: [baseline, { ...candidate, cacheIdentity: "new-prefix" }],
+      evidence: [
+        b,
+        {
+          ...c,
+          cacheReuse: {
+            measuredAtMs: nowMs - 1,
+            comparableAttempts: 1000,
+            verifiedWarmAttempts: 999,
+          },
+        },
+      ],
+    }).modelId,
+  ).toBe("baseline");
+});
+
+test("verified cold route can win without any cached tokens; sparse quality cannot", () => {
+  const baseline = live("baseline", "exact-prefix");
+  const candidate = live("candidate", null);
+  const b = {
+    ...evidence(baseline, labels, 200000),
+    warmProviderMicros: 90000,
+  };
+  const c = evidence(candidate, labels, 60000);
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe("candidate");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, trials: 0, verifiedSuccesses: 0 }],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, trials: 29, verifiedSuccesses: 29 }],
+    }).modelId,
+  ).toBe("baseline");
+});
+
+test("cache expectation never expands hard budget estimates", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", "exact-prefix");
+  const b = evidence(baseline, labels, 30000);
+  const c = {
+    ...evidence(candidate, labels, 200000),
+    warmProviderMicros: 1000,
+    warmUserMicros: 1000,
+    cacheReuse: {
+      measuredAtMs: nowMs - 1,
+      comparableAttempts: 1000,
+      verifiedWarmAttempts: 999,
+    },
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe("candidate");
+  expect(
+    rankShadowCandidate({ ...input, providerRemainingMicros: 100000 }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({ ...input, userRemainingMicros: 100000 }).modelId,
+  ).toBe("baseline");
+});
+
+test("invalid, duplicate or partial cost evidence cannot manufacture warmth", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", "exact-prefix");
+  const b = evidence(baseline, labels, 60000);
+  const c = {
+    ...evidence(candidate, labels, 200000),
+    warmProviderMicros: 38000,
+    warmUserMicros: 38000,
+    cacheReuse: {
+      measuredAtMs: nowMs - 1,
+      comparableAttempts: 1000,
+      verifiedWarmAttempts: 999,
+    },
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe("candidate");
+  for (const invalid of [NaN, Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const field of [
+      "coldProviderMicros",
+      "coldUserMicros",
+      "warmProviderMicros",
+      "warmUserMicros",
+    ] as const) {
+      expect(
+        rankShadowCandidate({
+          ...input,
+          evidence: [b, { ...c, [field]: invalid }],
+        }).modelId,
+      ).toBe("baseline");
+    }
+  }
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, warmProviderMicros: null }],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, warmUserMicros: null }],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, c, c],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, b, c],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      liveModels: [baseline, candidate, candidate],
+    }).modelId,
+  ).toBe("baseline");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      liveModels: [baseline, { ...candidate, cacheIdentity: "" }],
+      evidence: [b, { ...c, cacheIdentity: "" }],
+    }).modelId,
+  ).toBe("baseline");
+});
+
+test("forecast intervals remain ordered for cache writes that cost more and near ties", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", "exact-prefix");
+  const b = evidence(baseline, labels, 60000);
+  const c = {
+    ...evidence(candidate, labels, 38000),
+    warmProviderMicros: 200000,
+    warmUserMicros: 200000,
+    cacheReuse: {
+      measuredAtMs: nowMs - 1,
+      comparableAttempts: 1000,
+      verifiedWarmAttempts: 0,
+    },
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe("candidate");
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [
+        b,
+        { ...c, cacheReuse: { ...c.cacheReuse, verifiedWarmAttempts: 999 } },
+      ],
+    }).modelId,
+  ).toBe("baseline");
+  const coldCandidate = { ...candidate, cacheIdentity: null };
+  const large = 4_000_000_000_000_000;
+  const largeInput = {
+    ...input,
+    liveModels: [baseline, coldCandidate],
+    evidence: [
+      evidence(baseline, labels, large),
+      evidence(coldCandidate, labels, large - 1),
+    ],
+    userRemainingMicros: Number.MAX_SAFE_INTEGER,
+    providerRemainingMicros: Number.MAX_SAFE_INTEGER,
+  };
+  expect(rankShadowCandidate(largeInput).modelId).toBe("baseline");
+});
+
+test("duplicate route aliases and partial expensive warm costs cannot hide risk", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", "exact-prefix");
+  const b = evidence(baseline, labels, 60000);
+  const c = {
+    ...evidence(candidate, labels, 10000),
+    warmProviderMicros: 200000,
+    warmUserMicros: null,
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1000000,
+    providerRemainingMicros: 1000000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe("baseline");
+  const coldOnly = { ...c, warmProviderMicros: null };
+  expect(
+    rankShadowCandidate({ ...input, evidence: [b, coldOnly] }).modelId,
+  ).toBe("candidate");
+  const alias = { ...candidate, routeIdentity: baseline.routeIdentity };
+  expect(
+    rankShadowCandidate({
+      ...input,
+      liveModels: [baseline, alias],
+      evidence: [b, { ...coldOnly, routeIdentity: baseline.routeIdentity }],
+    }).modelId,
+  ).toBe("baseline");
 });
