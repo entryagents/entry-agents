@@ -763,10 +763,18 @@ export async function provisionSessionSandbox(params: {
       );
     });
 
-    kickSandboxLifecycleWorkflow({
-      sessionId: params.sessionId,
-      reason: "sandbox-created",
-    });
+    try {
+      await kickSandboxLifecycleWorkflow({
+        sessionId: params.sessionId,
+        reason: "sandbox-created",
+      });
+    } catch {
+      // The workspace mutation already succeeded. Scheduling uncertainty is
+      // not allocation/restore failure, and must not trigger provider retry.
+      console.warn(
+        "[Lifecycle] Workspace updated but lifecycle scheduling unconfirmed.",
+      );
+    }
 
     return {
       sandbox,

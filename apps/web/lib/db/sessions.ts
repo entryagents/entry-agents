@@ -667,16 +667,49 @@ export async function updateSessionIfNotArchived(
  * Atomically claims the session lifecycle lease when no run is currently
  * recorded. Returns true when the claim succeeds.
  */
+export type BoxdLifecycleClaimScope = {
+  userId: string;
+  machineId: string;
+  lifecycleVersion: number;
+};
 export async function claimSessionLifecycleRunId(
   sessionId: string,
   runId: string,
+  boxdScope?: BoxdLifecycleClaimScope,
 ) {
   const [updated] = await db
     .update(sessions)
     .set({ lifecycleRunId: runId, updatedAt: new Date() })
-    .where(and(eq(sessions.id, sessionId), isNull(sessions.lifecycleRunId)))
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        isNull(sessions.lifecycleRunId),
+        boxdScope
+          ? and(
+              eq(sessions.userId, boxdScope.userId),
+              ne(sessions.status, "archived"),
+              eq(sessions.lifecycleState, "active"),
+              eq(sessions.lifecycleVersion, boxdScope.lifecycleVersion),
+              sql`${sessions.sandboxState}->>'type'='boxd'`,
+              sql`${sessions.sandboxState}->>'machineId'=${boxdScope.machineId}`,
+            )
+          : undefined,
+      ),
+    )
     .returning({ id: sessions.id });
 
+  return Boolean(updated);
+}
+
+export async function clearSessionLifecycleRunIdIfOwned(
+  sessionId: string,
+  runId: string,
+): Promise<boolean> {
+  const [updated] = await db
+    .update(sessions)
+    .set({ lifecycleRunId: null, updatedAt: new Date() })
+    .where(and(eq(sessions.id, sessionId), eq(sessions.lifecycleRunId, runId)))
+    .returning({ id: sessions.id });
   return Boolean(updated);
 }
 

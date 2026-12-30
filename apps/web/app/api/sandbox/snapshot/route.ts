@@ -388,10 +388,18 @@ export async function PUT(req: Request) {
       ...buildActiveLifecycleUpdate(restoredState),
     });
 
-    kickSandboxLifecycleWorkflow({
-      sessionId,
-      reason: "snapshot-restored",
-    });
+    try {
+      await kickSandboxLifecycleWorkflow({
+        sessionId,
+        reason: "snapshot-restored",
+      });
+    } catch {
+      // The workspace mutation already succeeded. Scheduling uncertainty is
+      // not allocation/restore failure, and must not trigger provider retry.
+      console.warn(
+        "[Lifecycle] Workspace updated but lifecycle scheduling unconfirmed.",
+      );
+    }
 
     const restoredSandboxName =
       getResumableSandboxName(restoredState) ?? "unknown";

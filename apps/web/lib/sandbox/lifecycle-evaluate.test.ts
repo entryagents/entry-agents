@@ -6,6 +6,9 @@ mock.module("server-only", () => ({}));
 
 interface TestSessionRecord {
   id: string;
+  userId?: string;
+  lifecycleRunId?: string | null;
+  lifecycleVersion?: number;
   status: "running" | "completed" | "failed" | "archived";
   lifecycleState:
     | "provisioning"
@@ -72,6 +75,21 @@ mock.module("@entry-agents/sandbox", () => ({
   connectSandbox: spies.connectSandbox,
 }));
 
+mock.module("@/lib/billing/credit-ledger", () => ({
+  getUserBillingState: async () => {
+    throw new Error("fixture billing not configured");
+  },
+}));
+mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => false }));
+mock.module("@/lib/billing/sandbox-policy-store", () => ({
+  getSandboxPolicyConfig: async () => ({}),
+}));
+mock.module("@/lib/billing/sandbox-metering", () => ({
+  evaluateTieredIdleDestroy: () => [],
+}));
+mock.module("@/lib/billing/sandbox-overflow-ledger", () => ({
+  getUserSandboxUsageSummary: async () => ({}),
+}));
 const { evaluateSandboxLifecycle } = await import("./lifecycle");
 
 function makeDueSession(): TestSessionRecord {
@@ -126,7 +144,9 @@ describe("evaluateSandboxLifecycle", () => {
       "status-check-overdue",
     );
     expect(result).toEqual({ action: "skipped", reason: "workspace-busy" });
-    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1");
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+      expectedMachineId: "machine-session-1",
+    });
     expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(spies.updateSession).not.toHaveBeenCalled();
   });
@@ -159,6 +179,54 @@ describe("evaluateSandboxLifecycle", () => {
     expect(spies.updateSession).not.toHaveBeenCalled();
   });
 
+  test("scoped evaluator rejects a replacement reread before cleanup", async () => {
+    sessionRecord = {
+      ...sessionRecord!,
+      userId: "owner",
+      lifecycleRunId: "lifecycle-boxd-v2:fixture",
+      lifecycleVersion: 5,
+      sandboxState: {
+        ...sessionRecord!.sandboxState,
+        machineId: "replacement",
+      },
+    };
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue", {
+        userId: "owner",
+        machineId: "machine-session-1",
+        lifecycleVersion: 5,
+        runId: "lifecycle-boxd-v2:fixture",
+      }),
+    ).toEqual({ action: "skipped", reason: "workspace-replaced" });
+    expect(spies.cleanupBoxdWorkspace).not.toHaveBeenCalled();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+  });
+  test("scoped evaluator passes exact reread machine, owner, lease and version to cleanup", async () => {
+    sessionRecord = {
+      ...sessionRecord!,
+      userId: "owner",
+      lifecycleRunId: "lifecycle-boxd-v2:fixture",
+      lifecycleVersion: 6,
+    };
+    // Avoid unneeded DB metering in this local fixture when user fields are set.
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue", {
+        userId: "owner",
+        machineId: "machine-session-1",
+        lifecycleVersion: 5,
+        runId: "lifecycle-boxd-v2:fixture",
+      }),
+    ).toEqual({ action: "hibernated" });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+      expectedMachineId: "machine-session-1",
+      expectedLifecycle: {
+        userId: "owner",
+        runId: "lifecycle-boxd-v2:fixture",
+        lifecycleVersion: 6,
+      },
+    });
+  });
   test("not-due Boxd workspace does not begin cleanup", async () => {
     sessionRecord = {
       ...sessionRecord!,
@@ -173,7 +241,9 @@ describe("evaluateSandboxLifecycle", () => {
     expect(
       await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
     ).toEqual({ action: "hibernated" });
-    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1");
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+      expectedMachineId: "machine-session-1",
+    });
     expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(spies.updateSession).not.toHaveBeenCalled();
   });
