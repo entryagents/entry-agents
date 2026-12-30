@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { sanitizeInternalRedirect } from "@/lib/redirect-safety";
+import { resolveLoginDestination } from "@/lib/auth/login-routing";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { LoginShell } from "./login-shell";
 
@@ -31,10 +31,7 @@ export default async function LoginPage({
   searchParams: Promise<{ next?: string | string[] }>;
 }) {
   const params = await searchParams;
-  const nextParam = Array.isArray(params.next) ? params.next[0] : params.next;
-
-  // Only accept same-origin paths as the post-login destination.
-  const callbackUrl = sanitizeInternalRedirect(nextParam, "/chats");
+  const { callbackUrl, onboardNewUser } = resolveLoginDestination(params.next);
 
   const session = await getServerSession();
   if (session?.user) {
@@ -44,6 +41,10 @@ export default async function LoginPage({
   const isPricingReturn = callbackUrl.startsWith("/pricing");
 
   return (
-    <LoginShell callbackUrl={callbackUrl} isPricingReturn={isPricingReturn} />
+    <LoginShell
+      callbackUrl={callbackUrl}
+      isPricingReturn={isPricingReturn}
+      onboardNewUser={onboardNewUser}
+    />
   );
 }

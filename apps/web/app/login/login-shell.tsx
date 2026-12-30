@@ -10,9 +10,14 @@ import { BetaBadge } from "@/components/landing/logo";
 interface LoginShellProps {
   readonly callbackUrl: string;
   readonly isPricingReturn: boolean;
+  readonly onboardNewUser?: boolean;
 }
 
-export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
+export function LoginShell({
+  callbackUrl,
+  isPricingReturn,
+  onboardNewUser = false,
+}: LoginShellProps) {
   return (
     <main className="landing min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
       <div className="grid min-h-dvh lg:grid-cols-12">
@@ -68,18 +73,21 @@ export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
               <SignInButton
                 provider="vercel"
                 callbackUrl={callbackUrl}
+                onboardNewUser={onboardNewUser}
                 className="h-11 w-full cursor-pointer justify-center rounded-[10px] bg-(--l-btn-bg) text-sm font-medium text-(--l-btn-fg) transition-[opacity,transform] duration-150 hover:bg-(--l-btn-bg) hover:opacity-90 active:scale-[0.985]"
               />
               <SignInButton
                 provider="google"
                 variant="outline"
                 callbackUrl={callbackUrl}
+                onboardNewUser={onboardNewUser}
                 className="h-11 w-full cursor-pointer justify-center rounded-[10px] border-(--l-border) bg-(--l-surface) text-sm font-medium text-(--l-fg) transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface-2) active:scale-[0.985]"
               />
               <SignInButton
                 provider="github"
                 variant="outline"
                 callbackUrl={callbackUrl}
+                onboardNewUser={onboardNewUser}
                 className="h-11 w-full cursor-pointer justify-center rounded-[10px] border-(--l-border) bg-(--l-surface) text-sm font-medium text-(--l-fg) transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface-2) active:scale-[0.985]"
               />
             </div>
