@@ -5,6 +5,7 @@ import { useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { authClient } from "@/lib/auth/client";
+import { buildSocialSignInPayload } from "@/lib/auth/login-routing";
 
 function VercelIcon({ className }: { className?: string }) {
   return (
@@ -80,12 +81,14 @@ function resolveRedirectPath(value: string): string {
 
 type SignInButtonProps = {
   callbackUrl?: string;
+  onboardNewUser?: boolean;
   provider?: "vercel" | "github" | "google";
 } & Omit<ComponentProps<typeof Button>, "onClick">;
 
 export function SignInButton({
   callbackUrl,
   provider = "vercel",
+  onboardNewUser = false,
   disabled,
   ...props
 }: SignInButtonProps) {
@@ -101,10 +104,9 @@ export function SignInButton({
 
     setIsLoading(true);
     try {
-      const result = await authClient.signIn.social({
-        provider,
-        callbackURL: redirectPath,
-      });
+      const result = await authClient.signIn.social(
+        buildSocialSignInPayload(provider, redirectPath, onboardNewUser),
+      );
       if (result?.error) {
         toast.error(
           result.error.message || `Failed to sign in with ${provider}`,
