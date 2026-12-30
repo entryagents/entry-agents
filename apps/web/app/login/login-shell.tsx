@@ -62,7 +62,7 @@ export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
             <p className="mt-3 text-sm text-(--l-fg-2)">
               {isPricingReturn
                 ? "After sign-in you can review your selected one-time pass before proceeding to checkout."
-                : "Choose an account to sign in. GitHub and Vercel deployment connections can be configured separately."}
+                : "Sign in or create an account. Repository and deployment connections can be configured separately."}
             </p>
             <div className="mt-8 grid gap-2.5">
               <SignInButton
