@@ -1774,6 +1774,112 @@ export const autoDecisionObservations = pgTable(
   ],
 );
 
+// Admin-owned, explicit operational pilot consent. This is NOT consent
+// to model training and cannot be enabled by the routing workflow itself.
+export const snapPilotConsents = pgTable("snap_pilot_consents", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  revision: text("revision").notNull(),
+  enabled: boolean("enabled").notNull().default(false),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const snapSponsorBudgets = pgTable(
+  "snap_sponsor_budgets",
+  {
+    id: text("id").primaryKey(),
+    capMicros: integer("cap_micros").notNull(),
+    accountedMicros: integer("accounted_micros").notNull().default(0),
+    dispatchCount: integer("dispatch_count").notNull().default(0),
+  },
+  (t) => [
+    check(
+      "snap_sponsor_pilot_singleton",
+      sql`${t.id} = 'native-snap-shadow-v1'`,
+    ),
+    check(
+      "snap_sponsor_cap",
+      sql`${t.capMicros} BETWEEN 16000 AND 1000000 AND ${t.accountedMicros} BETWEEN 0 AND ${t.capMicros} AND ${t.dispatchCount} BETWEEN 0 AND 100`,
+    ),
+  ],
+);
+
+export const snapRuntimeDispatches = pgTable(
+  "snap_runtime_dispatches",
+  {
+    operationId: text("operation_id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    userMessageId: text("user_message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    assistantMessageId: text("assistant_message_id").notNull(),
+    originWorkflowRunId: text("origin_workflow_run_id").notNull(),
+    consentRevision: text("consent_revision").notNull(),
+    baselineModelId: text("baseline_model_id").notNull(),
+    requestBody: text("request_body"),
+    status: text("status", {
+      enum: ["dispatching", "unknown", "settled", "preflight_failed"],
+    }).notNull(),
+    receiptId: text("receipt_id"),
+    accountedMicros: integer("accounted_micros").notNull(),
+    inputTokens: integer("input_tokens"),
+    result:
+      jsonb("result").$type<
+        import("@/lib/model-routing/snap-runtime-receipt").SnapPilotReceipt
+      >(),
+    fallbackReason: text("fallback_reason", {
+      enum: [
+        "shadow_only",
+        "uncertain",
+        "invalid_or_low_confidence",
+        "transport_uncertain",
+        "preflight_unavailable",
+        "dispatch_unconfirmed",
+      ],
+    }).notNull(),
+    trainingEligible: boolean("training_eligible").notNull().default(false),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    expiresAt: timestamp("expires_at")
+      .notNull()
+      .default(sql`(now() + interval '30 days')`),
+  },
+  (t) => [
+    uniqueIndex("snap_dispatch_owner_turn_unique").on(
+      t.userId,
+      t.chatId,
+      t.userMessageId,
+    ),
+    uniqueIndex("snap_dispatch_receipt_unique").on(t.receiptId),
+    index("snap_dispatch_expiration_idx").on(t.expiresAt),
+    check(
+      "snap_dispatch_request_bound",
+      sql`octet_length(${t.requestBody}) <= 8192`,
+    ),
+    check("snap_dispatch_training_disabled", sql`NOT ${t.trainingEligible}`),
+    check(
+      "snap_dispatch_sponsor_bounds",
+      sql`${t.accountedMicros} BETWEEN 0 AND 16000`,
+    ),
+    check(
+      "snap_dispatch_receipt_shape",
+      sql`(
+    (${t.status} = 'settled' AND ${t.receiptId} IS NOT NULL AND ${t.inputTokens} IS NOT NULL AND ${t.inputTokens} BETWEEN 1 AND 393216 AND ${t.accountedMicros} > 0) OR
+    (${t.status} IN ('dispatching','unknown') AND ${t.receiptId} IS NULL AND ${t.inputTokens} IS NULL AND ${t.accountedMicros}=16000) OR
+    (${t.status} = 'preflight_failed' AND ${t.receiptId} IS NULL AND ${t.inputTokens} IS NULL AND ${t.accountedMicros}=0)
+  )`,
+    ),
+  ],
+);
+
 // Bounded, anomaly-only diagnostic events for chat streaming & UI glitches
 // (e.g. stream-divergence, message-rollback, stream-reconnect, snapshot-reconcile).
 // Server-side rate-capped per chat/run so it never floods the database.

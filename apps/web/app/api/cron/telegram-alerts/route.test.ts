@@ -9,6 +9,10 @@ const reap = mock(async () => ({
   legacyCleanupDisabled: true,
 }));
 const alerts = mock(async () => []);
+const pruneSnap = mock(async () => 4);
+mock.module("@/lib/model-routing/snap-runtime-store", () => ({
+  pruneExpiredSnapPilotData: pruneSnap,
+}));
 const pruneAuto = mock(async () => 3);
 mock.module("@/lib/model-routing/auto-observation-store", () => ({
   pruneExpiredAutoDecisions: pruneAuto,
@@ -59,6 +63,7 @@ describe("authenticated archived-reference reconciliation", () => {
       receiptSchedule,
       legacySchedule,
       pruneAuto,
+      pruneSnap,
     ])
       spy.mockClear();
   });
@@ -88,6 +93,8 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(legacySchedule).toHaveBeenCalledTimes(1);
     expect(result.legacyReferenceSettlementsScheduled).toBe(1);
     expect(result.expiredAutoDecisionsDeleted).toBe(3);
+    expect(result.expiredSnapPilotPayloadsCleared).toBe(4);
+    expect(pruneSnap).toHaveBeenCalledTimes(1);
     expect(pruneAuto).toHaveBeenCalledTimes(1);
     // Existing snapshot-retention path remains independent of this count.
     expect(reap).toHaveBeenCalledTimes(1);
@@ -108,6 +115,7 @@ describe("authenticated archived-reference reconciliation", () => {
     delete process.env.CRON_SECRET;
     expect((await GET(request())).status).toBe(500);
     expect(pruneAuto).not.toHaveBeenCalled();
+    expect(pruneSnap).not.toHaveBeenCalled();
     expect(count).not.toHaveBeenCalled();
     expect(stuck).not.toHaveBeenCalled();
     expect(kick).not.toHaveBeenCalled();

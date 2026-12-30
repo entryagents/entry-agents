@@ -237,7 +237,7 @@ const spies = {
 };
 
 let testSessionRecord: {
-  kind?: "automation" | "pr_review";
+  kind?: "interactive" | "automation" | "pr_review";
   id: string;
   userId: string;
   autoCommitPushOverride: boolean | null;
@@ -1198,7 +1198,145 @@ mock.module("@/lib/model-routing/auto-observation-store", () => ({
   recordAutoDecisionObservation: autoObservationWrites,
 }));
 
+const snapPilotConsent = mock(async (_userId: string) => true);
+const snapShadowCalls = mock(async (_turn: unknown, _state: unknown) => {});
+mock.module("@/lib/model-routing/snap-runtime-store", () => ({
+  getSnapPilotConsent: snapPilotConsent,
+}));
+mock.module("@/lib/model-routing/snap-runtime-service", () => ({
+  runSnapRuntimeShadow: snapShadowCalls,
+}));
+
 describe("runAgentWorkflow", () => {
+  test.each([
+    "off",
+    "admitted",
+    "legacy-disabled",
+    "no-consent",
+    "non-admin",
+    "wrong-owner",
+    "conflict",
+    "explicit",
+    "model-override",
+    "gateway-override",
+    "continuation",
+    "managed",
+    "failure",
+  ] as const)(
+    "actual native Snap pilot Workflow boundary: %s",
+    async (kind) => {
+      const names = [
+        "ENTRY_SNAP_RUNTIME_ENABLED",
+        "ENTRY_SNAP_RUNTIME_OWNER_ID",
+        "ENTRY_SNAP_RUNTIME_KEY",
+        "ENTRY_SNAP_RUNTIME_CAP_MICROS",
+        "ENTRY_SNAP_EVALUATION_KEY_FINGERPRINT",
+      ] as const;
+      const prior = Object.fromEntries(
+        names.map((name) => [name, process.env[name]]),
+      );
+      process.env.ENTRY_SNAP_RUNTIME_ENABLED = kind === "off" ? "0" : "1";
+      process.env.ENTRY_SNAP_RUNTIME_OWNER_ID =
+        kind === "wrong-owner" ? "other-user" : "user-1";
+      process.env.ENTRY_SNAP_RUNTIME_KEY = "fixture-native-runtime-key";
+      process.env.ENTRY_SNAP_RUNTIME_CAP_MICROS = "64000";
+      process.env.ENTRY_SNAP_EVALUATION_KEY_FINGERPRINT = "a".repeat(64);
+      snapPilotConsent.mockClear();
+      snapShadowCalls.mockClear();
+      testAdmin = kind !== "non-admin";
+      testSessionRecord.kind =
+        kind === "managed" ? "automation" : "interactive";
+      testChatRecord.modelId =
+        kind === "explicit" ? "gateway/latest-model" : "auto";
+      testAutoModeEnabled = kind !== "legacy-disabled";
+      if (kind === "no-consent")
+        snapPilotConsent.mockImplementationOnce(async () => false);
+      if (kind === "conflict")
+        spies.claimActiveStream.mockImplementationOnce(async () => "conflict");
+      if (kind === "failure")
+        snapShadowCalls.mockImplementationOnce(async () => {
+          throw new Error("fixture shadow outage");
+        });
+      try {
+        await runAgentWorkflow(
+          makeOptions({
+            ...(kind === "continuation"
+              ? {
+                  isContinuationSegment: true,
+                  previousWorkflowRunId: "previous",
+                  selectedModelId: "auto",
+                  modelId: "gateway/latest-model",
+                  inputMessagesPersisted: true,
+                }
+              : {}),
+            ...(kind === "model-override" || kind === "gateway-override"
+              ? {
+                  agentOptions: {
+                    model: {
+                      id: "gateway/latest-model",
+                      ...(kind === "gateway-override"
+                        ? {
+                            gatewayConfig: {
+                              baseURL: "https://override.fixture.invalid/v1",
+                              apiKey: "fixture-override-key",
+                            },
+                          }
+                        : {}),
+                    },
+                  },
+                }
+              : {}),
+            messages: [
+              {
+                id: "user-1",
+                role: "user",
+                parts: [
+                  {
+                    type: "text",
+                    text: "Implement function secret@example.invalid",
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        if (
+          kind === "admitted" ||
+          kind === "legacy-disabled" ||
+          kind === "failure"
+        ) {
+          expect(snapShadowCalls).toHaveBeenCalledTimes(1);
+          expect(snapShadowCalls.mock.calls[0]?.[0]).toMatchObject({
+            userId: "user-1",
+            chatId: "chat-1",
+            sessionId: "session-1",
+            userMessageId: "user-1",
+            workflowRunId: "wrun_test-123",
+            baselineModelId: "gateway/latest-model",
+          });
+          expect(snapShadowCalls.mock.calls[0]?.[1]).toMatchObject({
+            task: { length: "short", hints: ["coding"] },
+          });
+          expect(JSON.stringify(snapShadowCalls.mock.calls)).not.toContain(
+            "secret@example.invalid",
+          );
+          expect(JSON.stringify(snapShadowCalls.mock.calls)).not.toContain(
+            "fixture-native-runtime-key",
+          );
+          expect(agentStreamOptions[0]?.model).toMatchObject({
+            id: "gateway/latest-model",
+          });
+          expect(agentStreamAttempts).toBe(1);
+        } else expect(snapShadowCalls).not.toHaveBeenCalled();
+      } finally {
+        for (const name of names) {
+          if (prior[name] === undefined) delete process.env[name];
+          else process.env[name] = prior[name];
+        }
+      }
+    },
+  );
+
   test.each([
     "default-off",
     "admitted",
