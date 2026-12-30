@@ -2193,6 +2193,49 @@ export const automationRuns = pgTable(
 export type AutomationRunRow = typeof automationRuns.$inferSelect;
 export type NewAutomationRunRow = typeof automationRuns.$inferInsert;
 
+// Dormant scheduled-occurrence preparation authority: no runtime caller and
+// no effect permission. An unresolved identity prevents another preparation.
+export const scheduledAutomationOccurrences = pgTable(
+  "scheduled_automation_occurrences",
+  {
+    id: uuid("id").primaryKey(),
+    automationId: text("automation_id")
+      .notNull()
+      .references(() => automations.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    scheduledAt: timestamp("scheduled_at").notNull(),
+    schedulerRunId: text("scheduler_run_id").notNull(),
+    deploymentId: text("deployment_id").notNull(),
+    proposedNextAt: timestamp("proposed_next_at").notNull(),
+    automationRunId: text("automation_run_id")
+      .references(() => automationRuns.id, { onDelete: "set null" })
+      .unique(),
+    sessionId: text("session_id")
+      .references(() => sessions.id, { onDelete: "set null" })
+      .unique(),
+    chatId: text("chat_id")
+      .references(() => chats.id, { onDelete: "set null" })
+      .unique(),
+    userMessageId: text("user_message_id")
+      .references(() => chatMessages.id, { onDelete: "set null" })
+      .unique(),
+    taskDigest: text("task_digest").notNull(),
+    messageDigest: text("message_digest").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    // Until an exact receipt/terminal-disposition authority is wired, all
+    // records stay unresolved and even a later due timestamp is held.
+    uniqueIndex("scheduled_occurrence_unresolved_idx").on(table.automationId),
+    check(
+      "scheduled_occurrence_identity_shape",
+      sql`${table.proposedNextAt} > ${table.scheduledAt} and ${table.schedulerRunId} ~ '^wrun_[0-9A-HJKMNP-TV-Z]{26}$' and ${table.deploymentId} ~ '^entry-[a-f0-9]{40}$' and ${table.taskDigest} ~ '^[0-9a-f]{64}$' and ${table.messageDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
 export const automationMemory = pgTable(
   "automation_memory",
   {
