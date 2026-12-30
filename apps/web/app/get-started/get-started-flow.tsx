@@ -12,6 +12,7 @@ import { useSession } from "@/hooks/use-session";
 import { authClient } from "@/lib/auth/client";
 import { sanitizeInternalRedirect } from "@/lib/redirect-safety";
 import { EntryMark } from "@/components/entry-mark";
+import { BetaBadge } from "@/components/landing/logo";
 
 type StepId = 1 | 2;
 
@@ -85,6 +86,7 @@ export function GetStartedFlow() {
           <span className="text-lg font-semibold tracking-tight text-white/50">
             Entry Agents
           </span>
+          <BetaBadge className="text-zinc-300" />
         </div>
         <p className="hidden max-w-sm text-sm leading-relaxed text-zinc-400 md:block">
           Start coding agents in cloud workspaces. Background work can continue

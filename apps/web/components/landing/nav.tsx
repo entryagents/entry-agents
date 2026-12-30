@@ -67,7 +67,7 @@ export function LandingNav({
             href="/"
             className="inline-flex items-center text-(--l-fg) transition-opacity duration-150 hover:opacity-85"
           >
-            <Logo className="h-5" />
+            <Logo showBeta />
           </Link>
 
           <div className="hidden items-center gap-6 text-sm text-(--l-fg-2) md:flex">
