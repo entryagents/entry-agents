@@ -148,6 +148,31 @@ export function shouldStartPostgresWorkflowWorker(
   if (!env.WORKFLOW_POSTGRES_DEPLOYMENT_ID?.trim()) {
     invalid("WORKFLOW_POSTGRES_DEPLOYMENT_ID");
   }
+  // A release managed by the self-host release controller must consume only
+  // its own deployment's queue. Refuse stale wrapper environment before the
+  // World loads. Unmarked private installs keep their documented custom IDs.
+  const releaseSha = env.ENTRY_SELF_HOST_RELEASE_SHA;
+  if (releaseSha !== undefined || env.NEXT_DEPLOYMENT_ID) {
+    if (
+      !releaseSha ||
+      !/^[0-9a-f]{40}$/.test(releaseSha) ||
+      releaseSha === "0".repeat(40)
+    ) {
+      invalid("ENTRY_SELF_HOST_RELEASE_SHA");
+    }
+    const deploymentId = `entry-${releaseSha}`;
+    if (env.WORKFLOW_POSTGRES_DEPLOYMENT_ID !== deploymentId) {
+      invalid(
+        "WORKFLOW_POSTGRES_DEPLOYMENT_ID does not match release identity",
+      );
+    }
+    if (
+      env.NEXT_DEPLOYMENT_ID !== undefined &&
+      env.NEXT_DEPLOYMENT_ID !== deploymentId
+    ) {
+      invalid("NEXT_DEPLOYMENT_ID does not match release identity");
+    }
+  }
   if (!env.WORKFLOW_POSTGRES_JOB_PREFIX?.trim()) {
     invalid("WORKFLOW_POSTGRES_JOB_PREFIX");
   }

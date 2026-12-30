@@ -57,6 +57,42 @@ describe("self-host Workflow configuration", () => {
     expect(shouldStartPostgresWorkflowWorker(fixture)).toBeTrue();
   });
 
+  test("self-host release marker binds Workflow and Next to the same exact build", async () => {
+    const sha = "a".repeat(40);
+    const other = "b".repeat(40);
+    const marked = {
+      ...fixture,
+      ENTRY_SELF_HOST_RELEASE_SHA: sha,
+      WORKFLOW_POSTGRES_DEPLOYMENT_ID: `entry-${sha}`,
+      NEXT_DEPLOYMENT_ID: `entry-${sha}`,
+    };
+    expect(shouldStartPostgresWorkflowWorker(marked)).toBeTrue();
+    expect(
+      shouldStartPostgresWorkflowWorker({
+        ...marked,
+        NEXT_DEPLOYMENT_ID: undefined,
+      }),
+    ).toBeTrue();
+    for (const env of [
+      { ...marked, WORKFLOW_POSTGRES_DEPLOYMENT_ID: `entry-${other}` },
+      { ...marked, WORKFLOW_POSTGRES_DEPLOYMENT_ID: sha },
+      { ...marked, NEXT_DEPLOYMENT_ID: `entry-${other}` },
+      { ...marked, NEXT_DEPLOYMENT_ID: "" },
+      { ...marked, ENTRY_SELF_HOST_RELEASE_SHA: undefined },
+      { ...marked, ENTRY_SELF_HOST_RELEASE_SHA: "0".repeat(40) },
+      { ...marked, ENTRY_SELF_HOST_RELEASE_SHA: "invalid" },
+    ]) {
+      let loads = 0;
+      await expect(
+        startConfiguredWorkflowWorker(env, {}, async () => {
+          loads++;
+          return { start: async () => {} };
+        }),
+      ).rejects.toThrow("Invalid self-host Workflow config");
+      expect(loads).toBe(0);
+    }
+  });
+
   test("PG target without opt-in or invalid backend cannot initialize", () => {
     expect(() =>
       shouldStartPostgresWorkflowWorker({
