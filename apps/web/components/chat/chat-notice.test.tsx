@@ -162,7 +162,9 @@ describe("compact chat notice presentation", () => {
         admission={{ queueId: "fixture", status: "waiting", position: 2 }}
       />,
     );
-    expect(queued).toContain("Queue position: 2");
+    expect(queued).toContain("Workspace queue");
+    expect(queued).toContain("Position 2");
+    expect(queued).toContain("basis-24");
     expect(queued).toContain("Cancel");
     expect(queued).toContain("Retry request");
     expect(queued).not.toContain("Upgrade");
@@ -198,7 +200,8 @@ describe("compact chat notice presentation", () => {
       );
       expect(html).toContain("Check status");
       expect(html).not.toContain("Starting workspace");
-      expect(html).not.toContain("Queue position:");
+      expect(html).not.toContain("Position 2");
+      expect(html).not.toContain("basis-24");
       expect(html).not.toContain("Retry request");
       expect(html).not.toContain("animate-spin");
       expect(html.includes(">Cancel<")).toBe(status === "waiting");

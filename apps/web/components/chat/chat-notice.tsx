@@ -21,6 +21,7 @@ export function ChatNotice({
   className,
   inline = false,
   bare = false,
+  compactText = false,
 }: {
   title: ReactNode;
   detail?: ReactNode;
@@ -35,6 +36,8 @@ export function ChatNotice({
   inline?: boolean;
   /** A lone passive activity label needs no separate card. */
   bare?: boolean;
+  /** Let short status text share a narrow row with its actions. */
+  compactText?: boolean;
 }) {
   return (
     <div
@@ -50,7 +53,12 @@ export function ChatNotice({
         className,
       )}
     >
-      <div className="flex min-w-0 flex-1 basis-44 items-start gap-2">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-start gap-2",
+          compactText ? "basis-24" : "basis-44",
+        )}
+      >
         <Icon
           aria-hidden="true"
           className={cn("mt-0.5 size-3.5 shrink-0", iconClassName)}

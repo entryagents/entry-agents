@@ -77,12 +77,15 @@ export function SandboxAdmissionNotice({
         ? workerStartFailed
           ? "Request saved. Retry to start the worker."
           : admission.position > 0
-            ? `Queue position: ${admission.position}`
+            ? ` Position ${admission.position}`
             : undefined
         : undefined;
   return (
     <ChatNotice
       bare={!waiting && !uncertain && !statusError && !cancelError}
+      compactText={
+        waiting && !workerStartFailed && !statusUnavailable && !cancelError
+      }
       icon={
         statusUnavailable || uncertain
           ? ShieldAlert
@@ -101,7 +104,7 @@ export function SandboxAdmissionNotice({
           : statusUnavailable
             ? "Workspace status unavailable"
             : waiting
-              ? "Waiting for workspace"
+              ? "Workspace queue"
               : "Starting workspace"
       }
       detail={

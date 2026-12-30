@@ -48,6 +48,14 @@ const realResolveMcpServerConfig =
 // ── Spy state ──────────────────────────────────────────────────────
 
 const writtenChunks: UIMessageChunk[] = [];
+let failGitMarker: { type: "data-commit" | "data-pr"; status: string } | null =
+  null;
+let stallGitMarker: {
+  type: "data-commit" | "data-pr";
+  status: string;
+  pending: Promise<void>;
+  observed: number;
+} | null = null;
 let runStatus: string = "running";
 const sleepCalls: unknown[] = [];
 let onDurableSleep: (() => void) | undefined;
@@ -368,6 +376,23 @@ mock.module("workflow", () => ({
   getWritable: () => {
     const writable = new WritableStream<UIMessageChunk>({
       write(chunk) {
+        if (
+          stallGitMarker &&
+          chunk.type === stallGitMarker.type &&
+          (chunk as { data?: { status?: string } }).data?.status ===
+            stallGitMarker.status
+        ) {
+          stallGitMarker.observed++;
+          return stallGitMarker.pending;
+        }
+        if (
+          failGitMarker &&
+          chunk.type === failGitMarker.type &&
+          (chunk as { data?: { status?: string } }).data?.status ===
+            failGitMarker.status
+        ) {
+          throw new Error("Synthetic post-finish writable stream failure");
+        }
         writtenChunks.push(chunk);
       },
     });
@@ -985,6 +1010,8 @@ const spyDefaults = new Map(
 
 beforeEach(() => {
   writtenChunks.length = 0;
+  failGitMarker = null;
+  stallGitMarker = null;
   sessionReadProbe = null;
   chatReadProbe = null;
   monitorReleaseSpy.mockClear();
@@ -7195,6 +7222,139 @@ describe("runAgentWorkflow", () => {
       writtenChunks.filter((chunk) => chunk.type === "data-commit"),
     ).toEqual([]);
   });
+
+  test.each([
+    ["data-commit", "pending", 0, 0, "error", "skipped"],
+    ["data-commit", "success", 1, 0, "success", "skipped"],
+    ["data-pr", "pending", 1, 0, "success", "skipped"],
+    ["data-pr", "success", 1, 1, "success", "success"],
+  ] as const)(
+    "post-LLM Git marker %s %s sink failure preserves receipts and never repeats effects",
+    async (type, status, commitCalls, prCalls, commitStatus, prStatus) => {
+      failGitMarker = { type, status };
+      spies.runAutoCommitStep.mockImplementationOnce(async () => ({
+        committed: true,
+        pushed: true,
+        commitSha: "synthetic-commit",
+      }));
+      await runAgentWorkflow(
+        makeOptions({
+          autoCommitEnabled: true,
+          autoCreatePrEnabled: true,
+          repoOwner: "acme",
+          repoName: "repo",
+        }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      expect(spies.runAutoCommitStep).toHaveBeenCalledTimes(commitCalls);
+      expect(spies.runAutoCreatePrStep).toHaveBeenCalledTimes(prCalls);
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+        "chat-1",
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({
+              type: "data-commit",
+              data: expect.objectContaining({ status: commitStatus }),
+            }),
+            expect.objectContaining({
+              type: "data-pr",
+              data: expect.objectContaining({ status: prStatus }),
+            }),
+          ]),
+        }),
+        "wrun_test-123",
+      );
+      expect(spies.notifyChatFailedStep).not.toHaveBeenCalled();
+      const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+      expect(usage.at(-1)?.[5]).toMatchObject({ status: "completed" });
+    },
+  );
+
+  test.each([
+    ["never", "data-commit", "pending", 0, "error"],
+    ["late resolve", "data-commit", "success", 1, "success"],
+    ["late reject", "data-pr", "pending", 1, "success"],
+  ] as const)(
+    "post-LLM Git marker timeout (%s) holds new actions and preserves durable results",
+    async (settlement, type, status, commitCalls, commitStatus) => {
+      let resolvePending!: () => void;
+      let rejectPending!: (error: Error) => void;
+      const pending = new Promise<void>((resolve, reject) => {
+        resolvePending = resolve;
+        rejectPending = reject;
+      });
+      const marker = { type, status, pending, observed: 0 };
+      stallGitMarker = marker;
+      spies.runAutoCommitStep.mockImplementationOnce(async () => ({
+        committed: true,
+        pushed: true,
+        commitSha: "synthetic-commit",
+      }));
+      // Deliberately isolate the marker deadline: terminal transport
+      // finish/close are mocked here, not themselves proven bounded.
+      spies.sendFinish.mockImplementationOnce(async () => {});
+      spies.closeStream.mockImplementationOnce(async () => {});
+      const unhandled: unknown[] = [];
+      const capture = (error: unknown) => unhandled.push(error);
+      process.on("unhandledRejection", capture);
+      try {
+        const startedAt = performance.now();
+        await runAgentWorkflow(
+          makeOptions({
+            autoCommitEnabled: true,
+            autoCreatePrEnabled: true,
+            repoOwner: "acme",
+            repoName: "repo",
+          }),
+        );
+        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(4_800);
+        expect(marker.observed).toBe(1);
+        expect(agentStreamAttempts).toBe(1);
+        expect(spies.runAutoCommitStep).toHaveBeenCalledTimes(commitCalls);
+        expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          "chat-1",
+          expect.objectContaining({
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: "data-commit",
+                data: expect.objectContaining({
+                  status: commitStatus,
+                  ...(commitStatus === "success"
+                    ? {
+                        committed: true,
+                        pushed: true,
+                        commitSha: "synthetic-commit",
+                      }
+                    : { committed: false, pushed: false }),
+                }),
+              }),
+              expect.objectContaining({
+                type: "data-pr",
+                data: expect.objectContaining({ status: "skipped" }),
+              }),
+            ]),
+          }),
+          "wrun_test-123",
+        );
+        expect(spies.notifyChatFailedStep).not.toHaveBeenCalled();
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({ status: "completed" });
+        // The underlying write can settle after the bounded caller moved on.
+        if (settlement === "late resolve") resolvePending();
+        if (settlement === "late reject")
+          rejectPending(new Error("Synthetic late sink rejection"));
+        await Bun.sleep(20);
+        expect(unhandled).toEqual([]);
+        expect(spies.runAutoCommitStep).toHaveBeenCalledTimes(commitCalls);
+        expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+        expect(marker.observed).toBe(1);
+      } finally {
+        process.off("unhandledRejection", capture);
+      }
+    },
+    15_000,
+  );
 
   test("streams and persists resolved git data parts", async () => {
     spies.runAutoCommitStep.mockImplementationOnce(() =>
