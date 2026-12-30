@@ -674,18 +674,18 @@ export async function POST(req: Request) {
           (async () => {
             const [
               { generateId },
-              { start },
+              { startSessionInitialChat },
               { runAgentWorkflow },
               { claimChatActiveStreamId, setChatRunStatus },
             ] = await Promise.all([
               import("ai"),
-              import("workflow/api"),
+              import("@/lib/release-admission/start"),
               import("@/app/workflows/chat"),
               import("@/lib/db/sessions"),
             ]);
 
             try {
-              const run = await start(
+              const run = await startSessionInitialChat(
                 runAgentWorkflow,
                 [
                   {

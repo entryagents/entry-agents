@@ -1,6 +1,6 @@
 import "server-only";
 
-import { start } from "workflow/api";
+import { startSandboxArchive } from "@/lib/release-admission/start";
 import { archiveSandboxStopWorkflow } from "@/app/workflows/archive-sandbox-stop";
 
 /**
@@ -18,7 +18,7 @@ export function kickArchiveSandboxStopWorkflow(
 ): void {
   void (async () => {
     try {
-      const run = await start(archiveSandboxStopWorkflow, [
+      const run = await startSandboxArchive(archiveSandboxStopWorkflow, [
         sessionId,
         logPrefix,
       ]);

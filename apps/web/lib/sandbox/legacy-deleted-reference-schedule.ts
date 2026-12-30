@@ -1,6 +1,6 @@
 import "server-only";
 import { and, sql } from "drizzle-orm";
-import { start } from "workflow/api";
+import { startLegacyDeletedReferenceReconciliation } from "@/lib/release-admission/start";
 import { archiveSandboxStopWorkflow } from "@/app/workflows/archive-sandbox-stop";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
@@ -54,14 +54,17 @@ export async function scheduleLegacyDeletedReferences(): Promise<number> {
     seen.add(key);
     attempted++;
     try {
-      await start(archiveSandboxStopWorkflow, [
-        row.sessionId,
-        "[Legacy deletion reconciliation]",
-        {
-          ...row,
-          kind: "legacy-deleted-reference",
-        } satisfies ScheduledLegacyDeletedReference,
-      ]);
+      await startLegacyDeletedReferenceReconciliation(
+        archiveSandboxStopWorkflow,
+        [
+          row.sessionId,
+          "[Legacy deletion reconciliation]",
+          {
+            ...row,
+            kind: "legacy-deleted-reference",
+          } satisfies ScheduledLegacyDeletedReference,
+        ],
+      );
       scheduled++;
     } catch {
       // No inline fallback or fresh provider retry.

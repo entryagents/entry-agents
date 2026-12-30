@@ -1828,13 +1828,15 @@ export async function startNextQueuedWorkflowInternal(
       }
 
       const { generateId } = await import("ai");
-      const { start, getRun } = await import("workflow/api");
+      const { startChatQueuedTurn } =
+        await import("@/lib/release-admission/start");
+      const { getRun } = await import("workflow/api");
       const { runAgentWorkflow } = await import("./chat");
 
       // Managed eligibility was admitted atomically with the saved user
       // message. A later plan change is handled by the workflow's fresh
       // inference gate, which preserves that message and emits its notice.
-      const nextRun = await start(
+      const nextRun = await startChatQueuedTurn(
         runAgentWorkflow,
         [
           {
@@ -2312,10 +2314,12 @@ export async function continueAgentWorkflowSegmentStep(params: {
 
   let startedRunId: string | undefined;
   try {
-    const { start, getRun } = await import("workflow/api");
+    const { startChatContinuation } =
+      await import("@/lib/release-admission/start");
+    const { getRun } = await import("workflow/api");
     const { runAgentWorkflow } = await import("./chat");
 
-    const nextRun = await start(
+    const nextRun = await startChatContinuation(
       runAgentWorkflow,
       [
         {

@@ -1,6 +1,7 @@
 import "server-only";
 
-import { start, getRun } from "workflow/api";
+import { getRun } from "workflow/api";
+import { startSandboxProvisioning } from "@/lib/release-admission/start";
 import { sandboxProvisioningWorkflow } from "@/app/workflows/sandbox-provisioning";
 import {
   claimSessionSandboxProvisioningRunId,
@@ -76,7 +77,7 @@ export async function kickSandboxProvisioningWorkflow(
   });
   if (blocked) return { status: "skipped" };
 
-  const run = await start(sandboxProvisioningWorkflow, [
+  const run = await startSandboxProvisioning(sandboxProvisioningWorkflow, [
     sessionId,
     initialQueueId ?? null,
     queueOnCapacity,

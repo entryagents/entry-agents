@@ -1,5 +1,5 @@
 import { getWorkflowMetadata, sleep } from "workflow";
-import { start } from "workflow/api";
+import { startAutomationSchedulerSuccessor } from "@/lib/release-admission/start";
 
 const MAX_TICKS_PER_SCHEDULER_SEGMENT = 25;
 
@@ -127,9 +127,13 @@ async function handoffSchedulerSegmentStep(
   );
   if (!access.allowed) return;
 
-  const nextRun = await start(automationSchedulerWorkflow, [{ automationId }], {
-    attributes: { automationId, previousSchedulerRunId: currentRunId },
-  });
+  const nextRun = await startAutomationSchedulerSuccessor(
+    automationSchedulerWorkflow,
+    [{ automationId }],
+    {
+      attributes: { automationId, previousSchedulerRunId: currentRunId },
+    },
+  );
   await updateAutomation(automationId, { schedulerRunId: nextRun.runId });
 }
 
