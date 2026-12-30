@@ -314,7 +314,11 @@ type UsageBlocked = {
   blockedCode?: NonNullable<WebAgentUIMessage["metadata"]>["turnErrorCode"];
 };
 
+type AutoDecisionObservation =
+  import("@/lib/model-routing/auto-observation").AutoDecisionObservation;
+
 type ChatModelRuntime = {
+  autoDecisionObservation?: AutoDecisionObservation;
   selectedModelId: string;
   modelId: string;
   agentOptions: Omit<
@@ -807,6 +811,7 @@ async function resolveChatModelRuntime(params: {
   overrideReasoningEffort?: string | null;
   teamRoleModels?: Record<string, string>;
   latestPromptText?: string;
+  observeInitialAutoDecision?: true;
   modelCreditTariff?: string;
   legacyContinuation?: boolean;
   /** Concrete selection from the server-owned previous segment, never from
@@ -908,6 +913,9 @@ async function resolveChatModelRuntime(params: {
   // finishes (see the old chat-post-finish.ts behavior this replaces).
   let startingBalanceCents = 0;
   let windowBudgetCents: number | null = null;
+  let autoDecisionWindows: Parameters<
+    typeof import("@/lib/model-routing/snap-decision").makeShadowState
+  >[0]["windows"];
   let planUsageWindows: PlanUsageWindows | null = null;
   let freeAllowedModelIds: string[] | null = null;
   let resolvedPlanId: string | null = null;
@@ -1063,6 +1071,16 @@ async function resolveChatModelRuntime(params: {
     // Returned, not thrown -- see UsageBlocked above.
     if ("blockedCode" in pacing) return pacing;
     windowBudgetCents = pacing.windowBudgetCents;
+    if (
+      params.observeInitialAutoDecision &&
+      process.env.ENTRY_AUTO_OBSERVATION_ENABLED === "1"
+    ) {
+      autoDecisionWindows = {
+        fiveHour: [totals.last5HoursCents, planUsageWindows.fiveHourLimitCents],
+        weekly: [totals.last7DaysCents, planUsageWindows.weeklyLimitCents],
+        cycle: [totals.last30DaysCents, planUsageWindows.monthlyLimitCents],
+      };
+    }
   }
   const { getModelDealsConfig } =
     await import("@/lib/billing/model-deals-store");
@@ -1083,6 +1101,9 @@ async function resolveChatModelRuntime(params: {
       dealsConfig!,
       params.legacyContinuation,
     );
+  let autoObservationCandidate:
+    | Omit<AutoDecisionObservation, "admittedModelId" | "fallback">
+    | undefined;
   let effectiveRequestedModelId = selectedModelId;
   let autoModeAllowed = true;
   if (selectedModelId === "auto" && !params.continuationModel) {
@@ -1120,6 +1141,37 @@ async function resolveChatModelRuntime(params: {
         classifiedComplexity,
       });
       effectiveRequestedModelId = autoDecision.modelId || null;
+      if (
+        params.observeInitialAutoDecision &&
+        process.env.ENTRY_AUTO_OBSERVATION_ENABLED === "1"
+      ) {
+        try {
+          const { makeShadowState } =
+            await import("@/lib/model-routing/snap-decision");
+          autoObservationCandidate = {
+            version: 1,
+            source: "legacy-auto",
+            snapStatus: "not_dispatched",
+            features: makeShadowState({
+              prompt: params.latestPromptText ?? "",
+              balanceCents: startingBalanceCents,
+              windows: autoDecisionWindows,
+            }),
+            classifier:
+              classifiedComplexity === "fast"
+                ? "scaledown-fast"
+                : classifiedComplexity === "planner"
+                  ? "scaledown-planner"
+                  : "local",
+            role: autoDecision.role,
+            reason: autoDecision.reason as AutoDecisionObservation["reason"],
+            proposedModelId: autoDecision.modelId || null,
+            windowRestricted: windowBudgetCents !== null,
+          };
+        } catch {
+          // Optional instrumentation must never prevent model admission.
+        }
+      }
     } else {
       effectiveRequestedModelId = null;
     }
@@ -1256,7 +1308,23 @@ async function resolveChatModelRuntime(params: {
   // `customInstructions`, `startingBalanceCents` and `windowBudgetCents` are
   // all optional and genuinely can be undefined here -- strip them so this
   // step's return value stays serializable.
+  let autoDecisionObservation: AutoDecisionObservation | null = null;
+  if (autoObservationCandidate) {
+    try {
+      autoDecisionObservation = (
+        await import("@/lib/model-routing/auto-observation")
+      ).sanitizeAutoDecisionObservation({
+        ...autoObservationCandidate,
+        admittedModelId: mainModelSelection.id,
+        fallback:
+          autoObservationCandidate.proposedModelId !== mainModelSelection.id,
+      });
+    } catch {
+      // Optional instrumentation must never prevent model admission.
+    }
+  }
   return withoutUndefined({
+    ...(autoDecisionObservation ? { autoDecisionObservation } : {}),
     selectedModelId: selectedModelId ?? mainModelSelection.id,
     modelId: mainModelSelection.id,
     agentOptions: {
@@ -1285,6 +1353,22 @@ async function resolveChatModelRuntime(params: {
     guidedFrontendWorkflowEnabled:
       preferences?.guidedFrontendWorkflowEnabled ?? false,
   });
+}
+
+async function recordAutoDecisionObservationStep(
+  input: Parameters<
+    typeof import("@/lib/model-routing/auto-observation-store").recordAutoDecisionObservation
+  >[0],
+): Promise<void> {
+  "use step";
+  try {
+    const { recordAutoDecisionObservation } =
+      await import("@/lib/model-routing/auto-observation-store");
+    await recordAutoDecisionObservation(input);
+  } catch {
+    // Observation does not alter or block the admitted route.
+    console.warn("[auto-observation] Unable to persist admitted decision");
+  }
 }
 
 async function persistInputMessages(
@@ -2936,6 +3020,15 @@ export async function runAgentWorkflow(options: Options) {
     authSession: options.authSession,
     workflowRunId,
     ...(latestPromptText ? { latestPromptText } : {}),
+    ...(!options.isContinuationSegment &&
+    latestMessage.role === "user" &&
+    !options.unattended &&
+    !options.prReviewRunId &&
+    !options.automationRunId &&
+    !options.automationId &&
+    !options.readOnlyGithub
+      ? { observeInitialAutoDecision: true as const }
+      : {}),
     ...(continuationModel ? { continuationModel } : {}),
     ...(options.isContinuationSegment && options.modelCreditTariff
       ? { modelCreditTariff: options.modelCreditTariff }
@@ -3143,6 +3236,22 @@ export async function runAgentWorkflow(options: Options) {
       }
       didPersistFinalCompletion = true;
       return;
+    }
+
+    if (
+      activeStreamClaim === "claimed" &&
+      latestMessage.role === "user" &&
+      modelRuntime.autoDecisionObservation
+    ) {
+      await recordAutoDecisionObservationStep({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        chatId: options.chatId,
+        userMessageId: latestMessage.id,
+        assistantMessageId: assistantId,
+        workflowRunId,
+        observation: modelRuntime.autoDecisionObservation,
+      }).catch(() => {});
     }
 
     // AGENT-FIRST (owner 2026-09-19): the model turn must start -- and be

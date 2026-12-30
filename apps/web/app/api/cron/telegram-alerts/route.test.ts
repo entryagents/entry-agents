@@ -9,6 +9,10 @@ const reap = mock(async () => ({
   legacyCleanupDisabled: true,
 }));
 const alerts = mock(async () => []);
+const pruneAuto = mock(async () => 3);
+mock.module("@/lib/model-routing/auto-observation-store", () => ({
+  pruneExpiredAutoDecisions: pruneAuto,
+}));
 const receiptSchedule = mock(async () => 0);
 const legacySchedule = mock(async () => 1);
 mock.module("@/lib/sandbox/legacy-deleted-reference-schedule", () => ({
@@ -54,6 +58,7 @@ describe("authenticated archived-reference reconciliation", () => {
       alerts,
       receiptSchedule,
       legacySchedule,
+      pruneAuto,
     ])
       spy.mockClear();
   });
@@ -82,6 +87,8 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(receiptSchedule).toHaveBeenCalledTimes(1);
     expect(legacySchedule).toHaveBeenCalledTimes(1);
     expect(result.legacyReferenceSettlementsScheduled).toBe(1);
+    expect(result.expiredAutoDecisionsDeleted).toBe(3);
+    expect(pruneAuto).toHaveBeenCalledTimes(1);
     // Existing snapshot-retention path remains independent of this count.
     expect(reap).toHaveBeenCalledTimes(1);
   });
@@ -100,6 +107,7 @@ describe("authenticated archived-reference reconciliation", () => {
     expect((await GET(request(false))).status).toBe(401);
     delete process.env.CRON_SECRET;
     expect((await GET(request())).status).toBe(500);
+    expect(pruneAuto).not.toHaveBeenCalled();
     expect(count).not.toHaveBeenCalled();
     expect(stuck).not.toHaveBeenCalled();
     expect(kick).not.toHaveBeenCalled();
