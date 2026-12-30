@@ -5,7 +5,10 @@ import {
   SandboxAdmissionRecoveryRequiredError,
   SandboxCapacityQueuedError,
 } from "@/lib/sandbox/admission-errors";
-import { RETAINED_LEGACY_WORKSPACE_NOTICE } from "@/lib/sandbox/provisioning-blockers";
+import {
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+  ProvisioningClaimRetainedError,
+} from "@/lib/sandbox/provisioning-blockers";
 
 const githubError = "Connect GitHub to access repositories";
 const boxdError =
@@ -37,6 +40,7 @@ const state = {
   expectedQueueIds: [] as Array<string | undefined>,
   onSleep: null as (() => void) | null,
   recoveryRequired: false,
+  retainedClaim: false,
 };
 let concurrentStart = false;
 let workerWins = false;
@@ -183,8 +187,15 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
 }));
 mock.module("@/lib/sandbox/provisioning", () => ({
   SessionArchivedDuringProvisioningError: class extends Error {},
-  provisionSessionSandbox: async (input: { expectedQueueId?: string }) => {
+  provisionSessionSandbox: async (input: {
+    expectedQueueId?: string;
+    provisioningRunId?: string;
+  }) => {
     state.attempts++;
+    if (state.retainedClaim) {
+      expect(input.provisioningRunId).toBe("run-1");
+      throw new ProvisioningClaimRetainedError();
+    }
     if (workerWins) {
       workerProvisionEntered?.();
       await workerProvisionGate;
@@ -303,6 +314,7 @@ beforeEach(() => {
   state.expectedQueueIds = [];
   state.onSleep = null;
   state.recoveryRequired = false;
+  state.retainedClaim = false;
   concurrentStart = false;
   workerWins = false;
   workerProvisionEntered = null;
@@ -324,6 +336,19 @@ beforeEach(() => {
 });
 
 describe("sandbox provisioning terminal workflow behavior", () => {
+  test("central owner refusal keeps the exact retained workflow claim", async () => {
+    state.retainedClaim = true;
+    update({ sandboxProvisioningRunId: "run-1", lifecycleState: "hibernated" });
+    const before = structuredClone(state.row);
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "provisioning-owner-unverified",
+    });
+    expect(state.row).toEqual(before);
+    expect(state.attempts).toBe(1);
+    expect(state.providerCreates).toBe(0);
+  });
+
   test("unknown run observation never clears the old claim or starts another workflow", async () => {
     update({
       sandboxProvisioningRunId: "old-run",

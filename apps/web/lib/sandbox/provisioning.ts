@@ -21,8 +21,10 @@ import {
 import {
   hasRetainedLegacyWorkspace,
   RETAINED_LEGACY_WORKSPACE_NOTICE,
+  ProvisioningClaimRetainedError,
 } from "./provisioning-blockers";
 import "server-only";
+import { isVerifiedDemandWorkspace } from "./workspace-demand-gate";
 
 import {
   connectSandbox,
@@ -276,6 +278,8 @@ export async function provisionSessionSandbox(params: {
   userId?: string;
   expectedQueueId?: string;
   queueOnCapacity?: boolean;
+  /** Server-owned exact Workflow run, never a client field. */
+  provisioningRunId?: string;
 }): Promise<ProvisionSessionSandboxResult> {
   const session = await getSessionById(params.sessionId);
   if (!session) {
@@ -295,6 +299,22 @@ export async function provisionSessionSandbox(params: {
   // handle/disk cannot be silently replaced by an unverified empty VM.
   if (hasRetainedLegacyWorkspace(session.sandboxState))
     throw new Error(RETAINED_LEGACY_WORKSPACE_NOTICE);
+
+  // All entrypoints (including editor and snapshot restore) share this
+  // boundary. A retained claim is not permission to create a replacement.
+  const bound = session.sandboxProvisioningRunId;
+  const verifiedActive = isVerifiedDemandWorkspace(session);
+  const ownsProvisioning =
+    Boolean(params.provisioningRunId) &&
+    params.provisioningRunId === bound &&
+    session.lifecycleState === "provisioning";
+  if (
+    (params.provisioningRunId && params.provisioningRunId !== bound) ||
+    (bound && !ownsProvisioning && !verifiedActive) ||
+    (params.provisioningRunId && !ownsProvisioning && !verifiedActive)
+  )
+    throw new ProvisioningClaimRetainedError();
+  const retainedClaimReconnectOnly = Boolean(bound && !ownsProvisioning);
 
   const didSetupWorkspace = !isSandboxActive(session.sandboxState);
   const [user, isAdmin, userSessions] = await Promise.all([
@@ -326,6 +346,15 @@ export async function provisionSessionSandbox(params: {
     isAdmin,
     userSessions,
   });
+
+  if (
+    retainedClaimReconnectOnly &&
+    (params.expectedQueueId ||
+      reuseDecision.mode === "attach-existing" ||
+      reuseDecision.mode === "detach-and-provision-fresh" ||
+      !getSandboxRuntimeHandle(session.sandboxState))
+  )
+    throw new ProvisioningClaimRetainedError();
 
   const publicationFence = sandboxWorkspacePublicationFence(session);
   const sourceSession =
@@ -483,6 +512,13 @@ export async function provisionSessionSandbox(params: {
     preserveExistingWorkspace = false,
   ) => {
     const state = await buildSandboxState(session, stateOverride);
+    if (
+      retainedClaimReconnectOnly &&
+      (createIfMissing ||
+        getSandboxRuntimeHandle(state) !==
+          getSandboxRuntimeHandle(session.sandboxState))
+    )
+      throw new ProvisioningClaimRetainedError();
     if (createIfMissing && state.type === "boxd") {
       if (
         !admissionReservation ||
@@ -513,7 +549,7 @@ export async function provisionSessionSandbox(params: {
         ports: DEFAULT_SANDBOX_PORTS,
         baseSnapshotId: DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
         persistent: false,
-        resume: true,
+        resume: !retainedClaimReconnectOnly,
         ...(getSandboxDriveConfig(session.id) && {
           drives: getSandboxDriveConfig(session.id),
         }),
@@ -533,7 +569,8 @@ export async function provisionSessionSandbox(params: {
           : {}),
         // Attaching to an existing persistent workspace cannot safely run
         // the full Boxd bootstrap/resize/recovery sequence on a live VM.
-        ...(provider.id === "boxd" && preserveExistingWorkspace
+        ...(provider.id === "boxd" &&
+        (preserveExistingWorkspace || retainedClaimReconnectOnly)
           ? { lightweight: true }
           : {}),
       },
@@ -764,10 +801,11 @@ export async function provisionSessionSandbox(params: {
     });
 
     try {
-      await kickSandboxLifecycleWorkflow({
-        sessionId: params.sessionId,
-        reason: "sandbox-created",
-      });
+      if (!retainedClaimReconnectOnly)
+        await kickSandboxLifecycleWorkflow({
+          sessionId: params.sessionId,
+          reason: "sandbox-created",
+        });
     } catch {
       // The workspace mutation already succeeded. Scheduling uncertainty is
       // not allocation/restore failure, and must not trigger provider retry.

@@ -5,6 +5,8 @@ import {
 } from "@/app/api/sessions/_lib/session-context";
 import { CODE_SERVER_PORT, DEFAULT_SANDBOX_PORTS } from "@/lib/sandbox/config";
 import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
+import { isVerifiedDemandWorkspace } from "@/lib/sandbox/workspace-demand-gate";
+import { PROVISIONING_STATE_UNKNOWN_NOTICE } from "@/lib/sandbox/provisioning-blockers";
 import { SandboxCapacityQueuedError } from "@/lib/sandbox/admission-errors";
 import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
@@ -52,7 +54,25 @@ async function connectCodeEditorSandbox(
     return sessionContext;
   }
 
-  const sandboxState = sessionContext.sessionRecord.sandboxState;
+  const { sessionRecord } = sessionContext;
+  const sandboxState = sessionRecord.sandboxState;
+  const retainedClaimReconnectOnly = Boolean(
+    sessionRecord.sandboxProvisioningRunId,
+  );
+  if (
+    sessionRecord.sandboxProvisioningRunId &&
+    !isVerifiedDemandWorkspace(sessionRecord)
+  )
+    return {
+      ok: false as const,
+      response: Response.json(
+        {
+          error: PROVISIONING_STATE_UNKNOWN_NOTICE,
+          code: "WORKSPACE_RECOVERY_REQUIRED",
+        },
+        { status: 409 },
+      ),
+    };
 
   if (!allowProvision && !isSandboxActive(sandboxState)) {
     return { ok: true as const, sandbox: null };
@@ -62,12 +82,24 @@ async function connectCodeEditorSandbox(
   // is idempotent for boxd and also repairs legacy/incomplete provider state.
   if (!isSandboxActive(sandboxState)) {
     const provisioned = await provisionSessionSandbox({ sessionId, userId });
-    return { ok: true as const, sandbox: provisioned.sandbox };
+    return {
+      ok: true as const,
+      sandbox: provisioned.sandbox,
+      passiveRetained:
+        retainedClaimReconnectOnly ||
+        Boolean(provisioned.session.sandboxProvisioningRunId),
+    };
   }
 
   if (!sandboxState || !isSandboxState(sandboxState)) {
     const provisioned = await provisionSessionSandbox({ sessionId, userId });
-    return { ok: true as const, sandbox: provisioned.sandbox };
+    return {
+      ok: true as const,
+      sandbox: provisioned.sandbox,
+      passiveRetained:
+        retainedClaimReconnectOnly ||
+        Boolean(provisioned.session.sandboxProvisioningRunId),
+    };
   }
 
   try {
@@ -75,13 +107,16 @@ async function connectCodeEditorSandbox(
       ports: DEFAULT_SANDBOX_PORTS,
       skipGitWorkspaceBootstrap: true,
       lightweight: true,
-      resume: allowProvision,
+      // A known retained marker is never authority to resume a provider.
+      // Preserve ordinary explicitly requested wake for unclaimed workspaces.
+      resume: retainedClaimReconnectOnly ? false : allowProvision,
       createIfMissing: false,
     });
 
     return {
       ok: true as const,
       sandbox,
+      passiveRetained: retainedClaimReconnectOnly,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -96,7 +131,13 @@ async function connectCodeEditorSandbox(
     // does not trap the user in a permanent Retry state.
     try {
       const provisioned = await provisionSessionSandbox({ sessionId, userId });
-      return { ok: true as const, sandbox: provisioned.sandbox };
+      return {
+        ok: true as const,
+        sandbox: provisioned.sandbox,
+        passiveRetained:
+          retainedClaimReconnectOnly ||
+          Boolean(provisioned.session.sandboxProvisioningRunId),
+      };
     } catch (recoveryError) {
       if (recoveryError instanceof SandboxCapacityQueuedError)
         throw recoveryError;
@@ -373,6 +414,28 @@ export async function POST(req: Request, context: RouteContext) {
 
     const port = CODE_SERVER_PORT;
     const workingDirectory = sandbox.workingDirectory;
+    // Only the retained-claim passive path must prove an existing route
+    // before launching. Ordinary unclaimed explicit wake keeps its prior flow.
+    let editorUrl: string | undefined;
+    if ("passiveRetained" in sandboxResult && sandboxResult.passiveRetained) {
+      try {
+        editorUrl = normalizeSandboxPreviewUrl(sandbox.domain(port));
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "No existing proxy route for preview port"
+        ) {
+          return Response.json(
+            {
+              error:
+                "Workspace editor connection is not ready. Open the workspace and retry.",
+            },
+            { status: 409 },
+          );
+        }
+        throw error;
+      }
+    }
 
     const hasLaunchLock = await acquireCodeServerLaunchLock(sandbox);
     if (!hasLaunchLock) {
@@ -387,7 +450,7 @@ export async function POST(req: Request, context: RouteContext) {
       if (await isCodeServerRunning(sandbox)) {
         return Response.json(
           {
-            url: normalizeSandboxPreviewUrl(sandbox.domain(port)),
+            url: editorUrl ?? normalizeSandboxPreviewUrl(sandbox.domain(port)),
             port,
           } satisfies CodeEditorLaunchResponse,
           {
@@ -440,7 +503,7 @@ export async function POST(req: Request, context: RouteContext) {
 
       return Response.json(
         {
-          url: normalizeSandboxPreviewUrl(sandbox.domain(port)),
+          url: editorUrl ?? normalizeSandboxPreviewUrl(sandbox.domain(port)),
           port,
         } satisfies CodeEditorLaunchResponse,
         {
