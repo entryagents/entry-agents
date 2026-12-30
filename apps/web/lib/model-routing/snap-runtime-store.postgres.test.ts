@@ -99,7 +99,7 @@ test.skipIf(!port || port > 65535)(
       sql = postgres({ ...opts, database });
       for (const file of (await readdir(migrations))
         .filter(
-          (n) => /^[0-9]{4}_.*[.]sql$/.test(n) && Number(n.slice(0, 4)) <= 114,
+          (n) => /^[0-9]{4}_.*[.]sql$/.test(n) && Number(n.slice(0, 4)) <= 115,
         )
         .sort()) {
         for (const statement of (
@@ -124,7 +124,10 @@ test.skipIf(!port || port > 65535)(
         getOwnSnapTrainingStatus,
         setOwnSnapTrainingConsent,
         exportOwnSnapTrainingPage,
+        recordOwnSnapExecutionObservation,
       } = await import("./snap-training-store");
+      const { projectSnapExecutionObservation } =
+        await import("./snap-training-execution");
       const { runSnapRuntimeShadow } = await import("./snap-runtime-service");
       const client = sql;
       for (const id of ["owner", "other"]) {
@@ -255,12 +258,13 @@ test.skipIf(!port || port > 65535)(
         fetchImpl: fake("bad-preflight"),
       });
       const [preflight] =
-        await client`select status,accounted_micros,training_eligible,training_revision from snap_runtime_dispatches where user_message_id=${failed.userMessageId}`;
+        await client`select status,accounted_micros,training_eligible,training_revision,execution_observation from snap_runtime_dispatches where user_message_id=${failed.userMessageId}`;
       expect(preflight).toEqual({
         status: "preflight_failed",
         accounted_micros: 0,
         training_eligible: false,
         training_revision: null,
+        execution_observation: null,
       });
       expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
       const success = await turn("success");
@@ -316,6 +320,65 @@ test.skipIf(!port || port > 65535)(
       );
       expect(exported?.records[0]?.decision.labels).toBeNull();
       expect(exported?.records[0]?.evidence.outcome).toBe("not_verified");
+      expect(exported?.records[0]?.evidence.execution).toBeNull();
+      const observation = projectSnapExecutionObservation("finished", {
+        stepBreakdown: [
+          {
+            stepNumber: 1,
+            modelId: "fixture/baseline",
+            finishReason: "stop",
+            usage: {
+              inputTokens: 100,
+              outputTokens: 10,
+              totalTokens: 110,
+              inputTokenDetails: {
+                cacheReadTokens: 0,
+                cacheWriteTokens: 20,
+                noCacheTokens: 80,
+              },
+              outputTokenDetails: { textTokens: 10, reasoningTokens: 0 },
+            },
+            cost: 0.002,
+            gatewayRouteEvidence: {
+              routeIdentity: "gre1_route_" + "a".repeat(64),
+              revision: "gre1_rev_" + "b".repeat(64),
+              tariffIdentity: "gre1_tariff_" + "c".repeat(64),
+            },
+          },
+        ],
+      });
+      const execution = { ...low, observation };
+      for (const [field, value] of [
+        ["userId", "other"],
+        ["sessionId", "wrong"],
+        ["chatId", "wrong"],
+        ["userMessageId", "wrong"],
+        ["assistantMessageId", "wrong"],
+        ["workflowRunId", "wrong"],
+      ] as const)
+        expect(
+          await recordOwnSnapExecutionObservation({
+            ...execution,
+            [field]: value,
+          }),
+        ).toBe(false);
+      expect(
+        await recordOwnSnapExecutionObservation({ ...success, observation }),
+      ).toBe(false);
+      expect(await recordOwnSnapExecutionObservation(execution)).toBe(true);
+      expect(
+        await recordOwnSnapExecutionObservation({
+          ...execution,
+          observation: { ...observation, outcome: "failed" },
+        }),
+      ).toBe(false);
+      const observed = (await exportOwnSnapTrainingPage("owner", 0))?.records[0]
+        ?.evidence;
+      expect(observed?.outcome).toBe("not_verified");
+      expect(observed?.execution).toEqual(observation);
+      expect(JSON.stringify(observed)).not.toContain(low.workflowRunId);
+      expect(JSON.stringify(observed)).not.toContain(low.assistantMessageId);
+
       for (const forbidden of [
         "owner-input-low",
         "owner-chat",
@@ -338,18 +401,51 @@ test.skipIf(!port || port > 65535)(
       expect(await pruneExpiredSnapPilotData()).toBe(1);
       expect(
         (
-          await client`select request_body,result,training_eligible,training_revision from snap_runtime_dispatches where user_message_id=${low.userMessageId}`
+          await client`select request_body,result,training_eligible,training_revision,execution_observation from snap_runtime_dispatches where user_message_id=${low.userMessageId}`
         )[0],
       ).toEqual({
         request_body: null,
         result: null,
         training_eligible: false,
         training_revision: null,
+        execution_observation: null,
       });
       expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
       expect(await exportOwnSnapTrainingPage("owner", 0)).toBeNull();
       expect(await getSnapPilotConsent("owner")).toBe(true);
       expect(await setOwnSnapTrainingConsent("owner", true)).toBe(true);
+      expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
+        [],
+      );
+      const revocation = await turn("training-observation-revocation");
+      await runSnapRuntimeShadow(revocation, state, {
+        fetchImpl: fake("ok", "receipt-native-fixture-training"),
+      });
+      expect(
+        await recordOwnSnapExecutionObservation({ ...revocation, observation }),
+      ).toBe(true);
+      expect(
+        (await exportOwnSnapTrainingPage("owner", 0))?.records[0]?.evidence
+          .execution,
+      ).toEqual(observation);
+      expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
+      expect(await exportOwnSnapTrainingPage("owner", 0)).toBeNull();
+      expect(
+        (
+          await client`select training_eligible,training_revision,execution_observation from snap_runtime_dispatches where user_message_id=${revocation.userMessageId}`
+        )[0],
+      ).toEqual({
+        training_eligible: false,
+        training_revision: null,
+        execution_observation: null,
+      });
+      expect(
+        await recordOwnSnapExecutionObservation({ ...revocation, observation }),
+      ).toBe(false);
+      expect(await setOwnSnapTrainingConsent("owner", true)).toBe(true);
+      expect(
+        await recordOwnSnapExecutionObservation({ ...revocation, observation }),
+      ).toBe(false);
       expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
         [],
       );
@@ -362,7 +458,7 @@ test.skipIf(!port || port > 65535)(
         await client`select status,accounted_micros from snap_runtime_dispatches where user_message_id=${lost.userMessageId}`;
       expect(unknown).toEqual({ status: "unknown", accounted_micros: 16000 });
       await runSnapRuntimeShadow(lost, state, { fetchImpl: fake("ok") });
-      expect(posts).toBe(3);
+      expect(posts).toBe(4);
       const duplicate = await turn("receipt-duplicate");
       await runSnapRuntimeShadow(duplicate, state, {
         fetchImpl: fake("duplicate"),
@@ -392,7 +488,7 @@ test.skipIf(!port || port > 65535)(
       ).toBe(false);
       // Simulated caller disappears after transaction commit; no subsequent POST.
       await runSnapRuntimeShadow(abandoned, state, { fetchImpl: fake("ok") });
-      expect(posts).toBe(4);
+      expect(posts).toBe(5);
       expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
         [],
       );
@@ -422,19 +518,19 @@ test.skipIf(!port || port > 65535)(
       const exhausted = await turn("exhausted");
       const getsBefore = gets;
       await runSnapRuntimeShadow(exhausted, state, { fetchImpl: fake("ok") });
-      expect(posts).toBe(4);
+      expect(posts).toBe(5);
       expect(gets).toBe(getsBefore);
       process.env.ENTRY_SNAP_RUNTIME_CAP_MICROS = "100000";
       await runSnapRuntimeShadow(exhausted, state, { fetchImpl: fake("ok") });
-      expect(posts).toBe(4);
+      expect(posts).toBe(5);
       expect(gets).toBe(getsBefore);
       expect(await getSnapPilotPreviewAvailability("owner")).toBe(false);
       const [budget] =
         await client`select cap_micros,accounted_micros,dispatch_count from snap_sponsor_budgets`;
       expect(budget).toEqual({
         cap_micros: 64000,
-        accounted_micros: 48012,
-        dispatch_count: 7,
+        accounted_micros: 48016,
+        dispatch_count: 8,
       });
       expect(
         (
@@ -460,7 +556,7 @@ test.skipIf(!port || port > 65535)(
       expect(
         (await client`select accounted_micros from snap_sponsor_budgets`)[0]
           ?.accounted_micros,
-      ).toBe(48012);
+      ).toBe(48016);
       // User input removal, chat removal and account removal never refund
       // sponsor spend. Linked owner/turn/consent data is cascaded away.
       expect(
@@ -483,7 +579,7 @@ test.skipIf(!port || port > 65535)(
       expect(
         (await client`select accounted_micros from snap_sponsor_budgets`)[0]
           ?.accounted_micros,
-      ).toBe(48012);
+      ).toBe(48016);
     } finally {
       for (const name of names) {
         if (prior[name] === undefined) delete process.env[name];

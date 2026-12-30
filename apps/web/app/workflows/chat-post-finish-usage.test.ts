@@ -132,6 +132,10 @@ mock.module("@/lib/models-with-context", () => ({
   ),
 }));
 
+const recordTrainingExecution = mock(async (_input: unknown) => true);
+mock.module("@/lib/model-routing/snap-training-store", () => ({
+  recordOwnSnapExecutionObservation: recordTrainingExecution,
+}));
 const { recordWorkflowUsage } = await import("./chat-post-finish");
 
 beforeEach(() => {
@@ -139,6 +143,93 @@ beforeEach(() => {
 });
 
 describe("recordWorkflowUsage", () => {
+  test("actual terminal usage boundary projects only scoped native execution observations even without billable usage", async () => {
+    recordTrainingExecution.mockClear();
+    const message = makeAssistantMessage({
+      parts: [{ type: "text", text: "RAW_PRIVATE_TASK" }],
+      metadata: {
+        stepBreakdown: [
+          {
+            stepNumber: 1,
+            modelId: "fixture/model",
+            toolCallNames: ["PRIVATE_TOOL_NAME"],
+            finishReason: "stop",
+            rawFinishReason: "RAW_PROVIDER_TEXT",
+            usage: makeUsage({
+              inputTokens: 100,
+              outputTokens: 10,
+              totalTokens: 110,
+              inputTokenDetails: { cacheReadTokens: 0, cacheWriteTokens: 20 },
+            } as LanguageModelUsage),
+            cost: 0.002,
+            gatewayRouteEvidence: {
+              routeIdentity: "gre1_route_" + "a".repeat(64),
+              revision: "gre1_rev_" + "b".repeat(64),
+              tariffIdentity: "gre1_tariff_" + "c".repeat(64),
+            },
+          },
+        ],
+      },
+    });
+    const workflowRun = {
+      workflowRunId: "run",
+      chatId: "chat",
+      sessionId: "session",
+      status: "failed" as const,
+      startedAt: "2026-12-30T00:00:00Z",
+      finishedAt: "2026-12-30T00:00:01Z",
+      totalDurationMs: 1000,
+      stepTimings: [],
+    };
+    await recordWorkflowUsage(
+      "owner",
+      "fixture/model",
+      undefined,
+      message,
+      undefined,
+      workflowRun,
+    );
+    expect(recordTrainingExecution).not.toHaveBeenCalled();
+    await recordWorkflowUsage(
+      "owner",
+      "fixture/model",
+      undefined,
+      message,
+      undefined,
+      {
+        ...workflowRun,
+        snapTrainingExecution: { userMessageId: "input", outcome: "failed" },
+      },
+    );
+    expect(recordTrainingExecution).toHaveBeenCalledTimes(1);
+    const call = recordTrainingExecution.mock.calls[0]?.[0];
+    expect(call).toMatchObject({
+      userId: "owner",
+      chatId: "chat",
+      sessionId: "session",
+      userMessageId: "input",
+      assistantMessageId: "msg-2",
+      workflowRunId: "run",
+      observation: {
+        outcome: "failed",
+        steps: [
+          {
+            modelId: "fixture/model",
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 20,
+            cacheReadState: "zero_observed",
+            estimatedCostMicros: 2000,
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(call)).not.toContain("RAW_PRIVATE_TASK");
+    expect(JSON.stringify(call)).not.toContain("PRIVATE_TOOL_NAME");
+    expect(JSON.stringify(call)).not.toContain("RAW_PROVIDER_TEXT");
+    expect(spies.recordWorkflowRun).toHaveBeenCalledTimes(2);
+  });
   test("records main agent usage", async () => {
     const usage = makeUsage({
       inputTokens: 100,

@@ -1858,6 +1858,9 @@ export const snapRuntimeDispatches = pgTable(
     }).notNull(),
     trainingEligible: boolean("training_eligible").notNull().default(false),
     trainingRevision: text("training_revision"),
+    executionObservation: jsonb("execution_observation").$type<
+      import("@/lib/model-routing/snap-training-execution").SnapExecutionObservation
+    >(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     expiresAt: timestamp("expires_at")
       .notNull()
@@ -1878,6 +1881,10 @@ export const snapRuntimeDispatches = pgTable(
     check(
       "snap_dispatch_training_revision",
       sql`(NOT ${t.trainingEligible} AND ${t.trainingRevision} IS NULL) OR (${t.trainingEligible} AND ${t.trainingRevision} IS NOT NULL AND ${t.trainingRevision} = 'atlas-own-native-decisions-v1' AND ${t.status} != 'preflight_failed')`,
+    ),
+    check(
+      "snap_dispatch_execution_observation_bound",
+      sql`${t.executionObservation} IS NULL OR (${t.trainingEligible} AND ${t.trainingRevision} = 'atlas-own-native-decisions-v1' AND ${t.status} = 'settled' AND octet_length(${t.executionObservation}::text) <= 16384)`,
     ),
     check(
       "snap_dispatch_sponsor_bounds",

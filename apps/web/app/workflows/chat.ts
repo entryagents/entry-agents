@@ -3208,6 +3208,7 @@ export async function runAgentWorkflow(options: Options) {
   let didPersistFinalCompletion = false;
   let didReconcileSessionStatus = false;
   let didRecordWorkflowTelemetry = false;
+  let snapTrainingOriginUserMessageId: string | undefined;
   let skipSandboxLifecycle = false;
   let workflowStatus: WorkflowRunStatus = "completed";
   let caughtError: unknown;
@@ -3325,6 +3326,7 @@ export async function runAgentWorkflow(options: Options) {
       ) &&
       modelRuntime.snapPilotState
     ) {
+      snapTrainingOriginUserMessageId = latestMessage.id;
       await runSnapRuntimeShadowStep(
         {
           userId: options.userId,
@@ -5980,6 +5982,27 @@ export async function runAgentWorkflow(options: Options) {
             finishedAt: runFinishedAt.toISOString(),
             totalDurationMs: runFinishedAt.getTime() - runStartedAt.getTime(),
             stepTimings,
+            // Only the exact initially admitted native run can make this
+            // observation. A transferred or superseded origin has no verified
+            // terminal whole-turn outcome and is deliberately omitted.
+            ...(snapTrainingOriginUserMessageId &&
+            !continuedToNextSegment &&
+            !lostStreamOwnership
+              ? {
+                  snapTrainingExecution: {
+                    userMessageId: snapTrainingOriginUserMessageId,
+                    outcome:
+                      wasAborted || wasTimedOut || workflowStatus === "aborted"
+                        ? ("interrupted" as const)
+                        : caughtError || workflowStatus === "failed"
+                          ? ("failed" as const)
+                          : didPersistFinalCompletion &&
+                              completionOutcome === "succeeded"
+                            ? ("finished" as const)
+                            : ("interrupted" as const),
+                  },
+                }
+              : {}),
             errorMessage: caughtError
               ? serializeErrorForDiagnostics(caughtError)
               : knownTerminalFailureNotice &&

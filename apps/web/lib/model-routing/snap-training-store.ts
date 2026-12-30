@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, gt, sql, asc } from "drizzle-orm";
+import { and, eq, gt, sql, asc, isNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import {
   snapPilotConsents,
@@ -13,6 +13,10 @@ import {
 } from "./snap-runtime-config";
 import { buildSnapRequest, type ShadowState } from "./snap-decision";
 import { readSnapPilotReceipt } from "./snap-runtime-receipt";
+import {
+  validateSnapExecutionObservation,
+  type SnapExecutionObservation,
+} from "./snap-training-execution";
 
 export async function getOwnSnapTrainingStatus(userId: string) {
   const [row] = await db
@@ -68,7 +72,11 @@ export async function setOwnSnapTrainingConsent(
     if (!enabled)
       await tx
         .update(snapRuntimeDispatches)
-        .set({ trainingEligible: false, trainingRevision: null })
+        .set({
+          trainingEligible: false,
+          trainingRevision: null,
+          executionObservation: null,
+        })
         .where(
           and(
             eq(snapRuntimeDispatches.userId, userId),
@@ -76,6 +84,62 @@ export async function setOwnSnapTrainingConsent(
           ),
         );
     return true;
+  });
+}
+
+/** One best-effort immutable terminal observation, no full message reads.
+ * The owner lock serializes with training opt-in/revocation and durable claim.
+ * The exact settled native origin must still be eligible and unexpired. */
+export async function recordOwnSnapExecutionObservation(input: {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+  workflowRunId: string;
+  observation: SnapExecutionObservation;
+}): Promise<boolean> {
+  if (getSnapPilotConfig()?.ownerId !== input.userId) return false;
+  const observation = validateSnapExecutionObservation(input.observation);
+  if (!observation || Buffer.byteLength(JSON.stringify(observation)) > 14000)
+    return false;
+  return db.transaction(async (tx) => {
+    const [owner] = await tx
+      .select({ admin: users.isAdmin })
+      .from(users)
+      .where(eq(users.id, input.userId))
+      .for("update");
+    if (!owner?.admin || getSnapPilotConfig()?.ownerId !== input.userId)
+      return false;
+    const [consent] = await tx
+      .select({ revision: snapPilotConsents.trainingRevision })
+      .from(snapPilotConsents)
+      .where(eq(snapPilotConsents.userId, input.userId))
+      .limit(1);
+    if (consent?.revision !== SNAP_TRAINING_CONSENT) return false;
+    const [written] = await tx
+      .update(snapRuntimeDispatches)
+      .set({ executionObservation: observation })
+      .where(
+        and(
+          eq(snapRuntimeDispatches.userId, input.userId),
+          eq(snapRuntimeDispatches.sessionId, input.sessionId),
+          eq(snapRuntimeDispatches.chatId, input.chatId),
+          eq(snapRuntimeDispatches.userMessageId, input.userMessageId),
+          eq(
+            snapRuntimeDispatches.assistantMessageId,
+            input.assistantMessageId,
+          ),
+          eq(snapRuntimeDispatches.originWorkflowRunId, input.workflowRunId),
+          eq(snapRuntimeDispatches.trainingEligible, true),
+          eq(snapRuntimeDispatches.trainingRevision, SNAP_TRAINING_CONSENT),
+          eq(snapRuntimeDispatches.status, "settled"),
+          gt(snapRuntimeDispatches.expiresAt, sql`now()`),
+          isNull(snapRuntimeDispatches.executionObservation),
+        ),
+      )
+      .returning({ id: snapRuntimeDispatches.operationId });
+    return Boolean(written);
   });
 }
 
@@ -112,6 +176,7 @@ export async function exportOwnSnapTrainingPage(userId: string, page: number) {
         receiptId: snapRuntimeDispatches.receiptId,
         accountedMicros: snapRuntimeDispatches.accountedMicros,
         inputTokens: snapRuntimeDispatches.inputTokens,
+        executionObservation: snapRuntimeDispatches.executionObservation,
       })
       .from(snapRuntimeDispatches)
       .where(
@@ -179,6 +244,9 @@ export async function exportOwnSnapTrainingPage(userId: string, page: number) {
             evidence: {
               source: "native_shadow_prediction",
               outcome: "not_verified",
+              execution: validateSnapExecutionObservation(
+                row.executionObservation,
+              ),
               inputTokens: row.inputTokens,
               sponsoredCostMicros: row.accountedMicros,
             },
