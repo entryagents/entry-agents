@@ -2057,6 +2057,145 @@ async function workspaceHeaderCheck(page, viewport, _theme, _state, name) {
   return { closed, opened };
 }
 
+async function offlineUsageCheck(page, viewport, _theme, state, name) {
+  const hard = state === "offline-usage-hard";
+  const gate = hard ? "hard" : "transient";
+  const card = ".sable-cmp-card";
+  const field = card + " textarea";
+  await page.wait(
+    `document.querySelector('main[data-fixture-gate="${gate}"]')`,
+  );
+  await bodyContains(page, "Offline");
+  const measure = () =>
+    page.evaluate(`(() => {
+    const card = document.querySelector('.sable-cmp-card'), notices = [...document.querySelectorAll('[data-chat-notice]')].filter(e=>e.getBoundingClientRect().height>0).map(e=>({text:e.innerText,height:e.getBoundingClientRect().height}));
+    const first = document.querySelector('[data-chat-notice]').getBoundingClientRect();
+    return {notices, cardHeight:card.getBoundingClientRect().height, blockHeight:card.getBoundingClientRect().bottom-first.top, headerContext:document.querySelector('.topbar-actions-slot').children.length, overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  const before = await measure();
+  await capture(page, name + "-offline");
+  assert.equal(before.overflow, false);
+  if (process.argv.includes("--offline-usage-baseline")) {
+    assert.equal(before.notices.length, 2, "Reproduce redundant notices");
+    return before;
+  }
+  if (hard) {
+    assert.equal(
+      before.notices.length,
+      2,
+      "Known account restriction remains visible",
+    );
+    await bodyContains(page, "Out of credit");
+    assert.equal(
+      await page.evaluate(
+        "document.querySelector('.sable-cmp-card form').inert",
+      ),
+      true,
+    );
+    return before;
+  }
+  assert.equal(
+    before.notices.length,
+    1,
+    "Only one notice when offline and usage is unverified",
+  );
+  assert.equal(before.headerContext, 0, "Context remains in model selector");
+  assert.ok(
+    !before.notices.some((n) => n.text.includes("Usage check unavailable")),
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').disabled",
+    ),
+    false,
+  );
+  await focus(page, field);
+  await page.send("Input.insertText", { text: " offline edit" });
+  const draft = await page.evaluate(
+    "document.querySelector('.sable-cmp-card textarea').value",
+  );
+  await press(page, "Enter");
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>['send','queue','inbox'].includes(c[0])).length",
+    ),
+    0,
+  );
+  await focus(page, "[data-composer-model]");
+  await press(page, "Enter");
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  await page.wait("document.querySelector(" + JSON.stringify(panel) + ")");
+  await bodyContains(page, "Context");
+  await press(page, "Escape");
+  await page.wait("!document.querySelector(" + JSON.stringify(panel) + ")");
+  await page.evaluate("window.fixtureComposerConnection(true)");
+  await bodyContains(page, "Usage check unavailable");
+  const reconnected = await measure();
+  assert.equal(reconnected.notices.length, 1);
+  assert.equal(reconnected.headerContext, 0);
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').value",
+    ),
+    draft,
+  );
+  await focus(page, field);
+  await press(page, "Enter");
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>['send','queue','inbox'].includes(c[0])).length",
+    ),
+    0,
+    "Unverified account remains blocked after reconnect",
+  );
+  if (state.includes("busy")) {
+    await page.wait(
+      `document.querySelector('[aria-label="Stop response"]').disabled===false`,
+    );
+    await activate(
+      page,
+      `document.querySelector('[aria-label="Stop response"]')`,
+    );
+    await page.wait("window.fixtureCalls.some(c=>c[0]==='stop')");
+  }
+  await capture(page, name + "-reconnected");
+  const requestCount = () =>
+    page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='fetch'&&c[1]==='/api/models').length",
+    );
+  const initialRequests = await requestCount();
+  await activate(page, byText("button", "Retry"));
+  await page.wait("typeof window.fixtureReleaseUsage === 'function'");
+  await bodyContains(page, "Checking…");
+  await page.evaluate("window.fixtureComposerConnection(false)");
+  await bodyContains(page, "Offline");
+  assert.equal((await measure()).notices.length, 1);
+  await page.evaluate("window.fixtureComposerConnection(true)");
+  await bodyContains(page, "Checking…");
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-busy')",
+    ),
+    "true",
+  );
+  await page.evaluate(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').click()",
+  );
+  assert.equal(
+    await requestCount(),
+    initialRequests + 1,
+    "Pending Retry survives offline/online and cannot duplicate",
+  );
+  await page.evaluate("window.fixtureReleaseUsage()");
+  await bodyContains(page, "Usage check unavailable");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card [data-chat-notice] button').getAttribute('aria-busy')==='false'",
+  );
+  return { before, reconnected };
+}
+
 async function usageCheckRepair(page, viewport, _theme, state, name) {
   const card = ".sable-cmp-card";
   const field = card + " textarea";
@@ -4464,6 +4603,20 @@ try {
           theme,
           state,
           usageCheckRepair,
+        );
+      }
+      for (const state of [
+        "offline-usage-idle",
+        "offline-usage-busy",
+        "offline-usage-hard",
+      ]) {
+        await runCase(
+          origin,
+          "usage-check",
+          viewport,
+          theme,
+          state,
+          offlineUsageCheck,
         );
       }
       await runCase(

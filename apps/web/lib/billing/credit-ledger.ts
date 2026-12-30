@@ -789,6 +789,32 @@ export async function recordBillableUsage(
       .returning({ id: billingUsageEvents.id });
 
     if (!inserted) {
+      // Modern admitted debits carry an immutable quoted tariff. A
+      // canonical reference identifies one debit portion, not a mutable
+      // cumulative total (midstream and final use separate references).
+      // Preserve legacy no-quote replay behavior: its historical tariff
+      // may be resolved using a changed plan tier after pass expiry.
+      if (opts.modelCreditQuote !== undefined) {
+        const [posted] = await tx
+          .select({
+            cost: billingUsageEvents.costMicros,
+            model: billingUsageEvents.modelId,
+          })
+          .from(billingUsageEvents)
+          .where(
+            and(
+              eq(billingUsageEvents.userId, userId),
+              eq(billingUsageEvents.reference, opts.billingReference),
+            ),
+          )
+          .limit(1);
+        if (
+          !posted ||
+          posted.cost !== costMicros ||
+          posted.model !== (opts.modelId ?? null)
+        )
+          throw new Error("Quoted usage debit requires receipt reconciliation");
+      }
       const [existing] = await tx
         .select({ balance: users.creditBalanceCents })
         .from(users)

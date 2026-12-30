@@ -45,7 +45,8 @@ import "@/app/sessions/[sessionId]/chats/[chatId]/workspace/rail.css";
 const params = new URLSearchParams(location.search);
 const state = params.get("state") ?? "idle";
 const surface = params.get("surface") ?? "composer";
-const offlineComposer = state.startsWith("offline-composer-");
+const offlineComposer =
+  state.startsWith("offline-composer-") || state.startsWith("offline-usage-");
 let offlineFixtureRejectSend = false;
 if (offlineComposer) {
   let online = false;
@@ -193,7 +194,12 @@ function UsageCheckBody() {
     isBusy: busy,
   });
   return (
-    <main style={{ width, maxWidth: "100%" }}>
+    <main
+      style={{ width, maxWidth: "100%" }}
+      data-fixture-gate={
+        gate?.transient ? "transient" : gate ? "hard" : "clear"
+      }
+    >
       <SessionHeader />
       {headerNode &&
         showHeaderContext({
@@ -667,9 +673,11 @@ window.fetch = Object.assign(
           ? null
           : {
               blocked: true,
-              kind: null,
+              kind: state === "offline-usage-hard" ? "paid" : null,
               reason:
-                "Account usage is temporarily unavailable. Retry shortly.",
+                state === "offline-usage-hard"
+                  ? "Out of credit"
+                  : "Account usage is temporarily unavailable. Retry shortly.",
             },
       });
     }

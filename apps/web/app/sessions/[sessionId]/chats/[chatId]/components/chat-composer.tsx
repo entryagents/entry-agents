@@ -857,7 +857,18 @@ export const ChatComposer = memo(
           <div
             className={`sable-cmp-card relative overflow-hidden ${isDragging ? "ring-2 ring-foreground/30" : ""}`}
           >
-            {overlaySlot}
+            {overlaySlot && (
+              // Offline already explains why an unverified usage check cannot
+              // proceed. Keep the overlay mounted (including a pending Retry)
+              // and leave the actual send gate in force until verification.
+              <div
+                hidden={
+                  !isOnline && !isArchived && Boolean(composerGate?.transient)
+                }
+              >
+                {overlaySlot}
+              </div>
+            )}
             {hasPendingCredentials &&
             pendingCredentialsInput &&
             onSubmitCredentials &&
