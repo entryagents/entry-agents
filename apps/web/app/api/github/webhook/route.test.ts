@@ -81,10 +81,18 @@ mock.module("@/lib/sandbox/archive-session", () => ({
 // triggerPrReviewRun; capture it here (zero-config fallback routes through
 // this mock too, with config: null).
 const triggerPrReviewRunCalls: Array<{ customInstruction?: string }> = [];
+let automaticCandidateResults = new Map<
+  string,
+  { triggered: boolean; code?: string; reason?: string } | Error
+>();
 mock.module("@/lib/automations/runner", () => ({
   triggerPrReviewRun: async (params: { customInstruction?: string }) => {
     triggerPrReviewRunCalls.push(params);
-    return { triggered: true };
+    const result = automaticCandidateResults.get(
+      (params as { userId?: string }).userId ?? "",
+    );
+    if (result instanceof Error) throw result;
+    return result ?? { triggered: true };
   },
 }));
 let dispatchCaseVariant: "disabled" | "enabled" | "mixed" | null = null;
@@ -534,6 +542,7 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     triggerPrReviewRunCalls.length = 0;
     reviewPermitted = true;
     canTriggerReviewCalls.length = 0;
+    automaticCandidateResults = new Map();
   });
 
   test("a disabled explicit config prevents zero-config auto review", async () => {
@@ -621,6 +630,98 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
       (c) => (c as { userId?: string }).userId,
     );
     expect(owners).toEqual(["collab-user", "other-user"]);
+  });
+
+  test("one uncertain configured candidate cannot suppress a later eligible owner", async () => {
+    repoReviewConfigs = [
+      { userId: "first-owner", triggerOnMention: true, enabled: true },
+      { userId: "second-owner", triggerOnMention: true, enabled: true },
+    ];
+    automaticCandidateResults.set(
+      "first-owner",
+      new Error("private failure detail"),
+    );
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const body = await res.text();
+    expect(res.status).toBe(503);
+    expect(JSON.parse(body)).toMatchObject({
+      ok: false,
+      reviewsTriggered: 1,
+      reviewOutcomes: { triggered: 1, unknownErrors: 1 },
+    });
+    expect(triggerPrReviewRunCalls).toHaveLength(2);
+    expect(body).not.toContain("first-owner");
+    expect(body).not.toContain("private failure");
+  });
+
+  test("zero-config independent owner failures are isolated too", async () => {
+    installationsByInstallationId = [
+      { userId: "first-owner" },
+      { userId: "second-owner" },
+    ];
+    automaticCandidateResults.set(
+      "first-owner",
+      new Error("private failure detail"),
+    );
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      ok: false,
+      reviewsTriggered: 1,
+      reviewOutcomes: { triggered: 1, unknownErrors: 1 },
+    });
+    expect(triggerPrReviewRunCalls).toHaveLength(2);
+  });
+
+  test("enabled config reports plan and billing holds without exposing reason or payer", async () => {
+    repoReviewConfigs = [
+      { userId: "plan-owner", triggerOnMention: true, enabled: true },
+      { userId: "billing-owner", triggerOnMention: true, enabled: true },
+      { userId: "held-owner", triggerOnMention: true, enabled: true },
+    ];
+    automaticCandidateResults.set("plan-owner", {
+      triggered: false,
+      code: "PLAN_UPGRADE_REQUIRED",
+      reason: "private plan detail",
+    });
+    automaticCandidateResults.set("billing-owner", {
+      triggered: false,
+      code: "BILLING_UNAVAILABLE",
+      reason: "private billing detail",
+    });
+    automaticCandidateResults.set("held-owner", {
+      triggered: false,
+      reason: "private unknown detail",
+    });
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const body = await res.text();
+    expect(res.status).toBe(200);
+    expect(JSON.parse(body)).toMatchObject({
+      ok: true,
+      reviewsTriggered: 0,
+      reviewOutcomes: {
+        planUpgradeRequired: 1,
+        billingUnavailable: 1,
+        notTriggered: 1,
+      },
+    });
+    expect(triggerPrReviewRunCalls).toHaveLength(3);
+    expect(body).not.toContain("private");
+    expect(body).not.toContain("plan-owner");
+    expect(canTriggerReviewCalls).toHaveLength(1);
+  });
+
+  test("unpermitted sender still dispatches no configured owner", async () => {
+    repoReviewConfigs = [
+      { userId: "owner", triggerOnMention: true, enabled: true },
+    ];
+    reviewPermitted = false;
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    expect(await res.json()).toMatchObject({
+      reviewsTriggered: 0,
+      reason: "sender-not-permitted",
+    });
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
   test("ignores PR events opened by a bot", async () => {

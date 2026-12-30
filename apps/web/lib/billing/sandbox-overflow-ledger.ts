@@ -15,7 +15,11 @@ import {
   getUserCreditBreakdown,
   type UserCreditBreakdown,
 } from "./credit-ledger";
-import { spendFromLots } from "./credit-lots";
+import { prepareLots, spendFromLots } from "./credit-lots";
+import {
+  assertNoActiveSharedCreditHoldTx,
+  sharedCreditHoldAuthorityReady,
+} from "./shared-credit-hold-authority";
 import {
   resolveFreeSandboxAnchor,
   resolveSandboxUsagePeriod,
@@ -292,6 +296,12 @@ export async function reconcileSandboxOverflowCharge(params: {
   if (slice.overflowChargeCents > 0 && !params.isAdmin) {
     const debitCents = slice.overflowChargeCents;
     await db.transaction(async (tx) => {
+      if (sharedCreditHoldAuthorityReady()) {
+        // Same owner lock as every hold reservation. The old read-only
+        // estimate is not permission to spend another operation's hold.
+        await prepareLots(tx, params.userId);
+        await assertNoActiveSharedCreditHoldTx(tx, params.userId);
+      }
       const [updated] = await tx
         .update(users)
         .set({

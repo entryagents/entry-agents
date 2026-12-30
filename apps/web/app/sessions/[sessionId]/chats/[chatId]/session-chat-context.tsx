@@ -233,7 +233,7 @@ type SessionChatContextValue = {
   /** Attempt to reconnect to an existing sandbox */
   attemptReconnection: () => Promise<ReconnectionStatus>;
   /** Clear a transient chat error and attempt to resume an active stream */
-  retryChatStream: (opts?: RetryChatStreamOptions) => void;
+  retryChatStream: (opts?: RetryChatStreamOptions) => boolean;
   /** Timestamp (ms) of the last SSE byte received on the active stream (including keepalives) */
   getLastChunkReceivedAt: () => number;
   /** Timestamp (ms) of the last parsed UIMessageChunk received on the active stream */

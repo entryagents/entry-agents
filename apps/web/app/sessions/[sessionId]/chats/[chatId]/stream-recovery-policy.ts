@@ -58,6 +58,7 @@ export function getStreamRecoveryDecision(options: {
   isProbeInFlight: boolean;
   isVisibilityRecovery?: boolean;
   hasActiveSendMessages?: boolean;
+  hasAutoRetriedCurrentError?: boolean;
   minIntervalMs?: number;
   stallMs?: number;
 }): StreamRecoveryDecision {
@@ -69,6 +70,7 @@ export function getStreamRecoveryDecision(options: {
     isProbeInFlight,
     isVisibilityRecovery = false,
     hasActiveSendMessages = false,
+    hasAutoRetriedCurrentError = false,
     minIntervalMs = STREAM_RECOVERY_MIN_INTERVAL_MS,
   } = options;
 
@@ -76,9 +78,12 @@ export function getStreamRecoveryDecision(options: {
     return "none";
   }
 
-  if (status === "error") {
-    return "retry-error";
+  if (status === "error" && !hasAutoRetriedCurrentError) {
+    return isProbeInFlight ? "none" : "retry-error";
   }
+  // The one-shot attach latch limits retries, not read-only observation.
+  // A Workflow can finish after its viewer's single soft attach failed.
+  // Let visibility/poll events continue into the passive probe path.
 
   // When the tab regains visibility, network returns, or multi-device sync
   // runs, probe the server to check if a workflow is running or finished.
@@ -103,6 +108,22 @@ export function getStreamRecoveryDecision(options: {
   }
 
   return "none";
+}
+
+/** Only a newly observed active server owner gets another passive attach
+ * while the client remains errored. Checkpoint changes on the same run
+ * are not a reason to continually open replacement readers. */
+export function shouldAttachErroredServerStream(options: {
+  operationActive: boolean;
+  previouslyAttached: boolean;
+  previousAttachedStreamId: string | null;
+  serverActiveStreamId: string | null;
+}): boolean {
+  return (
+    !options.operationActive &&
+    (!options.previouslyAttached ||
+      options.previousAttachedStreamId !== options.serverActiveStreamId)
+  );
 }
 
 export function shouldScheduleStallRecovery(options: {

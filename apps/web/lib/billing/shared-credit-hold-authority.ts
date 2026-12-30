@@ -307,6 +307,25 @@ export async function assertLegacyImageReferenceUnclaimedTx(
     );
 }
 
+/** Defense in depth for a future coordinated cutover. The caller must
+ * already hold the owner row lock. Uncoordinated debits, even from a
+ * different attempt or producer, cannot spend reserved capacity. A
+ * post-effect caller must durably reconcile the original usage; this
+ * rejection is not evidence of zero spend. Do not activate until every
+ * producer's admission and recovery paths are integrated. */
+export async function assertNoActiveSharedCreditHoldTx(
+  tx: Tx,
+  owner: string,
+): Promise<void> {
+  const [active] = await tx
+    .select({ id: holds.id })
+    .from(holds)
+    .where(and(eq(holds.owner, owner), inArray(holds.state, [...ACTIVE])))
+    .limit(1);
+  if (active)
+    throw new Error("Legacy debit requires shared capacity reconciliation");
+}
+
 export async function reserveStagedCredit(
   scope: CreditHoldScope,
   maximumMicros: number,

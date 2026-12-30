@@ -16,6 +16,7 @@ import {
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
   shouldScheduleStallRecovery,
+  shouldAttachErroredServerStream,
 } from "../stream-recovery-policy";
 
 /**
@@ -25,11 +26,12 @@ import {
  * anything. Only controls polling -- never whether we reconnect.
  */
 const RECOVERY_POLL_INTERVAL_MS = 2_500;
+const ERRORED_COMPLETION_RECONCILE_INTERVAL_MS = 10_000;
 
 type RetryChatStream = (opts?: {
   auto?: boolean;
   strategy?: "hard" | "soft" | "reconnect";
-}) => void;
+}) => boolean;
 
 type UseStreamRecoveryParams = {
   sessionId: string;
@@ -81,15 +83,27 @@ export function useStreamRecovery({
   const lastStreamRecoveryAtRef = useRef(0);
   const streamRecoveryProbeInFlightRef = useRef(false);
   const hasAutoRetriedCurrentErrorRef = useRef(false);
+  const lastErroredAttachRef = useRef<{
+    chatId: string;
+    activeStreamId: string | null;
+  } | null>(null);
+  const lastErroredCompletionRef = useRef<{
+    chatId: string;
+    stamp: string;
+    attemptedAt: number;
+  } | null>(null);
   const lastServerStampRef = useRef<{
     chatId: string;
     stamp: string;
     isStreaming: boolean;
+    activeStreamId: string | null;
   } | null>(null);
 
   useEffect(() => {
     if (status !== "error") {
       hasAutoRetriedCurrentErrorRef.current = false;
+      lastErroredAttachRef.current = null;
+      lastErroredCompletionRef.current = null;
     }
   }, [status, chatId]);
 
@@ -122,6 +136,7 @@ export function useStreamRecovery({
       isProbeInFlight: streamRecoveryProbeInFlightRef.current,
       isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery || opts?.isPoll),
       hasActiveSendMessages: hasActiveSendMessages?.() ?? false,
+      hasAutoRetriedCurrentError: hasAutoRetriedCurrentErrorRef.current,
       minIntervalMs: 2_000,
     });
 
@@ -138,7 +153,21 @@ export function useStreamRecovery({
       }
       hasAutoRetriedCurrentErrorRef.current = true;
       lastStreamRecoveryAtRef.current = now;
-      retryChatStream({ auto: true });
+      // A pending local reader or a declined runtime retry is not an
+      // accepted attachment. Keep probing until the same owner can attach.
+      if (isStreamOperationActive?.()) return;
+      const accepted = retryChatStream({ auto: true });
+      const lastObserved = lastServerStampRef.current;
+      if (
+        accepted &&
+        lastObserved?.chatId === chatId &&
+        lastObserved.isStreaming
+      ) {
+        lastErroredAttachRef.current = {
+          chatId,
+          activeStreamId: lastObserved.activeStreamId,
+        };
+      }
       return;
     }
 
@@ -181,6 +210,7 @@ export function useStreamRecovery({
           chatId,
           stamp: serverStamp,
           isStreaming: Boolean(serverChat?.isStreaming),
+          activeStreamId: serverChat?.activeStreamId ?? null,
         };
 
         if (serverChat?.status === "cancelled") {
@@ -217,11 +247,26 @@ export function useStreamRecovery({
             retryChatStream({ auto: true, strategy: "soft" });
           } else if (
             live.status === "error" &&
-            serverChat &&
-            serverChat.status !== "failed" &&
-            serverChat.status !== "cancelled"
+            serverChat?.status === "completed"
           ) {
-            await onReconcileSnapshot?.();
+            // A failed snapshot fetch may leave the SDK in error. Retry
+            // terminal reconciliation slowly until it clears, not a full
+            // transcript download on every lightweight status poll.
+            const previousAttempt = lastErroredCompletionRef.current;
+            const attemptedAt = Date.now();
+            if (
+              previousAttempt?.chatId !== chatId ||
+              previousAttempt.stamp !== serverStamp ||
+              attemptedAt - previousAttempt.attemptedAt >=
+                ERRORED_COMPLETION_RECONCILE_INTERVAL_MS
+            ) {
+              lastErroredCompletionRef.current = {
+                chatId,
+                stamp: serverStamp,
+                attemptedAt,
+              };
+              await onReconcileSnapshot?.();
+            }
           } else if (
             (previous !== null && previous.stamp !== serverStamp) ||
             (previous === null && live.hasPendingTurn)
@@ -231,11 +276,39 @@ export function useStreamRecovery({
           return;
         }
 
-        // Attach when this device is not yet streaming or errored out, and no
-        // single-flight mount resume / send operation is already connecting.
+        // An errored viewer has no healthy live reader to diagnose. Continue
+        // passive observation, attaching only for a newly observed active
+        // owner and never once per checkpoint or while another attach is active.
+        if (live.status === "error") {
+          const lastAttach = lastErroredAttachRef.current;
+          if (
+            shouldAttachErroredServerStream({
+              operationActive,
+              previouslyAttached: lastAttach?.chatId === chatId,
+              previousAttachedStreamId:
+                lastAttach?.chatId === chatId
+                  ? lastAttach.activeStreamId
+                  : null,
+              serverActiveStreamId: serverChat.activeStreamId ?? null,
+            }) &&
+            !isChatStoppedByUser(chatId)
+          ) {
+            hasAutoRetriedCurrentErrorRef.current = true;
+            if (retryChatStream({ auto: true, strategy: "soft" })) {
+              lastErroredAttachRef.current = {
+                chatId,
+                activeStreamId: serverChat.activeStreamId ?? null,
+              };
+            }
+          }
+          return;
+        }
+
+        // Attach when this device is not yet streaming and no single-flight
+        // mount resume / send operation is already connecting.
         if (
-          ((!live.isChatInFlight && !operationActive) ||
-            live.status === "error") &&
+          !live.isChatInFlight &&
+          !operationActive &&
           !isChatStoppedByUser(chatId)
         ) {
           hasAutoRetriedCurrentErrorRef.current = false;

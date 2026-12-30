@@ -499,9 +499,19 @@ test.skipIf(!port)(
         binding,
       ))!;
       const { recordBillableUsage } = await import("../billing/credit-ledger");
+      // The coordinated producer fence denies the competing legacy writer.
+      await expect(
+        recordBillableUsage("mixed", 0.03, {
+          billingReference: "language-without-hold",
+        }),
+      ).rejects.toThrow("Legacy debit requires shared capacity reconciliation");
+      // Exercise the existing mixed-version bypass scenario separately:
+      // an already-running legacy writer may still consume old capacity.
+      coordinated = false;
       await recordBillableUsage("mixed", 0.03, {
         billingReference: "language-without-hold",
       });
+      coordinated = true;
       const mixedReceipt = "fixture-mixed-receipt-12345";
       expect(await markImageReceiptVerified(mixed, mixedReceipt)).toBe(true);
       expect(

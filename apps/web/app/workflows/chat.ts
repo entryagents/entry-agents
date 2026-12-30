@@ -76,6 +76,10 @@ import {
 } from "@/lib/chat/ui-part-guards";
 import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
 import {
+  classifyManagedOccurrenceRunEntry,
+  type ManagedOccurrenceLaunch,
+} from "@/lib/automations/scheduled-occurrence-run-entry";
+import {
   canScheduleRetryRecovery,
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
@@ -290,6 +294,8 @@ type Options = {
   readOnlyGithub?: boolean;
   automationId?: string;
   automationRunId?: string;
+  /** Internal staged scheduler launch only; never accepted from chat clients. */
+  managedOccurrenceLaunch?: ManagedOccurrenceLaunch;
   prReviewRunId?: string;
   managedReviewOriginRunId?: string;
   isMentionCustomTask?: boolean;
@@ -3054,6 +3060,13 @@ export async function runAgentWorkflow(options: Options) {
   "use workflow";
 
   const { workflowRunId } = getWorkflowMetadata();
+  // The staged occurrence path is hard-off. Marked or malformed marked
+  // launches must never fall through into legacy history, stream ownership,
+  // billing, model or tool execution. Unmarked compatibility stays exact.
+  if (
+    classifyManagedOccurrenceRunEntry(options, workflowRunId).kind !== "legacy"
+  )
+    return;
   const writable = getWritable<UIMessageChunk>();
 
   let admittedSegmentDigest: string | undefined;
