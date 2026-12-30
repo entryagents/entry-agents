@@ -2481,6 +2481,109 @@ async function sidebarRowCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
+async function creditNoticeAuthCheck(page, viewport, _theme, _state, name) {
+  const trigger = "[data-composer-model]";
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const toast = "[data-sonner-toast]";
+  const quote = "Remaining $3.20 credit → up to $1.60 model-price usage";
+  const toastShowsQuote = `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes(${JSON.stringify(quote)}))`;
+  const queryPanel = `document.querySelector(${JSON.stringify(panel)})`;
+  const panelShowsQuote = `${queryPanel}.textContent.includes(${JSON.stringify(quote)})`;
+  const open = async () => {
+    await focus(page, trigger);
+    await press(page, "Enter");
+    await page.wait(`${queryPanel}?.querySelector('[cmdk-list]')`);
+  };
+  const close = async () => {
+    await press(page, "Escape");
+    await page.wait(`!${queryPanel}`);
+    await page.wait(
+      viewport.mobile
+        ? "document.activeElement.matches('[data-composer-model]')"
+        : "document.activeElement.matches('.sable-cmp-card textarea')",
+    );
+  };
+  const initialHeight = await page.evaluate(
+    "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+  );
+  await open();
+  const option = `[...document.querySelectorAll(${JSON.stringify(panel + " [role=option]")})].find(el=>el.textContent.includes("Fixture B"))`;
+  await page.wait(option);
+  await page.evaluate(`(${option}).click()`);
+  await page.wait(`!${queryPanel}`);
+  await page.wait(toastShowsQuote);
+  await page.evaluate("window.fixtureSetAuthError(true)");
+  await delay(300);
+  const staleToast = await page.evaluate(toastShowsQuote);
+  await open();
+  const usage = `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.trim()==="View usage")`;
+  await page.wait(usage);
+  await page.evaluate(`(${usage}).click()`);
+  await page.wait(`${queryPanel}.textContent.includes("Usage")`);
+  await delay(250);
+  const staleDetails = await page.evaluate(panelShowsQuote);
+  await capture(page, name + "-auth-error");
+  if (process.argv.includes("--credit-auth-baseline")) {
+    assert.equal(
+      staleToast,
+      true,
+      "Reproduce unverified account's lingering toast",
+    );
+    assert.equal(
+      staleDetails,
+      true,
+      "Reproduce unverified account's stale credit quote",
+    );
+    return { staleToast, staleDetails, initialHeight };
+  }
+  assert.equal(
+    staleToast,
+    false,
+    "Unverified auth must dismiss the previous credit toast",
+  );
+  assert.equal(
+    staleDetails,
+    false,
+    "Unverified auth must not show a credit quote",
+  );
+  await page.wait(`${queryPanel}.textContent.includes("Usage unavailable")`);
+  assert.equal(
+    await page.evaluate(
+      `${queryPanel}.textContent.includes("No pacing limits")`,
+    ),
+    false,
+    "Unverified usage cannot imply unlimited pacing",
+  );
+  await page.evaluate("window.fixtureSetAuthError(false)");
+  await page.wait(panelShowsQuote);
+  await page.wait(
+    `${queryPanel}.textContent.includes("No pacing limits on Builder")`,
+  );
+  assert.equal(
+    await page.evaluate(toastShowsQuote),
+    false,
+    "Returning to same verified account/rate must not re-toast",
+  );
+  await close();
+  await open();
+  await bodyContains(page, "Context");
+  await close();
+  equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+    ),
+    initialHeight,
+    "Verification must not resize composer",
+  );
+  equal(
+    await page.evaluate("window.fixtureCalls.filter(c=>c[0]==='send').length"),
+    0,
+  );
+  return { staleToast, staleDetails, initialHeight };
+}
+
 async function creditNoticeCheck(page, viewport, _theme, state, name) {
   const trigger = "[data-composer-model]";
   const panel = viewport.mobile
@@ -5017,14 +5120,20 @@ try {
       );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"])
-      for (const state of ["credit-notice", "credit-notice-effort"])
+      for (const state of [
+        "credit-notice",
+        "credit-notice-effort",
+        "credit-notice-auth",
+      ])
         await runCase(
           origin,
           "credit-notice",
           viewport,
           theme,
           state,
-          creditNoticeCheck,
+          state === "credit-notice-auth"
+            ? creditNoticeAuthCheck
+            : creditNoticeCheck,
         );
   const passed = report.filter((item) => item.passed).length;
   console.log(

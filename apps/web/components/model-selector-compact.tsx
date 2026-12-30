@@ -130,7 +130,10 @@ export function ModelSelectorCompact({
     isAdmin,
     error: sessionError,
   } = useSession();
-  const accountId = sessionLoading ? undefined : session?.user?.id;
+  // SWR can retain a previous session after an auth transport failure. It
+  // is not verification of the account that owns a cached credit receipt.
+  const accountId =
+    sessionLoading || sessionError ? undefined : session?.user?.id;
   const { data: snapPilotRevoked } = useSWR<boolean>(
     snapPilotRevocationKey(accountId),
     null,
@@ -146,17 +149,18 @@ export function ModelSelectorCompact({
   const confirmedAccount = useRef<string | null | undefined>(undefined);
 
   useEffect(() => {
-    if (sessionLoading || !authSnapshotAvailable) return;
+    if (!sessionError && (sessionLoading || !authSnapshotAvailable)) return;
     const next = accountId ?? null;
     const previous = confirmedAccount.current;
     confirmedAccount.current = next;
-    // Initial hydration/loading is not evidence of an account switch.
+    // Initial hydration is not a switch; an explicit failed verification
+    // must hide the previous account's credit notice until identity returns.
     if (previous !== undefined && previous !== next) {
       modelCreditToastOwnership.accountTransition(previous, next);
       deliberateSelection.current = null;
       activeCreditRate.current = null;
     }
-  }, [accountId, authSnapshotAvailable, sessionLoading]);
+  }, [accountId, authSnapshotAvailable, sessionLoading, sessionError]);
 
   useEffect(
     () => () => modelCreditToastOwnership.unmount(creditToastSelector),

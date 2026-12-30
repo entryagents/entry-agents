@@ -295,24 +295,30 @@ export function useSessionChatRuntime({
           ) {
             pendingSegmentHandoffRef.current = false;
             setIsReconnecting(true);
-            // The server has committed the handoff by the time this segment
-            // finishes, so switching the run id here is race-free and the
-            // resume below re-attaches to the right run.
+            const ownerTransport = activeTransportRef.current ?? transport;
+            const previousRunId = ownerTransport.getActiveWorkflowRunId();
             const nextRunId = pendingNextRunIdRef.current;
             pendingNextRunIdRef.current = null;
-            if (nextRunId) {
-              (activeTransportRef.current ?? transport).setActiveWorkflowRunId(
-                nextRunId,
-              );
-            }
-            // Defer to next microtask so the current makeRequest() exits its
-            // finally block before the next segment stream starts.
+            // A declined passive resume must not claim the successor run ID.
+            // The existing server-ahead recovery can then observe the mismatch.
+            // Do not retry or enqueue a second GET/POST from the finish callback.
             queueMicrotask(() => {
-              void activeController.runExclusive({
-                kind: "resume",
-                forceReplace: false,
-                execute: () => chatRef.current.resumeStream(),
-              });
+              void activeController
+                .resumeAdvertisedHandoff({
+                  mayResume: () =>
+                    !userStoppedRef.current &&
+                    !isChatStoppedByUser(chatId) &&
+                    streamControllerRef.current === activeController &&
+                    ownerTransport ===
+                      (activeTransportRef.current ?? transport) &&
+                    ownerTransport.getActiveWorkflowRunId() === previousRunId,
+                  assignNextRun: () => {
+                    if (nextRunId)
+                      ownerTransport.setActiveWorkflowRunId(nextRunId);
+                  },
+                  resume: () => chatRef.current.resumeStream(),
+                })
+                .catch(() => {});
             });
             return;
           }
