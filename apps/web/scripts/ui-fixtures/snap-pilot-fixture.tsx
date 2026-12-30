@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SWRConfig, useSWRConfig } from "swr";
 import { useModelOptions } from "@/hooks/use-model-options";
+import { SnapTrainingPreference } from "@/components/snap-training-preference";
 import { SnapShadowPreference } from "@/components/snap-shadow-preference";
 import { ModelSelectorCompact } from "@/components/model-selector-compact";
 
@@ -16,6 +17,7 @@ const globalAuto = state === "global";
 const revokeRace = state === "revoke-stale" || state === "revoke-failed";
 let consent = state === "managed" || state === "revokable-off" || revokeRace;
 let revoked = false;
+let trainingConsent = state === "revokable-off";
 const calls: Array<{ url: string; method: string; body?: unknown }> = [];
 Object.assign(window, { fixtureCalls: calls });
 window.fetch = Object.assign(
@@ -58,6 +60,36 @@ window.fetch = Object.assign(
         (state === "revoke-stale" && revoked && !consent)
           ? { snapPilotPreviewAccountId: "pilot-owner" }
           : {}),
+      });
+    }
+    if (path === "/api/settings/snap-training" && method === "GET") {
+      if (!available && !trainingConsent)
+        return Response.json({ error: "Not found" }, { status: 404 });
+      return Response.json({
+        accountId,
+        revision: "atlas-own-native-decisions-v1",
+        enabled: trainingConsent,
+        available,
+      });
+    }
+    if (path === "/api/settings/snap-training" && method === "PATCH") {
+      if (
+        !owner ||
+        !admin ||
+        Object.keys(body ?? {}).length !== 1 ||
+        !(
+          body.trainingConsent === "disabled" ||
+          (available &&
+            body.trainingConsent === "atlas-own-native-decisions-v1")
+        )
+      )
+        throw new Error("Unexpected fixture training consent mutation");
+      trainingConsent =
+        body.trainingConsent === "atlas-own-native-decisions-v1";
+      return Response.json({
+        accountId,
+        revision: "atlas-own-native-decisions-v1",
+        enabled: trainingConsent,
       });
     }
     if (path === "/api/settings/snap-shadow" && method === "GET") {
@@ -108,6 +140,7 @@ function App() {
   return (
     <main className="mx-auto max-w-xl space-y-4 p-3">
       <SnapShadowPreference />
+      <SnapTrainingPreference />
       <div className="flex h-11 items-center rounded-xl border border-border px-2">
         <ModelSelectorCompact
           value={value}

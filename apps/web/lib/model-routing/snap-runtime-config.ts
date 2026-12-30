@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 
+export const SNAP_TRAINING_CONSENT = "atlas-own-native-decisions-v1";
 export const SNAP_PILOT_CONSENT = "coarse-state-shadow-v1";
 export const SNAP_PILOT_RESERVE_MICROS = 16_000;
 export const SNAP_PILOT_MAX_ATTEMPTS = 100;

@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 353,
+    "componentFiles": 354,
     "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
@@ -994,6 +994,7 @@
         "components/sessions/quick-switch.tsx",
         "components/slash-command-dropdown.tsx",
         "components/snap-shadow-preference.tsx",
+        "components/snap-training-preference.tsx",
         "components/snippet-chip.tsx",
         "components/streaming-markdown.tsx",
         "components/task-group-view.tsx",

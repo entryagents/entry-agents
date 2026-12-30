@@ -85,6 +85,18 @@ try {
               `Boolean(document.querySelector('[aria-label="Snap decision pilot"]'))`,
             ),
           );
+          await clickText("Allow training export");
+          await page.wait(
+            'document.querySelector("main").innerText.includes("Revoke data consent")',
+          );
+          assert.match(
+            await page.evaluate('document.querySelector("main").innerText'),
+            /Enable pilot/,
+          );
+          await clickText("Revoke data consent");
+          await page.wait(
+            'document.querySelector("main").innerText.includes("Allow training export")',
+          );
           await clickText("Enable pilot");
           await page.wait(
             'document.querySelector("main").innerText.includes("Revoke consent")',
@@ -114,6 +126,8 @@ try {
             'window.fixtureCalls.filter(c=>c.method==="PATCH").map(c=>c.body)',
           );
           assert.deepEqual(mutations, [
+            { trainingConsent: "atlas-own-native-decisions-v1" },
+            { trainingConsent: "disabled" },
             { consent: "coarse-state-shadow-v1" },
             { consent: "disabled" },
           ]);
@@ -163,6 +177,7 @@ try {
             /Consent saved; preview is currently unavailable/,
           );
           await clickText("Revoke consent");
+          await clickText("Revoke data consent");
           await page.wait(
             `!document.querySelector('[aria-label="Snap decision pilot"]')`,
           );
@@ -182,6 +197,17 @@ try {
               false,
             );
         }
+        if (
+          ["normal", "other", "off", "auth-error", "revokable-off"].includes(
+            state,
+          )
+        )
+          assert.equal(
+            await page.evaluate(
+              `Boolean(document.querySelector('[aria-label="ATLAS data consent"]'))`,
+            ),
+            false,
+          );
         assert.equal(
           await page.evaluate(
             "document.documentElement.scrollWidth<=innerWidth+1",
