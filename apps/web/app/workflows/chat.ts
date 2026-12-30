@@ -3305,6 +3305,8 @@ export async function runAgentWorkflow(options: Options) {
   let exhaustedMaxSteps = false;
   const stepBudgetNotice =
     "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
+  const settlementUnconfirmedNotice =
+    "Billing could not be confirmed. This run stopped; saved progress is available.";
   let managedTerminalStepAttempted = false;
   const usesReviewSubmission = Boolean(
     options.prReviewRunId && !options.isMentionCustomTask,
@@ -4410,17 +4412,31 @@ export async function runAgentWorkflow(options: Options) {
 
       if (result.failedDebits && result.failedDebits.length > 0) {
         telemetry.recordStep("flushStepDebitsStep");
-        await flushStepDebitsStep(options.userId, result.failedDebits).catch(
-          (err) => {
-            console.error(
-              `[chat-workflow] Failed to flush ${result.failedDebits?.length} deferred debit(s) for chat ${options.chatId}:`,
-              err,
-            );
-          },
-        );
+        try {
+          await flushStepDebitsStep(options.userId, result.failedDebits);
+        } catch {
+          console.error(
+            `[chat-workflow] Settlement unconfirmed in batch of ${result.failedDebits.length} deferred debit(s) in chat ${options.chatId}`,
+          );
+          // The durable runAgentStep result retains failedDebits with the
+          // original reference, model, amount and quote. Never discard
+          // the known prior usage or authorize another paid effect on
+          // the assumption this failed settlement was a successful debit.
+          explicitStopCause = "settlement_unconfirmed";
+        }
       }
 
       wasAborted = wasAborted || result.stepWasAborted;
+      if (explicitStopCause === "settlement_unconfirmed" && !wasAborted) {
+        // Stop or a successor may have arrived while the debit flush was
+        // draining. Recheck control before choosing a primary terminal
+        // outcome. An unknown read never authorizes paid work: the
+        // settlement stop stands and the final owner-CAS guards writes.
+        wasAborted = await checkChatCancelledStep(
+          options.chatId,
+          workflowRunId,
+        ).catch(() => false);
+      }
       finalFinishReason = result.finishReason;
       remainingBalanceCents = result.remainingBalanceCents;
       remainingWindowBudgetCents = result.remainingWindowBudgetCents;
@@ -4477,6 +4493,7 @@ export async function runAgentWorkflow(options: Options) {
         workspaceRecoveryNotice || workspaceCapacityNotice;
       if (
         workspaceStopNotice &&
+        explicitStopCause !== "settlement_unconfirmed" &&
         !wasAborted &&
         !creditExhausted &&
         !windowExhausted &&
@@ -4573,7 +4590,8 @@ export async function runAgentWorkflow(options: Options) {
           creditExhausted ||
           windowExhausted ||
           turnSpendCapped ||
-          wasAborted
+          wasAborted ||
+          explicitStopCause === "settlement_unconfirmed"
         ) {
           finalFinishReason = "stop";
           break;
@@ -4722,6 +4740,10 @@ export async function runAgentWorkflow(options: Options) {
           workflowRunId,
         );
       }
+
+      // The preceding checkpoint is retained. Stop before recovery,
+      // compaction, continuation or another model/tool invocation.
+      if (explicitStopCause === "settlement_unconfirmed") break;
 
       // Keep the prompt prefix strictly append-only between real compactions.
       // Mutating earlier tool results mid-turn invalidates DeepSeek/OpenAI/Anthropic
@@ -5223,6 +5245,9 @@ export async function runAgentWorkflow(options: Options) {
     }
 
     if (wasAborted) {
+      // Stop remains the primary terminal authority even if settlement failed
+      // concurrently. The durable step result and bounded failed-flush log
+      // carry the secondary evidence; no separate cancelled-state mutation.
       if (
         !managedClosureSettledOriginRunId &&
         pendingAssistantResponse.parts.length > 0
@@ -5298,9 +5323,11 @@ export async function runAgentWorkflow(options: Options) {
       ),
     };
     const usageVerificationNotice =
-      explicitStopCause === "usage_unverified"
-        ? "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound."
-        : undefined;
+      explicitStopCause === "settlement_unconfirmed"
+        ? settlementUnconfirmedNotice
+        : explicitStopCause === "usage_unverified"
+          ? "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound."
+          : undefined;
     const isManagedAutomatedRun = Boolean(
       options.automationRunId || options.prReviewRunId,
     );
@@ -5409,7 +5436,11 @@ export async function runAgentWorkflow(options: Options) {
         metadata: {
           ...pendingAssistantResponse.metadata,
           turnError: usageVerificationNotice,
-          usageCostUnverified: true,
+          // A known provider estimate is distinct from unconfirmed wallet
+          // settlement; do not relabel a known estimate as a lower bound.
+          ...(explicitStopCause === "usage_unverified"
+            ? { usageCostUnverified: true as const }
+            : {}),
         },
       };
     }
@@ -6128,9 +6159,11 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
-                        (terminalStopCause === "usage_unverified"
-                          ? "The model’s complete usage cost could not be verified."
-                          : undefined) ??
+                        (terminalStopCause === "settlement_unconfirmed"
+                          ? settlementUnconfirmedNotice
+                          : terminalStopCause === "usage_unverified"
+                            ? "The model’s complete usage cost could not be verified."
+                            : undefined) ??
                         managedMissingTerminalNotice ??
                         (invalidReviewSubmission
                           ? invalidReviewSubmissionNotice
@@ -6258,8 +6291,10 @@ async function flushStepDebitsStep(
 
   if (debits.length === 0) return;
   const { recordBillableUsage } = await import("@/lib/billing/credit-ledger");
-  await Promise.all(
-    debits.map((entry) =>
+  // Do not allow one rejected write to let terminal cleanup or a retry
+  // overtake another in-flight debit. Each retry keeps its original reference.
+  const outcomes = await Promise.allSettled(
+    debits.map(async (entry) =>
       recordBillableUsage(userId, Number(entry.costUsd), {
         billingReference: entry.billingReference,
         ...(entry.modelCreditQuote !== undefined
@@ -6270,6 +6305,8 @@ async function flushStepDebitsStep(
       }),
     ),
   );
+  if (outcomes.some((outcome) => outcome.status === "rejected"))
+    throw new Error("Usage settlement unconfirmed");
 }
 
 const runAgentStep = async (
