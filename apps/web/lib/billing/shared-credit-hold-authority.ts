@@ -223,19 +223,28 @@ function mainStepScopeFamily(scope: CreditHoldScope): string | null {
 function familyReferences(base: string): string[] {
   return [base, `${base}:midstream`, `${base}:final`];
 }
-async function hasLegacyMainStepDebit(
+// Runtime image attempts and legacy image debits use the same canonical
+// operation identity. Keep this separate from generic fixture hold IDs.
+function imageScopeReference(scope: CreditHoldScope): string | null {
+  return scope.producer === "image" && digest(scope.attempt)
+    ? `image:${scope.attempt}`
+    : null;
+}
+async function hasLegacyProducerDebit(
   tx: Tx,
   scope: CreditHoldScope,
 ): Promise<boolean> {
   const base = mainStepScopeFamily(scope);
-  if (!base) return false;
+  const image = imageScopeReference(scope);
+  const references = base ? familyReferences(base) : image ? [image] : [];
+  if (!references.length) return false;
   const [found] = await tx
     .select({ id: billingUsageEvents.id })
     .from(billingUsageEvents)
     .where(
       and(
         eq(billingUsageEvents.userId, scope.owner),
-        inArray(billingUsageEvents.reference, familyReferences(base)),
+        inArray(billingUsageEvents.reference, references),
       ),
     )
     .limit(1);
@@ -272,6 +281,32 @@ export async function assertLegacyMainStepFamilyUnclaimedTx(
     );
 }
 
+/** The legacy metered ledger cannot acquire an image receipt already owned
+ * by the coordinated producer. Call under the existing owner row lock. */
+export async function assertLegacyImageReferenceUnclaimedTx(
+  tx: Tx,
+  owner: string,
+  reference: string,
+): Promise<void> {
+  const attempt = /^image:([a-f0-9]{64})$/.exec(reference)?.[1];
+  if (!attempt) return;
+  const [row] = await tx
+    .select({ id: holds.id })
+    .from(holds)
+    .where(
+      and(
+        eq(holds.owner, owner),
+        eq(holds.attempt, attempt),
+        eq(holds.producer, "image"),
+      ),
+    )
+    .limit(1);
+  if (row)
+    throw new Error(
+      "Legacy image debit requires shared receipt reconciliation",
+    );
+}
+
 export async function reserveStagedCredit(
   scope: CreditHoldScope,
   maximumMicros: number,
@@ -298,7 +333,7 @@ export async function reserveStagedCreditTx(
     return matches(existing, scope) && existing.maximumMicros === maximumMicros
       ? { outcome: "duplicate" as const, state: existing.state }
       : { outcome: "conflict" as const };
-  if (await hasLegacyMainStepDebit(tx, scope))
+  if (await hasLegacyProducerDebit(tx, scope))
     return { outcome: "legacy_debit_present" as const };
   const active = await loadActive(tx, scope.owner);
   if (!active || active.rows.length >= MAX_HOLDS)
@@ -359,74 +394,84 @@ export async function transitionStagedCredit(
   action: "dispatch" | "unknown" | "cancel",
 ) {
   if (!validScope(scope)) return { outcome: "invalid" as const };
-  return db.transaction(async (tx) => {
-    const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
-    const row = await readHold(tx, scope);
-    if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
-    if (action === "dispatch" && row.state === "held") {
-      if (await hasLegacyMainStepDebit(tx, scope))
-        return { outcome: "legacy_debit_present" as const };
-      // Reserve and dispatch are separate durable boundaries. Revalidate
-      // before granting the one-shot effect authorization: a legacy
-      // bypass, expiry or another blocked receipt may have intervened.
-      const active = await loadActive(tx, scope.owner);
-      if (!active) return { outcome: "capacity" as const };
-      if (active.rows.some((r) => r.state === "blocked"))
-        return { outcome: "blocked_account" as const };
-      const allocation = await validateHeldAllocation(
-        tx,
-        row,
-        active,
-        now,
-        Math.ceil(row.maximumMicros / MICROS_PER_CENT),
-      );
-      if (!allocation.ok)
-        return {
-          outcome: "allocation_unavailable" as const,
-          reason: allocation.reason,
-        };
-      const [account] = await tx
-        .select({ carry: users.billingAccruedMicros })
-        .from(users)
-        .where(eq(users.id, scope.owner));
-      if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
-        return { outcome: "invalid" as const };
-      if (
-        availableMicros(prepared.balanceCents, account.carry) <
-        outstandingMicros(active.rows)
-      )
-        return { outcome: "insufficient" as const };
-      await tx
-        .update(holds)
-        .set({
-          state: "dispatched",
-          dispatchedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(holds.id, row.id));
-      return { outcome: "dispatch_once" as const };
-    }
+  return db.transaction((tx) => transitionStagedCreditTx(tx, scope, action));
+}
+
+/** Compound producers can authorize their effect in the same transaction
+ * as their own attempt. The caller must never open a second transaction
+ * while holding this owner row. */
+export async function transitionStagedCreditTx(
+  tx: Tx,
+  scope: CreditHoldScope,
+  action: "dispatch" | "unknown" | "cancel",
+) {
+  if (!validScope(scope)) return { outcome: "invalid" as const };
+  const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
+  const row = await readHold(tx, scope);
+  if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
+  if (action === "dispatch" && row.state === "held") {
+    if (await hasLegacyProducerDebit(tx, scope))
+      return { outcome: "legacy_debit_present" as const };
+    // Reserve and dispatch are separate durable boundaries. Revalidate
+    // before granting the one-shot effect authorization: a legacy
+    // bypass, expiry or another blocked receipt may have intervened.
+    const active = await loadActive(tx, scope.owner);
+    if (!active) return { outcome: "capacity" as const };
+    if (active.rows.some((r) => r.state === "blocked"))
+      return { outcome: "blocked_account" as const };
+    const allocation = await validateHeldAllocation(
+      tx,
+      row,
+      active,
+      now,
+      Math.ceil(row.maximumMicros / MICROS_PER_CENT),
+    );
+    if (!allocation.ok)
+      return {
+        outcome: "allocation_unavailable" as const,
+        reason: allocation.reason,
+      };
+    const [account] = await tx
+      .select({ carry: users.billingAccruedMicros })
+      .from(users)
+      .where(eq(users.id, scope.owner));
+    if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
+      return { outcome: "invalid" as const };
     if (
-      action === "unknown" &&
-      (row.state === "dispatched" || row.state === "unknown")
-    ) {
-      await tx
-        .update(holds)
-        .set({ state: "unknown", updatedAt: new Date() })
-        .where(eq(holds.id, row.id));
-      return { outcome: "unknown" as const };
-    }
-    if (action === "cancel" && row.state === "held") {
-      // Authoritative non-dispatch: the only transition that permits the
-      // caller to dispatch never happened. Unknown is never cancelled.
-      await tx
-        .update(holds)
-        .set({ state: "cancelled", updatedAt: new Date() })
-        .where(eq(holds.id, row.id));
-      return { outcome: "cancelled" as const };
-    }
-    return { outcome: "not_permitted" as const, state: row.state };
-  });
+      availableMicros(prepared.balanceCents, account.carry) <
+      outstandingMicros(active.rows)
+    )
+      return { outcome: "insufficient" as const };
+    await tx
+      .update(holds)
+      .set({
+        state: "dispatched",
+        dispatchedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(holds.id, row.id));
+    return { outcome: "dispatch_once" as const };
+  }
+  if (
+    action === "unknown" &&
+    (row.state === "dispatched" || row.state === "unknown")
+  ) {
+    await tx
+      .update(holds)
+      .set({ state: "unknown", updatedAt: new Date() })
+      .where(eq(holds.id, row.id));
+    return { outcome: "unknown" as const };
+  }
+  if (action === "cancel" && row.state === "held") {
+    // Authoritative non-dispatch: the only transition that permits the
+    // caller to dispatch never happened. Unknown is never cancelled.
+    await tx
+      .update(holds)
+      .set({ state: "cancelled", updatedAt: new Date() })
+      .where(eq(holds.id, row.id));
+    return { outcome: "cancelled" as const };
+  }
+  return { outcome: "not_permitted" as const, state: row.state };
 }
 
 export type VerifiedStagedCreditReceipt = {
@@ -445,150 +490,168 @@ export async function settleStagedCredit(
     !validMicros(receipt.billedMicros)
   )
     return { outcome: "invalid" as const };
-  return db.transaction(async (tx) => {
-    const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
-    const row = await readHold(tx, scope);
-    if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
-    if (row.state === "settled" || row.state === "blocked") {
-      return row.receiptKey === receipt.key &&
-        row.receiptDigest === receipt.digest &&
-        row.billedMicros === receipt.billedMicros
-        ? {
-            outcome:
-              row.state === "settled"
-                ? ("duplicate" as const)
-                : ("blocked" as const),
-            chargedCents: row.chargedCents,
-            balanceAfter: row.balanceAfter,
-            reason: row.blockedReason,
-          }
-        : { outcome: "conflict" as const };
-    }
-    if (row.state !== "dispatched" && row.state !== "unknown")
-      return { outcome: "not_permitted" as const };
-    // Receipt key must have proven authority independent of tenant/attempt.
-    // Unique constraint is the race-safe fence (also catches concurrent owners).
-    const [already] = await tx
-      .select({ id: holds.id })
-      .from(holds)
-      .where(eq(holds.receiptKey, receipt.key))
-      .limit(1);
-    if (already) return { outcome: "conflict" as const };
-    const receiptValues = {
-      receiptKey: receipt.key,
-      receiptDigest: receipt.digest,
-      billedMicros: receipt.billedMicros,
-      receiptRecordedAt: new Date(),
-      updatedAt: new Date(),
-    };
-    const block = async (reason: string) => {
-      await tx
-        .update(holds)
-        .set({ ...receiptValues, state: "blocked", blockedReason: reason })
-        .where(eq(holds.id, row.id));
-      return { outcome: "blocked" as const, reason };
-    };
-    // Legacy midstream/final may have written between a staged reservation
-    // and the receipt. Preserve the verified receipt as blocked, never debit again.
-    if (await hasLegacyMainStepDebit(tx, scope))
-      return block("legacy_debit_present");
-    if (receipt.billedMicros > row.maximumMicros)
-      return block("receipt_exceeds_bound");
-    const [account] = await tx
-      .select({ carry: users.billingAccruedMicros })
-      .from(users)
-      .where(eq(users.id, scope.owner));
-    if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
-      return block("invalid_carry");
-    const micros = account.carry + receipt.billedMicros;
-    const cents = Math.floor(micros / MICROS_PER_CENT);
-    const takes: LotSlice[] = [];
-    if (receipt.billedMicros > 0) {
-      const capacity = availableMicros(prepared.balanceCents, account.carry);
-      if (capacity < BigInt(receipt.billedMicros))
-        return block("insufficient_posted_balance");
-      const active = await loadActive(tx, scope.owner);
-      if (!active) return block("unresolved_capacity");
-      // ceil(final micros/cent) backs both whole debited cents and any
-      // fractional liability carried to the next ledger debit.
-      const allocation = await validateHeldAllocation(
-        tx,
-        row,
-        active,
-        now,
-        Math.ceil(receipt.billedMicros / MICROS_PER_CENT),
-      );
-      if (!allocation.ok) return block(allocation.reason);
-      const otherLiability = outstandingMicros(
-        active.rows.filter((r) => r.id !== row.id),
-      );
-      if (capacity - BigInt(receipt.billedMicros) < otherLiability)
-        return block("held_account_capacity_changed");
-      let remaining = cents;
-      for (const slice of allocation.slices) {
-        if (remaining === 0) break;
-        const take = Math.min(remaining, slice.cents);
-        takes.push({ id: slice.id, cents: take });
-        remaining -= take;
-      }
-      if (remaining !== 0) return block("allocation_incomplete");
-    }
-    // A verified known-zero receipt incurs no liability and may release its
-    // hold even after expiry. Missing/unknown receipts never enter this path.
-    const reference = mainStepScopeFamily(scope) ?? `shared-hold:${row.id}`;
-    const [inserted] = await tx
-      .insert(billingUsageEvents)
-      .values({
-        id: nanoid(),
-        userId: scope.owner,
-        reference,
-        costMicros: receipt.billedMicros,
-        modelId: scope.model,
-      })
-      .onConflictDoNothing({
-        target: [billingUsageEvents.userId, billingUsageEvents.reference],
-      })
-      .returning({ id: billingUsageEvents.id });
-    if (!inserted) return block("orphan_usage_reference");
-    for (const take of takes)
-      await tx
-        .update(creditLots)
-        .set({
-          remainingCents: sql`${creditLots.remainingCents}-${take.cents}`,
-        })
-        .where(
-          and(eq(creditLots.id, take.id), eq(creditLots.userId, scope.owner)),
-        );
-    const balanceAfter = prepared.balanceCents - cents;
-    await tx
-      .update(users)
-      .set({
-        creditBalanceCents: balanceAfter,
-        billingAccruedMicros: micros % MICROS_PER_CENT,
-      })
-      .where(eq(users.id, scope.owner));
-    await syncPlanPool(tx, scope.owner);
-    if (cents > 0)
-      await tx.insert(creditTransactions).values({
-        id: nanoid(),
-        userId: scope.owner,
-        type: "usage_debit",
-        amountCents: -cents,
-        balanceAfterCents: balanceAfter,
-        description: "Verified shared hold settlement",
-        modelId: scope.model,
-        billingReference: reference,
-      });
+  return db.transaction((tx) => settleStagedCreditTx(tx, scope, receipt));
+}
+
+/** Settlement and a producer's durable artifact/usage publication share
+ * the same transaction. A producer write failure rolls back the debit. */
+export async function settleStagedCreditTx(
+  tx: Tx,
+  scope: CreditHoldScope,
+  receipt: VerifiedStagedCreditReceipt,
+) {
+  if (
+    !validScope(scope) ||
+    !digest(receipt.key) ||
+    !digest(receipt.digest) ||
+    !validMicros(receipt.billedMicros)
+  )
+    return { outcome: "invalid" as const };
+  const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
+  const row = await readHold(tx, scope);
+  if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
+  if (row.state === "settled" || row.state === "blocked") {
+    return row.receiptKey === receipt.key &&
+      row.receiptDigest === receipt.digest &&
+      row.billedMicros === receipt.billedMicros
+      ? {
+          outcome:
+            row.state === "settled"
+              ? ("duplicate" as const)
+              : ("blocked" as const),
+          chargedCents: row.chargedCents,
+          balanceAfter: row.balanceAfter,
+          reason: row.blockedReason,
+        }
+      : { outcome: "conflict" as const };
+  }
+  if (row.state !== "dispatched" && row.state !== "unknown")
+    return { outcome: "not_permitted" as const };
+  // Receipt key must have proven authority independent of tenant/attempt.
+  // Unique constraint is the race-safe fence (also catches concurrent owners).
+  const [already] = await tx
+    .select({ id: holds.id })
+    .from(holds)
+    .where(eq(holds.receiptKey, receipt.key))
+    .limit(1);
+  if (already) return { outcome: "conflict" as const };
+  const receiptValues = {
+    receiptKey: receipt.key,
+    receiptDigest: receipt.digest,
+    billedMicros: receipt.billedMicros,
+    receiptRecordedAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const block = async (reason: string) => {
     await tx
       .update(holds)
-      .set({
-        ...receiptValues,
-        state: "settled",
-        settledAt: new Date(),
-        chargedCents: cents,
-        balanceAfter,
-      })
+      .set({ ...receiptValues, state: "blocked", blockedReason: reason })
       .where(eq(holds.id, row.id));
-    return { outcome: "settled" as const, chargedCents: cents, balanceAfter };
-  });
+    return { outcome: "blocked" as const, reason };
+  };
+  // Legacy midstream/final may have written between a staged reservation
+  // and the receipt. Preserve the verified receipt as blocked, never debit again.
+  if (await hasLegacyProducerDebit(tx, scope))
+    return block("legacy_debit_present");
+  if (receipt.billedMicros > row.maximumMicros)
+    return block("receipt_exceeds_bound");
+  const [account] = await tx
+    .select({ carry: users.billingAccruedMicros })
+    .from(users)
+    .where(eq(users.id, scope.owner));
+  if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
+    return block("invalid_carry");
+  const micros = account.carry + receipt.billedMicros;
+  const cents = Math.floor(micros / MICROS_PER_CENT);
+  const takes: LotSlice[] = [];
+  if (receipt.billedMicros > 0) {
+    const capacity = availableMicros(prepared.balanceCents, account.carry);
+    if (capacity < BigInt(receipt.billedMicros))
+      return block("insufficient_posted_balance");
+    const active = await loadActive(tx, scope.owner);
+    if (!active) return block("unresolved_capacity");
+    // ceil(final micros/cent) backs both whole debited cents and any
+    // fractional liability carried to the next ledger debit.
+    const allocation = await validateHeldAllocation(
+      tx,
+      row,
+      active,
+      now,
+      Math.ceil(receipt.billedMicros / MICROS_PER_CENT),
+    );
+    if (!allocation.ok) return block(allocation.reason);
+    const otherLiability = outstandingMicros(
+      active.rows.filter((r) => r.id !== row.id),
+    );
+    if (capacity - BigInt(receipt.billedMicros) < otherLiability)
+      return block("held_account_capacity_changed");
+    let remaining = cents;
+    for (const slice of allocation.slices) {
+      if (remaining === 0) break;
+      const take = Math.min(remaining, slice.cents);
+      takes.push({ id: slice.id, cents: take });
+      remaining -= take;
+    }
+    if (remaining !== 0) return block("allocation_incomplete");
+  }
+  // A verified known-zero receipt incurs no liability and may release its
+  // hold even after expiry. Missing/unknown receipts never enter this path.
+  const reference =
+    mainStepScopeFamily(scope) ??
+    imageScopeReference(scope) ??
+    `shared-hold:${row.id}`;
+  const [inserted] = await tx
+    .insert(billingUsageEvents)
+    .values({
+      id: nanoid(),
+      userId: scope.owner,
+      reference,
+      costMicros: receipt.billedMicros,
+      modelId: scope.model,
+    })
+    .onConflictDoNothing({
+      target: [billingUsageEvents.userId, billingUsageEvents.reference],
+    })
+    .returning({ id: billingUsageEvents.id });
+  if (!inserted) return block("orphan_usage_reference");
+  for (const take of takes)
+    await tx
+      .update(creditLots)
+      .set({
+        remainingCents: sql`${creditLots.remainingCents}-${take.cents}`,
+      })
+      .where(
+        and(eq(creditLots.id, take.id), eq(creditLots.userId, scope.owner)),
+      );
+  const balanceAfter = prepared.balanceCents - cents;
+  await tx
+    .update(users)
+    .set({
+      creditBalanceCents: balanceAfter,
+      billingAccruedMicros: micros % MICROS_PER_CENT,
+    })
+    .where(eq(users.id, scope.owner));
+  await syncPlanPool(tx, scope.owner);
+  if (cents > 0)
+    await tx.insert(creditTransactions).values({
+      id: nanoid(),
+      userId: scope.owner,
+      type: "usage_debit",
+      amountCents: -cents,
+      balanceAfterCents: balanceAfter,
+      description: "Verified shared hold settlement",
+      modelId: scope.model,
+      billingReference: reference,
+    });
+  await tx
+    .update(holds)
+    .set({
+      ...receiptValues,
+      state: "settled",
+      settledAt: new Date(),
+      chargedCents: cents,
+      balanceAfter,
+    })
+    .where(eq(holds.id, row.id));
+  return { outcome: "settled" as const, chargedCents: cents, balanceAfter };
 }

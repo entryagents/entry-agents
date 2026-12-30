@@ -34,6 +34,8 @@ let recoveryCalls = 0;
 let storageFailure = false;
 let attachedCalls = 0;
 let claimAllowed = true;
+let claimCalls = 0;
+let lastBinding: unknown;
 let configured = true;
 let claimPrice = 0;
 let settledPrice = 0;
@@ -57,7 +59,11 @@ mock.module("./image-dispatch-store", () => ({
   claimImageDispatch: async (
     _identity: unknown,
     selected: GatewayImageModel,
+    _enforceCreditBlock: boolean,
+    binding: unknown,
   ) => {
+    claimCalls++;
+    lastBinding = binding;
     claimPrice = selected.costMicros;
     return claimAllowed ? { ...claim, priceMicros: selected.costMicros } : null;
   },
@@ -124,6 +130,8 @@ beforeEach(() => {
   storageFailure = false;
   attachedCalls = 0;
   claimAllowed = true;
+  claimCalls = 0;
+  lastBinding = undefined;
   configured = true;
   claimPrice = 0;
   settledPrice = 0;
@@ -205,6 +213,7 @@ test("disabled, absent configuration, absent catalog and insufficient budget do 
   currentModel = model;
   expect(await context(false)).toBeUndefined();
   expect(gatewayCalls).toBe(0);
+  expect(claimCalls).toBe(0);
 });
 test("valid claimed callback reaches the real gateway parser and settles once before inline output", async () => {
   enabled = true;
@@ -322,6 +331,12 @@ test("agent quality override reserves and settles the selected matrix price, not
     size: "1024x1024",
   });
   expect(claimPrice).toBe(107000);
+  expect(lastBinding).toEqual({
+    prompt: input.prompt,
+    size: "1024x1024",
+    quality: "high",
+    quoteVersion: "c".repeat(64),
+  });
   expect(settledPrice).toBe(107000);
   expect(onSettled).toHaveBeenCalledWith(107000, 10);
   expect(gatewayCalls).toBe(1);

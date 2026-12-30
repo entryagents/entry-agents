@@ -7,6 +7,7 @@ import { billingUsageEvents, creditTransactions, users } from "@/lib/db/schema";
 import { lotKindForTransaction } from "./credit-lot-policy";
 import {
   assertLegacyMainStepFamilyUnclaimedTx,
+  assertLegacyImageReferenceUnclaimedTx,
   sharedCreditHoldAuthorityReady,
 } from "./shared-credit-hold-authority";
 import {
@@ -760,6 +761,11 @@ export async function recordBillableUsage(
     // cutover must retain deferred evidence rather than charge this family twice.
     if (sharedCreditHoldAuthorityReady()) {
       await assertLegacyMainStepFamilyUnclaimedTx(
+        tx,
+        userId,
+        opts.billingReference,
+      );
+      await assertLegacyImageReferenceUnclaimedTx(
         tx,
         userId,
         opts.billingReference,
