@@ -152,6 +152,15 @@ export async function GET(req: Request) {
     );
   }
 
+  let expiredSnapPilotPayloadsCleared: number | null = null;
+  try {
+    const { pruneExpiredSnapPilotData } =
+      await import("@/lib/model-routing/snap-runtime-store");
+    expiredSnapPilotPayloadsCleared = await pruneExpiredSnapPilotData();
+  } catch {
+    console.warn("[cron/telegram-alerts] Snap pilot retention unavailable");
+  }
+
   let expiredSnapshotsDeleted = 0;
   let legacySnapshotCleanupDisabled: boolean | null = null;
   try {
@@ -180,6 +189,7 @@ export async function GET(req: Request) {
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
       expiredAutoDecisionsDeleted,
+      expiredSnapPilotPayloadsCleared,
       expiredSnapshotsDeleted,
       legacySnapshotCleanupDisabled,
     });

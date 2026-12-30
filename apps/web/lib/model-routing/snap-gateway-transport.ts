@@ -64,9 +64,9 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-/** Native gateway transport for the explicitly authorized synthetic live
- * evaluation. No alternate model, provider URL, redirect or automatic retry.
- * The caller still owns the durable budget and opaque operation IDs. */
+/** Native gateway transport for an explicitly authorized synthetic evaluation
+ * or a durably admitted runtime shadow. No alternate model, provider URL,
+ * redirect or automatic retry. The caller owns budget and operation identity. */
 export function createSnapGatewayTransport(params: {
   apiKey: string;
   fetchImpl?: typeof fetch;

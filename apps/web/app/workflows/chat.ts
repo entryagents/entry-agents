@@ -319,6 +319,7 @@ type AutoDecisionObservation =
 
 type ChatModelRuntime = {
   autoDecisionObservation?: AutoDecisionObservation;
+  snapPilotState?: import("@/lib/model-routing/snap-decision").ShadowState;
   selectedModelId: string;
   modelId: string;
   agentOptions: Omit<
@@ -812,6 +813,7 @@ async function resolveChatModelRuntime(params: {
   teamRoleModels?: Record<string, string>;
   latestPromptText?: string;
   observeInitialAutoDecision?: true;
+  allowNativeSnapPilot?: true;
   modelCreditTariff?: string;
   legacyContinuation?: boolean;
   /** Concrete selection from the server-owned previous segment, never from
@@ -911,6 +913,28 @@ async function resolveChatModelRuntime(params: {
   // abort mid-turn the instant it goes to zero, instead of only
   // discovering the overspend in one lump sum after the whole turn
   // finishes (see the old chat-post-finish.ts behavior this replaces).
+  let snapPilotCandidate = false;
+  if (
+    params.observeInitialAutoDecision &&
+    params.allowNativeSnapPilot &&
+    selectedModelId === "auto" &&
+    isAdminUser &&
+    sessionRecord.kind === "interactive" &&
+    process.env.ENTRY_SNAP_RUNTIME_ENABLED === "1"
+  ) {
+    try {
+      const { getSnapPilotConfig } =
+        await import("@/lib/model-routing/snap-runtime-config");
+      const config = getSnapPilotConfig();
+      if (config?.ownerId === params.userId) {
+        const { getSnapPilotConsent } =
+          await import("@/lib/model-routing/snap-runtime-store");
+        snapPilotCandidate = await getSnapPilotConsent(params.userId);
+      }
+    } catch {
+      // Consent or optional shadow instrumentation unavailable: baseline only.
+    }
+  }
   let startingBalanceCents = 0;
   let windowBudgetCents: number | null = null;
   let autoDecisionWindows: Parameters<
@@ -1073,7 +1097,7 @@ async function resolveChatModelRuntime(params: {
     windowBudgetCents = pacing.windowBudgetCents;
     if (
       params.observeInitialAutoDecision &&
-      process.env.ENTRY_AUTO_OBSERVATION_ENABLED === "1"
+      (process.env.ENTRY_AUTO_OBSERVATION_ENABLED === "1" || snapPilotCandidate)
     ) {
       autoDecisionWindows = {
         fiveHour: [totals.last5HoursCents, planUsageWindows.fiveHourLimitCents],
@@ -1323,7 +1347,22 @@ async function resolveChatModelRuntime(params: {
       // Optional instrumentation must never prevent model admission.
     }
   }
+  let snapPilotState: ChatModelRuntime["snapPilotState"];
+  if (snapPilotCandidate) {
+    try {
+      const { makeShadowState } =
+        await import("@/lib/model-routing/snap-decision");
+      snapPilotState = makeShadowState({
+        prompt: params.latestPromptText ?? "",
+        balanceCents: startingBalanceCents,
+        windows: autoDecisionWindows,
+      });
+    } catch {
+      // Shadow classification never changes admission.
+    }
+  }
   return withoutUndefined({
+    ...(snapPilotState ? { snapPilotState } : {}),
     ...(autoDecisionObservation ? { autoDecisionObservation } : {}),
     selectedModelId: selectedModelId ?? mainModelSelection.id,
     modelId: mainModelSelection.id,
@@ -1355,6 +1394,20 @@ async function resolveChatModelRuntime(params: {
   });
 }
 
+async function runSnapRuntimeShadowStep(
+  turn: import("@/lib/model-routing/snap-runtime-store").SnapPilotTurn,
+  state: import("@/lib/model-routing/snap-decision").ShadowState,
+): Promise<void> {
+  "use step";
+  try {
+    const { runSnapRuntimeShadow } =
+      await import("@/lib/model-routing/snap-runtime-service");
+    await runSnapRuntimeShadow(turn, state);
+  } catch {
+    // Optional, sponsored observation cannot fail or re-route the admitted turn.
+    console.warn("[snap-shadow] Observation unavailable");
+  }
+}
 async function recordAutoDecisionObservationStep(
   input: Parameters<
     typeof import("@/lib/model-routing/auto-observation-store").recordAutoDecisionObservation
@@ -3027,7 +3080,12 @@ export async function runAgentWorkflow(options: Options) {
     !options.automationRunId &&
     !options.automationId &&
     !options.readOnlyGithub
-      ? { observeInitialAutoDecision: true as const }
+      ? {
+          observeInitialAutoDecision: true as const,
+          ...(!options.agentOptions?.model
+            ? { allowNativeSnapPilot: true as const }
+            : {}),
+        }
       : {}),
     ...(continuationModel ? { continuationModel } : {}),
     ...(options.isContinuationSegment && options.modelCreditTariff
@@ -3252,6 +3310,30 @@ export async function runAgentWorkflow(options: Options) {
         workflowRunId,
         observation: modelRuntime.autoDecisionObservation,
       }).catch(() => {});
+    }
+
+    if (
+      activeStreamClaim === "claimed" &&
+      latestMessage.role === "user" &&
+      !options.agentOptions?.model &&
+      !(
+        typeof modelRuntime.agentOptions.model === "object" &&
+        modelRuntime.agentOptions.model?.gatewayConfig
+      ) &&
+      modelRuntime.snapPilotState
+    ) {
+      await runSnapRuntimeShadowStep(
+        {
+          userId: options.userId,
+          sessionId: options.sessionId,
+          chatId: options.chatId,
+          userMessageId: latestMessage.id,
+          assistantMessageId: assistantId,
+          workflowRunId,
+          baselineModelId: modelRuntime.modelId,
+        },
+        modelRuntime.snapPilotState,
+      ).catch(() => {});
     }
 
     // AGENT-FIRST (owner 2026-09-19): the model turn must start -- and be
