@@ -16,6 +16,7 @@
   </p>
 
   <p>
+    <img alt="Project status: Beta" src="https://img.shields.io/badge/Status-Beta-64748B?style=flat-square">
     <a href="LICENSE.md"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square"></a>
     <img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white">
     <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white">
