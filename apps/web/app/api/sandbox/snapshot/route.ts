@@ -13,7 +13,10 @@ import {
   requireOwnedSession,
   requireOwnedSessionWithSandboxGuard,
 } from "@/app/api/sessions/_lib/session-context";
-import { updateSession } from "@/lib/db/sessions";
+import {
+  updateSession,
+  publishSnapshotRestoreIfUnchanged,
+} from "@/lib/db/sessions";
 import { SandboxCapacityQueuedError } from "@/lib/sandbox/admission-errors";
 import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
@@ -168,6 +171,14 @@ export async function PUT(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  if (sessionRecord.lifecycleRunId?.startsWith("verified-cleanup:delete:"))
+    return Response.json(
+      {
+        error: "Workspace cleanup in progress; retry shortly.",
+        code: "WORKSPACE_RECOVERY_REQUIRED",
+      },
+      { status: 409 },
+    );
   if (sessionRecord.lifecycleState === "hibernating") {
     return Response.json(
       { error: "Workspace backup in progress; retry shortly" },
@@ -378,7 +389,7 @@ export async function PUT(req: Request) {
         } as SandboxState,
       }))) as Parameters<typeof updateSession>[1]["sandboxState"];
 
-    await updateSession(sessionId, {
+    const published = await publishSnapshotRestoreIfUnchanged(sessionRecord, {
       sandboxState: restoredState,
       ...(sandboxType !== "boxd" && {
         snapshotUrl: null,
@@ -387,6 +398,15 @@ export async function PUT(req: Request) {
       lifecycleVersion: getNextLifecycleVersion(sessionRecord.lifecycleVersion),
       ...buildActiveLifecycleUpdate(restoredState),
     });
+    if (!published)
+      return Response.json(
+        {
+          error:
+            "Workspace changed during restoration; original state retained. Retry shortly.",
+          code: "WORKSPACE_RECOVERY_REQUIRED",
+        },
+        { status: 409 },
+      );
 
     try {
       await kickSandboxLifecycleWorkflow({
@@ -446,10 +466,23 @@ export async function PUT(req: Request) {
       !legacySnapshotId &&
       (isSandboxNotFoundError(message) || isSandboxUnavailableError(message))
     ) {
-      await updateSession(sessionId, {
-        sandboxState: clearSandboxResumeState(sessionRecord.sandboxState),
-        ...buildHibernatedLifecycleUpdate(),
-      });
+      const cleared = await publishSnapshotRestoreIfUnchanged(
+        sessionRecord,
+        {
+          sandboxState: clearSandboxResumeState(sessionRecord.sandboxState),
+          ...buildHibernatedLifecycleUpdate(),
+        },
+        { requireUnclaimed: true },
+      );
+      if (!cleared)
+        return Response.json(
+          {
+            error:
+              "Workspace changed during restoration; original state retained. Retry shortly.",
+            code: "WORKSPACE_RECOVERY_REQUIRED",
+          },
+          { status: 409 },
+        );
       console.error(
         `[Snapshot Restore] session=${sessionId} success=false error=${message}`,
       );

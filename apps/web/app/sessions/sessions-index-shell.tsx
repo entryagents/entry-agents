@@ -313,6 +313,13 @@ export function SessionsIndexShell() {
     "idle" | "saving" | "opening"
   >("idle");
   const isCreating = creationPhase !== "idle";
+  const [showCreationStatus, setShowCreationStatus] = useState(false);
+  useEffect(() => {
+    setShowCreationStatus(false);
+    if (!isCreating) return;
+    const timeout = window.setTimeout(() => setShowCreationStatus(true), 2000);
+    return () => window.clearTimeout(timeout);
+  }, [isCreating]);
   const submissionSequence = useRef(0);
   const activeSubmission = useRef<number | null>(null);
   const openingFromRoute = useRef<string | null>(null);
@@ -736,7 +743,7 @@ export function SessionsIndexShell() {
       </header>
 
       <div className="flex flex-1 flex-col items-center justify-center px-3 py-6 sm:px-6">
-        <div className="w-full max-w-3xl space-y-3">
+        <div className="relative w-full max-w-3xl space-y-3">
           <div className="mb-3 text-center">
             <h1 className="text-2xl font-medium tracking-tight text-foreground sm:text-3xl">
               {reviewRunId ? "Review fix draft" : "What do you want to build?"}
@@ -817,6 +824,7 @@ export function SessionsIndexShell() {
                 ref={composerRef}
                 isArchived={false}
                 isChatInFlight={false}
+                isCreatingChat={isCreating}
                 hasPendingResponse={false}
                 composerGate={composerGate}
                 modelId={effectiveModelId}
@@ -891,9 +899,11 @@ export function SessionsIndexShell() {
             role="status"
             aria-live="polite"
             className={
-              isCreating || !viewerId
+              !viewerId
                 ? "px-1 text-xs text-muted-foreground"
-                : "sr-only"
+                : isCreating && showCreationStatus
+                  ? "absolute top-full px-1 text-xs text-muted-foreground"
+                  : "sr-only"
             }
           >
             {!viewerId

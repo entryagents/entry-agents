@@ -22,6 +22,8 @@ type FixtureRow = {
   cloneUrl: string | null;
   sandboxState: Record<string, unknown> | null;
   sandboxProvisioningRunId: string | null;
+  lifecycleRunId: string | null;
+  lifecycleVersion: number;
   updatedAt: Date;
 };
 const state = {
@@ -32,6 +34,7 @@ const state = {
   starts: 0,
   replaceOwner: false,
   archiveBeforeFailure: false,
+  beforeFailurePatch: null as Partial<FixtureRow> | null,
   queueMode: false,
   queueExists: false,
   otherActiveWorkspaces: 3,
@@ -132,8 +135,14 @@ mock.module("@/lib/db/sessions", () => ({
   clearSessionSandboxProvisioningRunIdIfOwned: async (
     _id: string,
     run: string,
+    archivedOnly = false,
   ) => {
-    if (state.row.sandboxProvisioningRunId !== run) return false;
+    if (
+      state.row.sandboxProvisioningRunId !== run ||
+      (archivedOnly &&
+        (state.row.status !== "archived" || state.row.lifecycleRunId !== null))
+    )
+      return false;
     update({ sandboxProvisioningRunId: null });
     return true;
   },
@@ -141,10 +150,14 @@ mock.module("@/lib/db/sessions", () => ({
     _id: string,
     run: string,
     message: string,
+    expected: Pick<FixtureRow, "lifecycleRunId" | "lifecycleVersion">,
   ) => {
     if (
       state.row.sandboxProvisioningRunId !== run ||
-      state.row.status === "archived"
+      state.row.status === "archived" ||
+      state.row.lifecycleState !== "provisioning" ||
+      state.row.lifecycleRunId !== expected.lifecycleRunId ||
+      state.row.lifecycleVersion !== expected.lifecycleVersion
     )
       return false;
     update({
@@ -229,6 +242,7 @@ mock.module("@/lib/sandbox/provisioning", () => ({
         lifecycleError: null,
       });
     }
+    if (state.beforeFailurePatch) update(state.beforeFailurePatch);
     if (state.error) throw new Error(state.error);
     const sandboxState = { type: "boxd", machineName: "verified-name" };
     update({ sandboxState, lifecycleState: "active" });
@@ -298,6 +312,8 @@ beforeEach(() => {
     cloneUrl: "https://github.com/example/repo.git",
     sandboxState: null,
     sandboxProvisioningRunId: null,
+    lifecycleRunId: null,
+    lifecycleVersion: 3,
     updatedAt: new Date(1000),
   };
   state.token = false;
@@ -306,6 +322,7 @@ beforeEach(() => {
   state.starts = 0;
   state.replaceOwner = false;
   state.archiveBeforeFailure = false;
+  state.beforeFailurePatch = null;
   state.queueMode = false;
   state.queueExists = false;
   state.otherActiveWorkspaces = 3;
@@ -556,6 +573,57 @@ describe("sandbox provisioning terminal workflow behavior", () => {
     expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
     expect(state.row.lifecycleState).toBe("provisioning");
     expect(state.row.lifecycleError).toBeNull();
+  });
+  test("late lifecycle identity or version retains original provisioning claim on failure", async () => {
+    for (const changed of [
+      { lifecycleRunId: "new-lifecycle" },
+      { lifecycleVersion: 4 },
+      { lifecycleState: "migrating" },
+    ]) {
+      for (const message of [
+        githubError,
+        "HTTP 502",
+        "SANDBOX_CONCURRENCY_LIMIT_REACHED: all slots occupied",
+      ]) {
+        update({
+          status: "active",
+          lifecycleState: "provisioning",
+          lifecycleVersion: 3,
+          lifecycleRunId: null,
+          sandboxProvisioningRunId: "run-1",
+          lifecycleError: null,
+        });
+        state.beforeFailurePatch = changed;
+        state.error = message;
+        expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+          skipped: true,
+          reason: "provisioning-owner-unverified",
+        });
+        expect(state.row.sandboxProvisioningRunId).toBe("run-1");
+        expect(state.row.lifecycleError).toBeNull();
+        expect(state.row).toMatchObject(changed);
+      }
+    }
+  });
+  test("unchanged healthy sleeping lifecycle marker does not block successful provisioning", async () => {
+    update({ lifecycleRunId: "healthy-sleeping-run" });
+    state.error = "";
+    expect(await sandboxProvisioningWorkflow("session-1")).toMatchObject({
+      skipped: false,
+    });
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleRunId).toBe("healthy-sleeping-run");
+    expect(state.row.lifecycleState).toBe("active");
+  });
+  test("unchanged lifecycle identity permits normal failure settlement", async () => {
+    update({ lifecycleRunId: "healthy-existing-lease" });
+    expect(await sandboxProvisioningWorkflow("session-1")).toMatchObject({
+      skipped: true,
+      reason: "blocked-setup",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleRunId).toBe("healthy-existing-lease");
+    expect(state.row.lifecycleState).toBe("failed");
   });
   test("archive during blocked provisioning releases only its own claim", async () => {
     state.archiveBeforeFailure = true;

@@ -3636,7 +3636,7 @@ async function newChatSaveCheck(page, _viewport, _theme, state, name) {
     "window.fixtureCalls.filter(c=>c[0]==='create-session').length===1",
   );
   const during = await page.evaluate(
-    `(()=>({body:document.body.innerText,queue:!!document.querySelector('[aria-label="Queue message"]'),stop:!!document.querySelector('[aria-label="Stop response"]'),overlay:[...document.querySelectorAll('[role=status]')].some(e=>getComputedStyle(e).position==="fixed"&&e.getBoundingClientRect().height>=innerHeight-1),draft:document.querySelector('.sable-cmp-card textarea')?.value,sidebar:!!document.querySelector('[data-sidebar=trigger]'),inert:!!document.querySelector('.sable-cmp-card')?.closest('[inert]')}))()`,
+    `(()=>({body:document.body.innerText,queue:!!document.querySelector('[aria-label="Queue message"]'),stop:!!document.querySelector('[aria-label="Stop response"]'),overlay:[...document.querySelectorAll('[role=status]')].some(e=>getComputedStyle(e).position==="fixed"&&e.getBoundingClientRect().height>=innerHeight-1),draft:document.querySelector('.sable-cmp-card textarea')?.value,sidebar:!!document.querySelector('[data-sidebar=trigger]'),inert:!!document.querySelector('.sable-cmp-card')?.closest('[inert]'),statusHidden:[...document.querySelectorAll('[role=status]')].find(e=>e.textContent==='Saving chat…')?.classList.contains('sr-only'),sendBusy:(()=>{const b=document.querySelector('[aria-label="Send message"]');return !!(b?.disabled&&b.getAttribute('aria-busy')==='true'&&b.querySelector('.lucide-loader-circle'))})()}))()`,
   );
   await capture(page, name + "-pending");
   if (newSaveBaseline) {
@@ -3647,6 +3647,8 @@ async function newChatSaveCheck(page, _viewport, _theme, state, name) {
     return during;
   }
   assert.ok(during.body.includes("Saving chat…"), during.body);
+  assert.ok(during.statusHidden, "Brief status must be screen-reader only");
+  assert.ok(during.sendBusy, "Send button must display the pending spinner");
   assert.ok(!during.body.includes("Starting workspace"));
   assert.equal(during.overlay, false);
   assert.equal(during.queue, false);
@@ -3665,6 +3667,11 @@ async function newChatSaveCheck(page, _viewport, _theme, state, name) {
     1,
     "Duplicate keyboard submit blocked",
   );
+  if (state === "new-save-success") {
+    await page.wait(
+      "[...document.querySelectorAll('[role=status]')].some(e=>e.textContent==='Saving chat…'&&!e.classList.contains('sr-only')&&getComputedStyle(e).position==='absolute')",
+    );
+  }
   if (state === "new-save-failure") {
     await page.evaluate("window.fixtureRejectNewChat()");
     await bodyContains(page, "Fixture save unavailable");
@@ -3777,6 +3784,12 @@ async function newChatSaveCheck(page, _viewport, _theme, state, name) {
       `window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]===${JSON.stringify(state === "new-save-child" ? "/chats/fixture-child" : "/chats/fixture-chat")})`,
     );
     await bodyContains(page, "Opening chat…");
+    assert.ok(
+      await page.evaluate(
+        "(()=>{const b=document.querySelector('[aria-label=\"Send message\"]');return !!(b?.disabled&&b.getAttribute('aria-busy')==='true'&&b.querySelector('.lucide-loader-circle'))})()",
+      ),
+      "Spinner persists through acknowledged navigation",
+    );
     if (state === "new-save-opening-navigation") {
       await page.evaluate("window.fixtureChangeNewChatTarget()");
       await page.wait("!document.body.innerText.includes('Opening chat…')");

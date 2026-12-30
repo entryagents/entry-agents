@@ -101,8 +101,8 @@ function sharedImageScope(
     !isImageQuality(binding.quality) ||
     !binding.quoteVersion ||
     !/^[a-f0-9]{64}$/.test(binding.quoteVersion) ||
-    (binding.gatewayAuthority !== undefined &&
-      !/^[a-f0-9]{64}$/.test(binding.gatewayAuthority))
+    !binding.gatewayAuthority ||
+    !/^[a-f0-9]{64}$/.test(binding.gatewayAuthority)
   )
     return null;
   return {
@@ -120,7 +120,7 @@ function sharedImageScope(
       binding.quoteVersion,
       claim.priceMicros,
       hash([claim.id, binding.prompt]),
-      ...(binding.gatewayAuthority ? [binding.gatewayAuthority] : []),
+      binding.gatewayAuthority,
     ]),
   };
 }

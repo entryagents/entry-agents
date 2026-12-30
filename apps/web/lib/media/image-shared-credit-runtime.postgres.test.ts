@@ -160,6 +160,14 @@ test.skipIf(!port)(
           quoteVersion: "wrong",
         }),
       ).toBeNull();
+      for (const gatewayAuthority of [undefined, "", "f".repeat(63)]) {
+        expect(
+          await claimImageDispatch(identity("normal"), model, true, {
+            ...binding,
+            gatewayAuthority,
+          }),
+        ).toBeNull();
+      }
       expect(await count()).toEqual({ attempts: 0, holds: 0, journal: 0 });
       const parallel = await Promise.all([
         claimImageDispatch(identity("normal"), model, true, binding),
@@ -582,6 +590,14 @@ test.skipIf(!port)(
           prompt: "wrong",
         }),
       ).toBeNull();
+      for (const gatewayAuthority of [undefined, "f".repeat(64)]) {
+        expect(
+          await findImageRefusalClaim(identity("refusal"), model, {
+            ...binding,
+            gatewayAuthority,
+          }),
+        ).toBeNull();
+      }
       const reconstructed = (await findImageRefusalClaim(
         identity("refusal"),
         model,

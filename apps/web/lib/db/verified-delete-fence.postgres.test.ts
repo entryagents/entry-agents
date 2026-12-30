@@ -40,7 +40,11 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         ('normal','u','fixture','running','{"type":"boxd","machineId":"fixture-2"}',null,null,'active','lifecycle:old')`;
       const db = drizzle(client, { schema });
       mock.module("@/lib/db/client", () => ({ db }));
-      const { updateSession, getSessionById } = await import("./sessions");
+      const {
+        updateSession,
+        getSessionById,
+        publishSnapshotRestoreIfUnchanged,
+      } = await import("./sessions");
       const stale = await getSessionById("fenced");
       expect(stale).toBeDefined();
       expect(
@@ -56,6 +60,49 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         await updateSession("fenced", { snapshotUrl: "r2:stale" }),
       ).toBeUndefined();
       expect(await updateSession("fenced", { title: "updated" })).toBeDefined();
+      expect(
+        await publishSnapshotRestoreIfUnchanged(stale!, {
+          lifecycleState: "active",
+          lifecycleVersion: stale!.lifecycleVersion + 1,
+          sandboxState: { type: "boxd", machineId: "wrong-new" },
+        }),
+      ).toBeUndefined();
+      // Existing non-destructive lifecycle lease remains eligible; compare
+      // observable JS Date precision (DB microseconds are not carried by Date).
+      await client`update sessions set snapshot_url='r2:same-key',snapshot_created_at='2026-12-30 10:00:00.123456',snapshot_size_bytes=42 where id='normal'`;
+      const normal = (await getSessionById("normal", {
+        omitCachedDiff: true,
+      }))!;
+      expect(normal.snapshotCreatedAt?.toISOString()).toBe(
+        "2026-12-30T10:00:00.123Z",
+      );
+      const published = await publishSnapshotRestoreIfUnchanged(normal, {
+        lifecycleVersion: normal.lifecycleVersion + 1,
+        lifecycleState: "active",
+      });
+      expect(published?.lifecycleRunId).toBe("lifecycle:old");
+      const observed = (await getSessionById("normal", {
+        omitCachedDiff: true,
+      }))!;
+      await client`update sessions set snapshot_created_at='2026-12-30 10:00:00.124001' where id='normal'`;
+      expect(
+        await publishSnapshotRestoreIfUnchanged(observed, {
+          lifecycleVersion: observed.lifecycleVersion + 1,
+        }),
+      ).toBeUndefined();
+      const newer = (await getSessionById("normal", { omitCachedDiff: true }))!;
+      await client`update sessions set snapshot_size_bytes=43 where id='normal'`;
+      expect(
+        await publishSnapshotRestoreIfUnchanged(newer, {
+          lifecycleVersion: newer.lifecycleVersion + 1,
+        }),
+      ).toBeUndefined();
+      expect(await getSessionById("normal")).toMatchObject({
+        snapshotUrl: "r2:same-key",
+        snapshotSizeBytes: 43,
+        lifecycleRunId: "lifecycle:old",
+      });
+
       const { acquireWorkspaceOperation, WorkspaceOperationBusyError } =
         await import("@/lib/sandbox/workspace-operation-lease");
       await expect(
