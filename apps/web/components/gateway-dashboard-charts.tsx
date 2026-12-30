@@ -17,12 +17,14 @@ import { Clock, Database, Radio, TrendingUp } from "lucide-react";
 import type {
   CacheModelRow,
   DailyMetricsRow,
+  GatewayEstimatePresentation,
   LatencyStats,
 } from "./gateway-dashboard-types";
 import {
   formatLatency,
   formatMoney,
   formatNumber,
+  presentGatewayEstimate,
 } from "./gateway-dashboard-types";
 
 type DailyChartMode = "requests" | "spend";
@@ -35,7 +37,30 @@ interface DailyPoint {
   requests4xx: number;
   requests5xx: number;
   upstreamErrors: number;
-  estimatedSpend: number;
+  estimatedSpend: number | null;
+  estimate: GatewayEstimatePresentation;
+}
+
+/** Compact amount with coverage in the existing cell/tooltip, not a new column. */
+export function GatewayEstimateAmount({
+  estimate,
+}: {
+  estimate: GatewayEstimatePresentation;
+}) {
+  return (
+    <span
+      className="inline-flex flex-col items-end leading-tight"
+      title={estimate.detail}
+      aria-label={`${estimate.value}. ${estimate.detail}`}
+    >
+      <span>{estimate.value}</span>
+      {estimate.status !== "complete" && estimate.status !== "empty" && (
+        <span className="font-sans text-[10px] font-normal text-muted-foreground">
+          {estimate.label}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function DailyTrafficTooltip({
@@ -80,7 +105,7 @@ function DailyTrafficTooltip({
         <div className="flex items-center justify-between gap-4">
           <span className="font-sans text-muted-foreground">Est. spend</span>
           <span className="font-medium text-foreground">
-            {formatMoney(row.estimatedSpend)}
+            <GatewayEstimateAmount estimate={row.estimate} />
           </span>
         </div>
       </div>
@@ -96,16 +121,20 @@ export function GatewayDailyTrafficChart({
   const [mode, setMode] = useState<DailyChartMode>("requests");
 
   const chartData = useMemo<DailyPoint[]>(() => {
-    return [...dailyRows].toReversed().map((row) => ({
-      day: row.day,
-      label: row.day.slice(5),
-      requests: row.requests || 0,
-      requests2xx: row.requests2xx || 0,
-      requests4xx: row.requests4xx || 0,
-      requests5xx: row.requests5xx || 0,
-      upstreamErrors: row.upstreamErrors || 0,
-      estimatedSpend: row.estimatedSpend || 0,
-    }));
+    return [...dailyRows].toReversed().map((row) => {
+      const estimate = presentGatewayEstimate(row);
+      return {
+        day: row.day,
+        label: row.day.slice(5),
+        requests: row.requests || 0,
+        requests2xx: row.requests2xx || 0,
+        requests4xx: row.requests4xx || 0,
+        requests5xx: row.requests5xx || 0,
+        upstreamErrors: row.upstreamErrors || 0,
+        estimatedSpend: estimate.amount,
+        estimate,
+      };
+    });
   }, [dailyRows]);
 
   return (
@@ -130,7 +159,7 @@ export function GatewayDailyTrafficChart({
           {(
             [
               { id: "requests", label: "Requests by status" },
-              { id: "spend", label: "Daily spend" },
+              { id: "spend", label: "Daily estimate" },
             ] as const
           ).map((tab) => (
             <button
@@ -227,6 +256,7 @@ export function GatewayDailyTrafficChart({
                   <Area
                     type="monotone"
                     dataKey="estimatedSpend"
+                    connectNulls={false}
                     stroke="#10b981"
                     strokeWidth={2}
                     fill="url(#gatewaySpendFill)"

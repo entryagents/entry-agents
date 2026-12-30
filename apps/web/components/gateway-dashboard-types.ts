@@ -1,3 +1,8 @@
+import {
+  parseGatewayCostCoverage,
+  type GatewayCostCoverage,
+} from "@/lib/gateway/cost-coverage";
+
 export interface HealthResponse {
   ok: boolean;
   status: string;
@@ -38,7 +43,8 @@ export interface MetricsBucket {
     total: number;
     cacheHitRate?: number;
   };
-  estimatedSpend: number;
+  estimatedSpend: number | null;
+  costCoverage?: GatewayCostCoverage;
   estimatedCacheSavingsUsd?: number;
   latency: LatencyStats;
   ttft: LatencyStats;
@@ -69,7 +75,8 @@ export interface DailyMetricsRow {
     cacheWrite: number;
     reasoning?: number;
   };
-  estimatedSpend: number;
+  estimatedSpend: number | null;
+  costCoverage?: GatewayCostCoverage;
 }
 
 export interface MetricsResponse {
@@ -142,8 +149,67 @@ export function formatMoney(n: number): string {
       maximumFractionDigits: 2,
     })}`;
   }
+  if (n > 0 && n < 0.0001) return "<$0.0001";
   if (n < 0.01 && n > 0) return `$${n.toFixed(4)}`;
   return `$${n.toFixed(2)}`;
+}
+
+export interface GatewayEstimatePresentation {
+  amount: number | null;
+  value: string;
+  status: "complete" | "partial" | "unknown" | "unavailable" | "empty";
+  label: string;
+  detail: string;
+}
+
+export function presentGatewayEstimate(row: {
+  requests: number;
+  estimatedSpend: number | null;
+  costCoverage?: GatewayCostCoverage;
+}): GatewayEstimatePresentation {
+  const coverage = parseGatewayCostCoverage(row.requests, row.costCoverage);
+  const reported = row.estimatedSpend;
+  const valid =
+    typeof reported === "number" && Number.isFinite(reported) && reported >= 0;
+  const empty = valid && reported === 0 && row.requests === 0;
+  const complete =
+    row.requests > 0 &&
+    coverage !== undefined &&
+    coverage.completeEstimate === row.requests &&
+    coverage.partialLowerBound === 0 &&
+    coverage.unknown === 0;
+  const status = !valid
+    ? "unavailable"
+    : empty
+      ? "empty"
+      : complete
+        ? "complete"
+        : coverage && coverage.completeEstimate + coverage.partialLowerBound > 0
+          ? "partial"
+          : "unknown";
+  const amount = valid && (reported > 0 || empty || complete) ? reported : null;
+  const label =
+    status === "empty"
+      ? "No attempts yet"
+      : status === "complete"
+        ? "All attempts priced"
+        : status === "partial"
+          ? "Incomplete coverage"
+          : status === "unavailable"
+            ? "Estimate unavailable"
+            : coverage
+              ? "Coverage unknown"
+              : "Coverage unavailable";
+  const detail = coverage
+    ? `${label}. ${formatNumber(coverage.completeEstimate)} complete, ${formatNumber(coverage.partialLowerBound)} partial, ${formatNumber(coverage.unknown)} unknown attempts. Recorded estimate, not a provider invoice.`
+    : `${label}. Recorded estimate, not a provider invoice.`;
+  return {
+    amount,
+    value: amount === null ? "—" : formatMoney(amount),
+    status,
+    label,
+    detail,
+  };
 }
 
 export function worstBreakerState(states: string[]): string {

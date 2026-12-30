@@ -5,6 +5,7 @@ let actor: string | null = "fixture-admin";
 let admin = true;
 let upstream: "error" | "throw" | "ok" = "error";
 let rows: unknown[] = [];
+let dailyRows: unknown[] = [];
 let calls: string[] = [];
 let queries: string[] = [];
 let databaseOptions: unknown;
@@ -32,11 +33,8 @@ mock.module("postgres", () => ({
       queries.push(sql);
       if (sql.includes("SET LOCAL statement_timeout")) return [];
       if (sql.includes("gw_metrics_buckets")) return rows;
-      if (
-        sql.includes("gw_circuit_breakers") ||
-        sql.includes("gw_metrics_daily")
-      )
-        return [];
+      if (sql.includes("gw_metrics_daily")) return dailyRows;
+      if (sql.includes("gw_circuit_breakers")) return [];
       throw new Error("Unexpected fixture query");
     };
     return Object.assign(query, {
@@ -80,6 +78,7 @@ beforeEach(() => {
   admin = true;
   upstream = "error";
   rows = [];
+  dailyRows = [];
   calls = [];
   queries = [];
   process.env.GATEWAY_BASE_URL = "https://gateway.fixture.invalid";
@@ -177,6 +176,54 @@ test("database aggregate retains confirmed zero but cannot claim live active req
   expect(body.uptime).toBeUndefined();
   expect(body.circuitBreakers).toBeUndefined();
 });
+test("historical coverage uses the same existing two reads and tolerates legacy or partial schemas", async () => {
+  const global = {
+    ...knownZero,
+    requests: "10",
+    estimated_spend: 0.125,
+    cost_priced_requests: "5",
+    cost_partial_requests: "2",
+  };
+  rows = [
+    global,
+    {
+      ...knownZero,
+      scope: "provider",
+      name: "legacy",
+      requests: 3,
+      estimated_spend: 0.125,
+    },
+    {
+      ...knownZero,
+      scope: "model",
+      name: "partial-schema",
+      requests: 3,
+      cost_priced_requests: "1",
+    },
+  ];
+  dailyRows = [
+    { ...global, day: "2026-12-29" },
+    { ...knownZero, day: "2026-12-28", requests: 3, estimated_spend: 0 },
+  ];
+  const body = await (await GET(request("/metrics"))).json();
+  expect(body.global.costCoverage).toEqual({
+    completeEstimate: 5,
+    partialLowerBound: 2,
+    unknown: 3,
+  });
+  expect(body.global.estimatedSpend).toBe(0.125);
+  expect(body.byProvider.legacy.costCoverage).toBeUndefined();
+  expect(body.byProvider.legacy.estimatedSpend).toBe(0.125);
+  expect(body.byModel["partial-schema"].costCoverage).toBeUndefined();
+  expect(body.daily[0].costCoverage).toEqual(body.global.costCoverage);
+  expect(body.daily[1].costCoverage).toBeUndefined();
+  expect(queries).toEqual([
+    "SET LOCAL statement_timeout = '3000ms'",
+    "SELECT * FROM gw_metrics_buckets",
+    "SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50",
+  ]);
+});
+
 test("auth and route allowlist remain enforced before querying any source", async () => {
   actor = null;
   expect((await GET(request("/health"))).status).toBe(401);
