@@ -396,7 +396,7 @@ export async function markSnapRuntimeUnknown(claim: SnapClaim): Promise<void> {
 export async function pruneExpiredSnapPilotData(): Promise<number> {
   const rows = await db.execute<{ count: number }>(sql`
     WITH changed AS (
-      UPDATE snap_runtime_dispatches SET request_body=NULL,result=NULL,training_eligible=false,training_revision=NULL
+      UPDATE snap_runtime_dispatches SET request_body=NULL,result=NULL,training_eligible=false,training_revision=NULL,execution_observation=NULL
       WHERE operation_id IN (
         SELECT operation_id FROM snap_runtime_dispatches
         WHERE expires_at<=now() AND (request_body IS NOT NULL OR result IS NOT NULL)

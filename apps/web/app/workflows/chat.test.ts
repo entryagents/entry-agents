@@ -1239,6 +1239,8 @@ describe("runAgentWorkflow", () => {
     "continuation",
     "managed",
     "failure",
+    "run-failed",
+    "run-interrupted",
   ] as const)(
     "actual native Snap pilot Workflow boundary: %s",
     async (kind) => {
@@ -1261,6 +1263,7 @@ describe("runAgentWorkflow", () => {
       process.env.ENTRY_SNAP_EVALUATION_KEY_FINGERPRINT = "a".repeat(64);
       snapPilotConsent.mockClear();
       snapShadowCalls.mockClear();
+      spies.recordWorkflowUsage.mockClear();
       pilotChatModelWrites.mockClear();
       testAdmin = kind !== "non-admin";
       testSessionRecord.kind =
@@ -1279,8 +1282,17 @@ describe("runAgentWorkflow", () => {
         snapShadowCalls.mockImplementationOnce(async () => {
           throw new Error("fixture shadow outage");
         });
+      if (kind === "run-failed")
+        agentStreamSetupError = paidRouteUnavailableError();
+      if (kind === "run-interrupted")
+        sdkStreamFixture = () => {
+          runStatus = "cancelled";
+          throw Object.assign(new Error("The operation was aborted"), {
+            name: "AbortError",
+          });
+        };
       try {
-        await runAgentWorkflow(
+        const running = runAgentWorkflow(
           makeOptions({
             ...(kind === "continuation"
               ? {
@@ -1322,6 +1334,9 @@ describe("runAgentWorkflow", () => {
             ],
           }),
         );
+        if (kind === "run-failed")
+          await expect(running).rejects.toThrow(/model unavailable/i);
+        else await running;
         if (kind === "legacy-disabled")
           expect(pilotChatModelWrites).not.toHaveBeenCalled();
         else if (
@@ -1334,7 +1349,9 @@ describe("runAgentWorkflow", () => {
         if (
           kind === "admitted" ||
           kind === "legacy-disabled" ||
-          kind === "failure"
+          kind === "failure" ||
+          kind === "run-failed" ||
+          kind === "run-interrupted"
         ) {
           expect(snapShadowCalls).toHaveBeenCalledTimes(1);
           expect(snapShadowCalls.mock.calls[0]?.[0]).toMatchObject({
@@ -1358,7 +1375,27 @@ describe("runAgentWorkflow", () => {
             id: "gateway/latest-model",
           });
           expect(agentStreamAttempts).toBe(1);
-        } else expect(snapShadowCalls).not.toHaveBeenCalled();
+          const run = (spies.recordWorkflowUsage.mock.calls as unknown[][]).at(
+            -1,
+          )?.[5];
+          expect(run).toMatchObject({
+            snapTrainingExecution: {
+              userMessageId: "user-1",
+              outcome:
+                kind === "run-failed"
+                  ? "failed"
+                  : kind === "run-interrupted"
+                    ? "interrupted"
+                    : "finished",
+            },
+          });
+        } else {
+          expect(snapShadowCalls).not.toHaveBeenCalled();
+          const run = (spies.recordWorkflowUsage.mock.calls as unknown[][]).at(
+            -1,
+          )?.[5];
+          expect(run).not.toHaveProperty("snapTrainingExecution");
+        }
       } finally {
         for (const name of names) {
           if (prior[name] === undefined) delete process.env[name];

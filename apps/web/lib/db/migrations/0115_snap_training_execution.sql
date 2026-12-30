@@ -1,0 +1,2 @@
+ALTER TABLE "snap_runtime_dispatches" ADD COLUMN "execution_observation" jsonb;--> statement-breakpoint
+ALTER TABLE "snap_runtime_dispatches" ADD CONSTRAINT "snap_dispatch_execution_observation_bound" CHECK ("snap_runtime_dispatches"."execution_observation" IS NULL OR ("snap_runtime_dispatches"."training_eligible" AND "snap_runtime_dispatches"."training_revision" = 'atlas-own-native-decisions-v1' AND "snap_runtime_dispatches"."status" = 'settled' AND octet_length("snap_runtime_dispatches"."execution_observation"::text) <= 16384));

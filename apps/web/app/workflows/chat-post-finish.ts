@@ -824,9 +824,42 @@ export async function recordWorkflowUsage(
     totalDurationMs: number;
     stepTimings: WorkflowRunStepTiming[];
     errorMessage?: string;
+    snapTrainingExecution?: {
+      userMessageId: string;
+      outcome: import("@/lib/model-routing/snap-training-execution").SnapObservedOutcome;
+    };
   },
 ): Promise<void> {
   "use step";
+
+  // Reuse existing terminal metadata and attribution. The training store
+  // independently checks the settled native origin and current consent. No
+  // full-message reread, extra normal-user query or raw prompt/tool payload.
+  if (workflowRun?.snapTrainingExecution) {
+    try {
+      const [
+        { projectSnapExecutionObservation },
+        { recordOwnSnapExecutionObservation },
+      ] = await Promise.all([
+        import("@/lib/model-routing/snap-training-execution"),
+        import("@/lib/model-routing/snap-training-store"),
+      ]);
+      await recordOwnSnapExecutionObservation({
+        userId,
+        sessionId: workflowRun.sessionId,
+        chatId: workflowRun.chatId,
+        userMessageId: workflowRun.snapTrainingExecution.userMessageId,
+        assistantMessageId: responseMessage.id,
+        workflowRunId: workflowRun.workflowRunId,
+        observation: projectSnapExecutionObservation(
+          workflowRun.snapTrainingExecution.outcome,
+          responseMessage.metadata,
+        ),
+      });
+    } catch {
+      console.warn("[snap-training] Terminal observation unavailable");
+    }
+  }
 
   try {
     const { collectTaskToolUsageEvents, sumLanguageModelUsage } =
