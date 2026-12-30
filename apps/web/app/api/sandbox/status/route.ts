@@ -8,6 +8,7 @@ import { SANDBOX_EXPIRES_BUFFER_MS } from "@/lib/sandbox/config";
 import { getLifecycleDueAtMs } from "@/lib/sandbox/lifecycle";
 import { hasRetainedLegacyWorkspace } from "@/lib/sandbox/provisioning-blockers";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
+import { isVerifiedDeleteEnabled } from "@/lib/sandbox/verified-cleanup-core";
 import {
   hasPausedSandboxState,
   hasRuntimeSandboxState,
@@ -91,21 +92,44 @@ export async function GET(req: Request): Promise<Response> {
   // Safety net: if the sandbox has stale runtime state (expired or overdue for
   // hibernation), kick the lifecycle to clean up DB state in the background —
   // unless an active chat stream is currently running in this session.
-  if (hasRuntimeState && effectiveSessionRecord.lifecycleState === "active") {
+  const providerState = effectiveSessionRecord.sandboxState;
+  const boxd = providerState?.type === "boxd";
+  // Ordinary retained Boxd references are not destructive cleanup candidates.
+  // Do not turn every overdue status poll into a new durable idle task.
+  const canSchedule =
+    !boxd ||
+    (isVerifiedDeleteEnabled(process.env, providerState.machineId) &&
+      !effectiveSessionRecord.lifecycleRunId &&
+      !effectiveSessionRecord.activeSandboxCommand &&
+      !effectiveSessionRecord.sandboxProvisioningRunId);
+  if (
+    hasRuntimeState &&
+    effectiveSessionRecord.lifecycleState === "active" &&
+    canSchedule
+  ) {
     const now = Date.now();
     const dueAtMs = getLifecycleDueAtMs(effectiveSessionRecord);
     if (isExpired || now >= dueAtMs) {
-      const sessionChats = isExpired
-        ? []
-        : await getChatsBySessionId(effectiveSessionRecord.id).catch(() => []);
-      const hasActiveChat = sessionChats.some(
+      const sessionChats =
+        isExpired && !boxd
+          ? []
+          : await getChatsBySessionId(effectiveSessionRecord.id).catch(
+              () => null,
+            );
+      const hasActiveChat = sessionChats?.some(
         (chat) => chat.activeStreamId !== null,
       );
-      if (isExpired || !hasActiveChat) {
-        kickSandboxLifecycleWorkflow({
-          sessionId: effectiveSessionRecord.id,
-          reason: "status-check-overdue",
-        });
+      if ((isExpired && !boxd) || (sessionChats !== null && !hasActiveChat)) {
+        // Preserve the non-blocking status response; owned mutation callers
+        // await the same kick. Do not leave a background rejection unhandled.
+        void Promise.resolve(
+          kickSandboxLifecycleWorkflow({
+            sessionId: effectiveSessionRecord.id,
+            reason: "status-check-overdue",
+          }),
+        ).catch(() =>
+          console.warn("[Lifecycle] Status-triggered scheduling unconfirmed."),
+        );
       }
     }
   }

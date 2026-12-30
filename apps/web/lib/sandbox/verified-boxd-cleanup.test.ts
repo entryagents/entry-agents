@@ -58,6 +58,7 @@ function sessionFor(machineId: string): TestSession {
 let row: TestSession = sessionFor(REPLACEMENT_MACHINE);
 let canaryEnabled = true;
 let changeAfterRead = false;
+let changeLeaseAfterRead = false;
 let foreignRow: TestSession | null = null;
 let foreignAppearsDuringArchive = false;
 let expectWorkspaceLeaseRead = false;
@@ -76,6 +77,8 @@ const dialect = new PgDialect();
 const getSessionById = mock(async (_sessionId: string) => {
   const read = structuredClone(row);
   if (changeAfterRead) row = sessionFor(REPLACEMENT_MACHINE);
+  if (changeLeaseAfterRead)
+    row = { ...row, lifecycleRunId: "replacement-lease" };
   return read;
 });
 mock.module("@/lib/db/sessions", () => ({ getSessionById }));
@@ -244,6 +247,7 @@ describe("verified cleanup exact-machine ownership", () => {
     row = sessionFor(REPLACEMENT_MACHINE);
     canaryEnabled = true;
     changeAfterRead = false;
+    changeLeaseAfterRead = false;
     foreignRow = null;
     foreignAppearsDuringArchive = false;
     expectWorkspaceLeaseRead = false;
@@ -369,6 +373,72 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(connectSandbox).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
     expect(steps).toEqual([]);
+  });
+  test("exact scoped lifecycle owner may follow the existing canary archive-before-destroy path", async () => {
+    row = {
+      ...sessionFor(REPLACEMENT_MACHINE),
+      lifecycleRunId: "source-lease",
+    };
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+        expectedLifecycle: {
+          userId: USER_ID,
+          runId: "source-lease",
+          lifecycleVersion: 0,
+        },
+      }),
+    ).toBe(true);
+    expect(steps).toEqual([
+      "claim",
+      "connect",
+      "archive",
+      "persist",
+      "destroy",
+      "clear",
+    ]);
+  });
+  test("different owner or lifecycle version rejects before canary/DB/provider calls", async () => {
+    row = {
+      ...sessionFor(REPLACEMENT_MACHINE),
+      lifecycleRunId: "source-lease",
+    };
+    for (const expectedLifecycle of [
+      { userId: "different", runId: "source-lease", lifecycleVersion: 0 },
+      { userId: USER_ID, runId: "source-lease", lifecycleVersion: 1 },
+    ])
+      expect(
+        await cleanupBoxdWorkspace(SESSION_ID, {
+          expectedMachineId: REPLACEMENT_MACHINE,
+          expectedLifecycle,
+        }),
+      ).toBe(false);
+    expect(isVerifiedDeleteEnabled).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+  test("same machine replacement of the lifecycle lease between reads cannot claim cleanup", async () => {
+    row = {
+      ...sessionFor(REPLACEMENT_MACHINE),
+      lifecycleRunId: "source-lease",
+    };
+    changeLeaseAfterRead = true;
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+        expectedLifecycle: {
+          userId: USER_ID,
+          runId: "source-lease",
+          lifecycleVersion: 0,
+        },
+      }),
+    ).toBe(false);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(row.lifecycleRunId).toBe("replacement-lease");
+    expect(steps).toEqual([]);
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
   });
   test("an existing other-owner reference to the canary machine prevents claiming and connecting", async () => {
     foreignRow = foreignReference(REPLACEMENT_MACHINE);

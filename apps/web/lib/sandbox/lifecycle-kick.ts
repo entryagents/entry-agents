@@ -1,11 +1,14 @@
 import "server-only";
 
+import { getHookByToken } from "workflow/api";
+import { isDeepStrictEqual } from "node:util";
 import { startSandboxLifecycle } from "@/lib/release-admission/start";
 import { sandboxLifecycleWorkflow } from "@/app/workflows/sandbox-lifecycle";
 import {
   claimSessionLifecycleRunId,
+  clearSessionLifecycleRunIdIfOwned,
+  type BoxdLifecycleClaimScope,
   getSessionById,
-  updateSession,
 } from "@/lib/db/sessions";
 import { SANDBOX_LIFECYCLE_STALE_RUN_GRACE_MS } from "./config";
 import { getEntryAgentsResourceProfile } from "@/lib/deployment/resource-profile";
@@ -16,6 +19,7 @@ import {
   type SandboxLifecycleReason,
 } from "./lifecycle";
 import { canOperateOnSandbox, isRetiredSandboxState } from "./utils";
+import { isVerifiedDeleteEnabled } from "./verified-cleanup-core";
 
 interface KickSandboxLifecycleInput {
   sessionId: string;
@@ -27,26 +31,58 @@ async function startLifecycleRun(
   sessionId: string,
   reason: SandboxLifecycleReason,
   runId: string,
+  boxdScope?: BoxdLifecycleClaimScope,
 ) {
+  const hook = boxdScope
+    ? {
+        token: runId,
+        minRetention: "7d" as const,
+        metadata: { version: 1, sessionId, reason, lease: runId, ...boxdScope },
+      }
+    : undefined;
   try {
-    const run = await startSandboxLifecycle(sandboxLifecycleWorkflow, [
-      sessionId,
-      reason,
-      runId,
-      getEntryAgentsResourceProfile(),
-    ]);
+    const profile = getEntryAgentsResourceProfile();
+    const args: Parameters<typeof sandboxLifecycleWorkflow> = boxdScope
+      ? [sessionId, reason, runId, profile, boxdScope]
+      : [sessionId, reason, runId, profile];
+    const run = await startSandboxLifecycle(
+      sandboxLifecycleWorkflow,
+      args,
+      hook ? { hook } : undefined,
+    );
     console.log(
       `[Lifecycle] Started workflow run ${run.runId} for session ${sessionId} (reason=${reason}, lease=${runId}).`,
     );
   } catch (error) {
+    if (hook) {
+      // A lost SDK acknowledgement is not a launch refusal. Preserve the
+      // exact lease, and observe only its exact retained start hook. A
+      // missing hook is not proof that the start cannot commit later.
+      try {
+        const retained = await getHookByToken(hook.token);
+        if (
+          retained.token === hook.token &&
+          retained.runId &&
+          isDeepStrictEqual(await retained.metadata, hook.metadata)
+        ) {
+          console.log(
+            `[Lifecycle] Confirmed retained workflow start for session ${sessionId} (lease=${runId}).`,
+          );
+          return;
+        }
+      } catch {
+        /* unresolved; never launch a second run or inline cleanup */
+      }
+      console.warn(
+        `[Lifecycle] Boxd lifecycle start unconfirmed; lease retained for session ${sessionId}.`,
+      );
+      return;
+    }
     console.error(
       `[Lifecycle] Failed to start workflow run for session ${sessionId}; using inline fallback:`,
       error,
     );
-    const current = await getSessionById(sessionId);
-    if (current?.lifecycleRunId === runId) {
-      await updateSession(sessionId, { lifecycleRunId: null });
-    }
+    if (!(await clearSessionLifecycleRunIdIfOwned(sessionId, runId))) return;
     const fallbackResult = await evaluateSandboxLifecycle(sessionId, reason);
     console.log(
       `[Lifecycle] Inline fallback completed for session ${sessionId} (reason=${reason}, action=${fallbackResult.action}${fallbackResult.reason ? `, detail=${fallbackResult.reason}` : ""}).`,
@@ -54,8 +90,8 @@ async function startLifecycleRun(
   }
 }
 
-function createLifecycleRunId(): string {
-  return `lifecycle:${Date.now()}:${crypto.randomUUID()}`;
+function createLifecycleRunId(boxd: boolean): string {
+  return `${boxd ? "lifecycle-boxd-v2" : "lifecycle"}:${Date.now()}:${crypto.randomUUID()}`;
 }
 
 function shouldStartLifecycle(
@@ -92,6 +128,8 @@ function isLifecycleRunStale(
   if (!session.lifecycleRunId) {
     return false;
   }
+  // Boxd start outcome and an in-flight lease cannot be inferred from age.
+  if (session.sandboxState?.type === "boxd") return false;
   if (session.lifecycleState !== "active") {
     return false;
   }
@@ -111,28 +149,56 @@ export async function runKickSandboxLifecycleWorkflow(input: {
     return;
   }
 
+  const state = session.sandboxState;
+  let boxdScope: BoxdLifecycleClaimScope | undefined;
+  if (state?.type === "boxd") {
+    if (
+      input.reason === "status-check-overdue" &&
+      !isVerifiedDeleteEnabled(process.env, state.machineId)
+    )
+      return;
+    if (!state.machineId || session.lifecycleState !== "active") return;
+    boxdScope = {
+      userId: session.userId,
+      machineId: state.machineId,
+      lifecycleVersion: session.lifecycleVersion,
+    };
+  }
   const sessionForStart = isLifecycleRunStale(session)
     ? { ...session, lifecycleRunId: null }
     : session;
 
   if (sessionForStart !== session) {
-    await updateSession(input.sessionId, { lifecycleRunId: null });
+    if (
+      !session.lifecycleRunId ||
+      !(await clearSessionLifecycleRunIdIfOwned(
+        input.sessionId,
+        session.lifecycleRunId,
+      ))
+    )
+      return;
   }
 
   if (!shouldStartLifecycle(sessionForStart)) {
     return;
   }
 
-  const runId = createLifecycleRunId();
-  const claimed = await claimSessionLifecycleRunId(input.sessionId, runId);
+  const runId = createLifecycleRunId(Boolean(boxdScope));
+  const claimed = await claimSessionLifecycleRunId(
+    input.sessionId,
+    runId,
+    boxdScope,
+  );
   if (!claimed) {
     return;
   }
 
-  await startLifecycleRun(input.sessionId, input.reason, runId);
+  await startLifecycleRun(input.sessionId, input.reason, runId, boxdScope);
 }
 
-export function kickSandboxLifecycleWorkflow(input: KickSandboxLifecycleInput) {
+export async function kickSandboxLifecycleWorkflow(
+  input: KickSandboxLifecycleInput,
+): Promise<void> {
   const run = () =>
     runKickSandboxLifecycleWorkflow({
       sessionId: input.sessionId,
@@ -144,5 +210,5 @@ export function kickSandboxLifecycleWorkflow(input: KickSandboxLifecycleInput) {
     return;
   }
 
-  void run();
+  await run();
 }

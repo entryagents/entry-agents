@@ -91,10 +91,18 @@ export async function POST(req: Request) {
       }
     }
 
-    kickSandboxLifecycleWorkflow({
-      sessionId,
-      reason: "timeout-extended",
-    });
+    try {
+      await kickSandboxLifecycleWorkflow({
+        sessionId,
+        reason: "timeout-extended",
+      });
+    } catch {
+      // The workspace mutation already succeeded. Scheduling uncertainty is
+      // not allocation/restore failure, and must not trigger provider retry.
+      console.warn(
+        "[Lifecycle] Workspace updated but lifecycle scheduling unconfirmed.",
+      );
+    }
 
     return Response.json({
       success: true,

@@ -35,6 +35,13 @@ export async function cleanupBoxdWorkspace(
     requireArchived?: boolean;
     /** Bind an external cleanup request to the machine it actually selected. */
     expectedMachineId?: string;
+    /** Durable lifecycle caller's exact snapshot and lease, as observed by
+     * its scoped evaluator. Cannot authorize a sibling or replacement. */
+    expectedLifecycle?: {
+      userId: string;
+      runId: string;
+      lifecycleVersion: number;
+    };
     /** Admission may settle an already-dispatched exact marker only. */
     settleOnly?: {
       userId: string;
@@ -58,6 +65,17 @@ export async function cleanupBoxdWorkspace(
   if (
     options?.expectedMachineId !== undefined &&
     state.machineId !== options.expectedMachineId
+  )
+    return false;
+  const expectedLifecycle = options?.expectedLifecycle;
+  if (
+    expectedLifecycle &&
+    (!options?.expectedMachineId ||
+      session.userId !== expectedLifecycle.userId ||
+      session.lifecycleRunId !== expectedLifecycle.runId ||
+      session.lifecycleVersion !== expectedLifecycle.lifecycleVersion ||
+      session.lifecycleState !== "active" ||
+      session.status === "archived")
   )
     return false;
   const machineId = state.machineId;
@@ -220,6 +238,11 @@ export async function cleanupBoxdWorkspace(
     if (
       !target ||
       target.lifecycleVersion !== session.lifecycleVersion ||
+      (expectedLifecycle &&
+        (target.lifecycleRunId !== expectedLifecycle.runId ||
+          target.lifecycleVersion !== expectedLifecycle.lifecycleVersion ||
+          target.lifecycleState !== "active" ||
+          target.status === "archived")) ||
       (options?.requireArchived && target.status !== "archived")
     )
       return null;

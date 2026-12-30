@@ -19,6 +19,7 @@ const inventory: Record<string, [number, string[]]> = {
   "lib/automations/runner.ts": [1, []],
   "lib/automations/scheduler-control.ts": [1, []],
   "lib/db/segment-handoff-intent.ts": [1, []],
+  "lib/sandbox/lifecycle-kick.ts": [1, []], // retained hook read, not a new start
   "lib/sandbox/provisioning-kick.ts": [1, []],
   "lib/sandbox/provisioning-run-recovery.ts": [1, []],
   "lib/workflow-run-recovery.ts": [1, []],

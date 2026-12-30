@@ -124,7 +124,7 @@ describe("/api/sandbox/status lifecycle safety net", () => {
     expect(updateCalls).toHaveLength(0);
   });
 
-  test("kicks overdue lifecycle immediately", async () => {
+  test("gate-off retained overdue Boxd does not hot-kick cleanup on polling", async () => {
     const { GET } = await routeModulePromise;
 
     const response = await GET(
@@ -138,11 +138,7 @@ describe("/api/sandbox/status lifecycle safety net", () => {
     expect(response.ok).toBe(true);
     expect(payload.status).toBe("active");
     expect(payload.hasSnapshot).toBe(false);
-    expect(kickCalls.length).toBe(1);
-    expect(kickCalls[0]).toEqual({
-      sessionId: "session-1",
-      reason: "status-check-overdue",
-    });
+    expect(kickCalls).toHaveLength(0);
     expect(updateCalls).toHaveLength(0);
   });
 

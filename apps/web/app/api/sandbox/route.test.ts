@@ -97,6 +97,7 @@ interface ConnectConfig {
 }
 
 const kickCalls: KickCall[] = [];
+let onLifecycleKick: (() => Promise<void>) | undefined;
 const revokedTokens: string[] = [];
 const updateCalls: Array<{
   sessionId: string;
@@ -512,8 +513,9 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
 }));
 
 mock.module("@/lib/sandbox/lifecycle-kick", () => ({
-  kickSandboxLifecycleWorkflow: (input: KickCall) => {
+  kickSandboxLifecycleWorkflow: async (input: KickCall) => {
     kickCalls.push(input);
+    await onLifecycleKick?.();
   },
 }));
 
@@ -647,6 +649,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     onAdmissionRead = undefined;
     revokedTokens.length = 0;
     kickCalls.length = 0;
+    onLifecycleKick = undefined;
     updateCalls.length = 0;
     connectConfigs.length = 0;
     writeFileCalls.length = 0;
@@ -1294,6 +1297,42 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(retry.status).toBe(200);
     expect(connectConfigs).toHaveLength(1);
     expect(stopCalls).toHaveLength(0);
+    expect(queueRows).toHaveLength(0);
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
+  });
+
+  test("owned provisioning awaits lifecycle scheduling but does not rerun published allocation if scheduling fails", async () => {
+    const { POST } = await routeModulePromise;
+    let release!: () => void;
+    let reached!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    onLifecycleKick = async () => {
+      reached();
+      await pending;
+      throw new Error("synthetic lifecycle scheduling uncertain");
+    };
+    let done = false;
+    const response = POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "session-1", sandboxType: "boxd" }),
+      }),
+    ).then((value) => {
+      done = true;
+      return value;
+    });
+    await entered;
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
+    expect(done).toBe(false);
+    release();
+    expect((await response).status).toBe(200);
+    expect(connectConfigs).toHaveLength(1);
     expect(queueRows).toHaveLength(0);
     expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
   });

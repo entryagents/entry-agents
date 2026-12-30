@@ -15,6 +15,7 @@ import {
   isRetiredSandboxState,
 } from "@/lib/sandbox/utils";
 import type { EntryAgentsResourceProfile } from "@/lib/deployment/resource-profile";
+import type { BoxdLifecycleClaimScope } from "@/lib/db/sessions";
 // Dependency-free (registry-types.ts has no imports), so it is safe to
 // import statically here just like canOperateOnSandbox -- see the note below.
 import { isKnownSandboxType } from "@entry-agents/sandbox/registry.js";
@@ -55,6 +56,10 @@ async function claimLifecycleLease(
     return false;
   }
 
+  // New Boxd starts are admitted by an exact preclaimed lease. A delayed
+  // workflow must not acquire an empty slot after that owner was cleared.
+  if (runId.startsWith("lifecycle-boxd-v2:"))
+    return current.lifecycleRunId === runId;
   if (current.lifecycleRunId && current.lifecycleRunId !== runId) {
     return false;
   }
@@ -70,6 +75,7 @@ async function claimLifecycleLease(
 async function computeLifecycleWakeDecision(
   sessionId: string,
   runId: string,
+  boxdScope?: BoxdLifecycleClaimScope,
 ): Promise<LifecycleWakeDecision> {
   "use step";
 
@@ -85,6 +91,15 @@ async function computeLifecycleWakeDecision(
   }
 
   const state = session.sandboxState;
+  if (
+    runId.startsWith("lifecycle-boxd-v2:") &&
+    (!boxdScope ||
+      session.userId !== boxdScope.userId ||
+      state?.type !== "boxd" ||
+      state.machineId !== boxdScope.machineId ||
+      session.lifecycleVersion < boxdScope.lifecycleVersion)
+  )
+    return { shouldContinue: false, reason: "workspace-replaced" };
   if (isRetiredSandboxState(state))
     return { shouldContinue: false, reason: "retired-workspace-retained" };
   if (!canOperateOnSandbox(state) || !isKnownSandboxType(state.type)) {
@@ -109,6 +124,28 @@ async function runLifecycleEvaluation(
   return evaluateSandboxLifecycle(sessionId, reason);
 }
 
+async function runBoxdLifecycleEvaluation(
+  sessionId: string,
+  reason: SandboxLifecycleReason,
+  runId: string,
+  boxdScope: BoxdLifecycleClaimScope,
+): Promise<SandboxLifecycleEvaluationResult> {
+  "use step";
+  const { getSessionById } = await import("@/lib/db/sessions");
+  const session = await getSessionById(sessionId);
+  if (
+    !session ||
+    session.lifecycleRunId !== runId ||
+    session.userId !== boxdScope.userId ||
+    session.sandboxState?.type !== "boxd" ||
+    session.sandboxState.machineId !== boxdScope.machineId ||
+    session.lifecycleVersion < boxdScope.lifecycleVersion
+  )
+    return { action: "skipped", reason: "workspace-replaced" };
+  const { evaluateSandboxLifecycle } = await import("@/lib/sandbox/lifecycle");
+  return evaluateSandboxLifecycle(sessionId, reason, { ...boxdScope, runId });
+}
+
 async function runSandboxMigrationStep(
   sessionId: string,
   runId: string,
@@ -124,14 +161,9 @@ async function clearLifecycleRunIdIfOwned(
 ): Promise<void> {
   "use step";
 
-  const { getSessionById, updateSession } = await import("@/lib/db/sessions");
-
-  const session = await getSessionById(sessionId);
-  if (!session || session.lifecycleRunId !== runId) {
-    return;
-  }
-
-  await updateSession(sessionId, { lifecycleRunId: null });
+  const { clearSessionLifecycleRunIdIfOwned } =
+    await import("@/lib/db/sessions");
+  await clearSessionLifecycleRunIdIfOwned(sessionId, runId);
 }
 
 export async function sandboxLifecycleWorkflow(
@@ -139,6 +171,7 @@ export async function sandboxLifecycleWorkflow(
   reason: SandboxLifecycleReason,
   runId: string,
   profile?: EntryAgentsResourceProfile,
+  boxdScope?: BoxdLifecycleClaimScope,
 ) {
   "use workflow";
   const { maxIterations, maxDurationMs } = getLifecycleRunLimits(profile);
@@ -151,7 +184,9 @@ export async function sandboxLifecycleWorkflow(
       await clearLifecycleRunIdIfOwned(sessionId, runId);
       return { skipped: true, reason: "max-lifecycle-duration-reached" };
     }
-    const decision = await computeLifecycleWakeDecision(sessionId, runId);
+    const decision = boxdScope
+      ? await computeLifecycleWakeDecision(sessionId, runId, boxdScope)
+      : await computeLifecycleWakeDecision(sessionId, runId);
     if (!decision.shouldContinue || decision.wakeAtMs === undefined) {
       await clearLifecycleRunIdIfOwned(sessionId, runId);
       return { skipped: true, reason: decision.reason ?? "no-decision" };
@@ -164,7 +199,9 @@ export async function sandboxLifecycleWorkflow(
     );
     await sleep(new Date(wakeAtMs));
 
-    const evaluation = await runLifecycleEvaluation(sessionId, reason);
+    const evaluation = boxdScope
+      ? await runBoxdLifecycleEvaluation(sessionId, reason, runId, boxdScope)
+      : await runLifecycleEvaluation(sessionId, reason);
 
     if (evaluation.action === "migration-needed") {
       const migrationResult = await runSandboxMigrationStep(sessionId, runId);

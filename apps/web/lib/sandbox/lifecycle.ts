@@ -10,6 +10,7 @@ import {
   getChatsBySessionId,
   getSessionById,
   updateSession,
+  type BoxdLifecycleClaimScope,
 } from "@/lib/db/sessions";
 import {
   SANDBOX_INACTIVITY_TIMEOUT_MS,
@@ -276,6 +277,7 @@ async function restoreActiveLifecycleState(
 export async function evaluateSandboxLifecycle(
   sessionId: string,
   reason: SandboxLifecycleReason,
+  expectedBoxd?: BoxdLifecycleClaimScope & { runId: string },
 ): Promise<SandboxLifecycleEvaluationResult> {
   const session = await getSessionById(sessionId);
   if (!session) {
@@ -287,6 +289,19 @@ export async function evaluateSandboxLifecycle(
   }
 
   const sandboxState = session.sandboxState;
+  // The durable workflow's earlier read is not a fence. Validate its exact
+  // scope again against the evaluator's independently fetched session before
+  // billing, provider selection or cleanup, never retarget a replacement.
+  if (
+    expectedBoxd &&
+    (session.userId !== expectedBoxd.userId ||
+      session.lifecycleRunId !== expectedBoxd.runId ||
+      session.lifecycleState !== "active" ||
+      sandboxState?.type !== "boxd" ||
+      sandboxState.machineId !== expectedBoxd.machineId ||
+      session.lifecycleVersion < expectedBoxd.lifecycleVersion)
+  )
+    return { action: "skipped", reason: "workspace-replaced" };
   if (isRetiredSandboxState(sandboxState))
     return { action: "skipped", reason: "retired-workspace-retained" };
   if (!canOperateOnSandbox(sandboxState)) {
@@ -458,7 +473,20 @@ export async function evaluateSandboxLifecycle(
     let savedSnapshotCreatedAt: Date | null = session.snapshotCreatedAt ?? null;
     if (sandboxState.type === "boxd") {
       const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
-      if (!(await cleanupBoxdWorkspace(sessionId)))
+      if (
+        !(await cleanupBoxdWorkspace(sessionId, {
+          expectedMachineId: sandboxState.machineId,
+          ...(expectedBoxd
+            ? {
+                expectedLifecycle: {
+                  userId: expectedBoxd.userId,
+                  runId: expectedBoxd.runId,
+                  lifecycleVersion: session.lifecycleVersion,
+                },
+              }
+            : {}),
+        }))
+      )
         return { action: "skipped", reason: "workspace-busy" };
     } else {
       await updateSession(sessionId, {
