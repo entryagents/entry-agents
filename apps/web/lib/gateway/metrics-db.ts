@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { databaseGatewayCostCoverage } from "./cost-coverage";
 
 interface LatencyPercentiles {
   p50: number;
@@ -45,9 +46,21 @@ interface DbBucketRow {
   tokens_cache_write: string | number;
   tokens_reasoning: string | number;
   estimated_spend: number;
+  cost_priced_requests?: string | number;
+  cost_partial_requests?: string | number;
   status_breakdown: Record<string, number>;
   lat?: number[];
   ttft?: number[];
+}
+
+function readEstimatedSpend(value: unknown): number | null {
+  const amount =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
 function serializeBucket(row?: DbBucketRow) {
@@ -99,7 +112,12 @@ function serializeBucket(row?: DbBucketRow) {
       total: input + cacheRead + cacheWrite + output,
       cacheHitRate,
     },
-    estimatedSpend: Number(row.estimated_spend) || 0,
+    estimatedSpend: readEstimatedSpend(row.estimated_spend),
+    costCoverage: databaseGatewayCostCoverage(
+      row.requests,
+      row.cost_priced_requests,
+      row.cost_partial_requests,
+    ),
     latency: percentiles(row.lat || []),
     ttft: percentiles(row.ttft || []),
     statusBreakdown: row.status_breakdown || {},
@@ -149,6 +167,8 @@ export async function getMetricsSnapshotFromDb() {
             tokens_cache_write: string | number;
             tokens_reasoning: string | number;
             estimated_spend: number;
+            cost_priced_requests?: string | number;
+            cost_partial_requests?: string | number;
           }[]
         >`SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50`,
       ]);
@@ -189,7 +209,12 @@ export async function getMetricsSnapshotFromDb() {
         cacheWrite: Number(r.tokens_cache_write) || 0,
         reasoning: Number(r.tokens_reasoning) || 0,
       },
-      estimatedSpend: Number(r.estimated_spend) || 0,
+      estimatedSpend: readEstimatedSpend(r.estimated_spend),
+      costCoverage: databaseGatewayCostCoverage(
+        r.requests,
+        r.cost_priced_requests,
+        r.cost_partial_requests,
+      ),
     }));
 
     return {

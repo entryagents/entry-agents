@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import {
   GatewayCacheHitChart,
   GatewayDailyTrafficChart,
+  GatewayEstimateAmount,
   GatewayLatencyChart,
   GatewayStatusChart,
 } from "./gateway-dashboard-charts";
@@ -43,8 +44,8 @@ import type {
 } from "./gateway-dashboard-types";
 import {
   formatLatency,
-  formatMoney,
   formatNumber,
+  presentGatewayEstimate,
   worstBreakerState,
 } from "./gateway-dashboard-types";
 
@@ -272,7 +273,7 @@ export function GatewayDashboard() {
   const tokensTotal = g?.tokens?.total || 0;
   const cacheRead = g?.tokens?.cacheRead || 0;
   const cacheWrite = g?.tokens?.cacheWrite || 0;
-  const estimatedSpend = g?.estimatedSpend || 0;
+  const spendEstimate = g ? presentGatewayEstimate(g) : undefined;
   const activeRequests =
     (!failedEndpoints.includes("metrics")
       ? metrics?.activeRequests
@@ -424,8 +425,9 @@ export function GatewayDashboard() {
     },
     {
       label: "Est. spend",
-      value: g ? formatMoney(estimatedSpend) : "—",
-      sublabel: g ? "Estimated · all-time" : unavailable,
+      value: spendEstimate?.value ?? "—",
+      sublabel: spendEstimate?.label ?? unavailable,
+      detail: spendEstimate?.detail,
       icon: DollarSign,
       isError: false,
     },
@@ -493,11 +495,13 @@ export function GatewayDashboard() {
                   "cache_read_tokens",
                   "cache_write_tokens",
                   "estimated_spend_usd",
+                  "estimate_coverage",
                 ];
                 const csvRows = [
                   header.join(","),
-                  ...dailyRows.map((r) =>
-                    [
+                  ...dailyRows.map((r) => {
+                    const estimate = presentGatewayEstimate(r);
+                    return [
                       r.day,
                       r.requests,
                       r.requests2xx,
@@ -509,9 +513,10 @@ export function GatewayDashboard() {
                       r.tokens.output,
                       r.tokens.cacheRead,
                       r.tokens.cacheWrite,
-                      r.estimatedSpend.toFixed(4),
-                    ].join(","),
-                  ),
+                      estimate.amount ?? "",
+                      estimate.label,
+                    ].join(",");
+                  }),
                 ];
                 const blob = new Blob([csvRows.join("\n")], {
                   type: "text/csv;charset=utf-8",
@@ -590,7 +595,10 @@ export function GatewayDashboard() {
                 >
                   {c.value}
                 </p>
-                <p className="mt-1 truncate font-mono text-xs tabular-nums text-muted-foreground">
+                <p
+                  title={c.detail}
+                  className="mt-1 truncate font-mono text-xs tabular-nums text-muted-foreground"
+                >
                   {c.sublabel}
                 </p>
               </div>
@@ -688,7 +696,7 @@ export function GatewayDashboard() {
                           Errors
                         </TableHead>
                         <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                          Spend
+                          Est. spend
                         </TableHead>
                       </TableRow>
                     </TableHeader>
@@ -717,7 +725,9 @@ export function GatewayDashboard() {
                             {formatNumber(r.upstreamErrors || 0)}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs font-medium tabular-nums text-foreground">
-                            {formatMoney(r.estimatedSpend || 0)}
+                            <GatewayEstimateAmount
+                              estimate={presentGatewayEstimate(r)}
+                            />
                           </TableCell>
                         </TableRow>
                       ))}
@@ -785,7 +795,7 @@ export function GatewayDashboard() {
                         Tokens out
                       </TableHead>
                       <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                        Spend
+                        Est. spend
                       </TableHead>
                       <TableHead className="text-right text-xs font-medium text-muted-foreground">
                         p50
@@ -863,7 +873,9 @@ export function GatewayDashboard() {
                             {formatNumber(p.tokens?.output || 0)}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs font-medium tabular-nums text-foreground">
-                            {formatMoney(p.estimatedSpend || 0)}
+                            <GatewayEstimateAmount
+                              estimate={presentGatewayEstimate(p)}
+                            />
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs tabular-nums">
                             {p.latency?.count
