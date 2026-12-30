@@ -771,6 +771,23 @@ export async function claimActiveStream(
     }
   };
 
+  const verifyStagedAdmission = async (): Promise<boolean> => {
+    if (!stagedSegment) return false;
+    const { durableSegmentHandoffEnabled } =
+      await import("@/lib/chat/segment-handoff-gate");
+    const { verifySegmentSuccessorAdmission } =
+      await import("@/lib/db/segment-handoff-intent");
+    return (
+      durableSegmentHandoffEnabled() &&
+      messageId === stagedSegment.assistantId &&
+      (await verifySegmentSuccessorAdmission({
+        ...stagedSegment,
+        chatId,
+        workflowRunId,
+      })) === "admitted"
+    );
+  };
+
   for (
     let attempt = 1;
     attempt <= ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS;
@@ -781,18 +798,7 @@ export async function claimActiveStream(
       if (stagedSegment) {
         // A staged child is already bound by the app admission transaction.
         // It may not exploit the legacy empty/previous-stream self-claim.
-        const { durableSegmentHandoffEnabled } =
-          await import("@/lib/chat/segment-handoff-gate");
-        const { verifySegmentSuccessorAdmission } =
-          await import("@/lib/db/segment-handoff-intent");
-        ok =
-          durableSegmentHandoffEnabled() &&
-          messageId === stagedSegment.assistantId &&
-          (await verifySegmentSuccessorAdmission({
-            ...stagedSegment,
-            chatId,
-            workflowRunId,
-          })) === "admitted";
+        ok = await verifyStagedAdmission();
       } else {
         const { claimChatActiveStreamAndMarkRunning } =
           await import("@/lib/db/sessions");
@@ -810,7 +816,28 @@ export async function claimActiveStream(
         );
         return "conflict";
       }
-      await emitStartChunks();
+      try {
+        await emitStartChunks();
+      } catch {
+        // Presentation failure is not a failed DB claim. Repeating the
+        // ownership CAS here can reacquire a vacated slot, while re-emitting
+        // start/marker could duplicate a partially delivered frame. Read
+        // back the exact owner; never restart or authorize an unknown owner.
+        console.warn("[workflow] Start marker unavailable; verifying owner");
+        try {
+          if (stagedSegment) {
+            return (await verifyStagedAdmission()) ? "claimed" : "conflict";
+          }
+          const { getChatById } = await import("@/lib/db/sessions");
+          const current = await getChatById(chatId, { runControlOnly: true });
+          return current?.status === "running" &&
+            current.activeStreamId === workflowRunId
+            ? "claimed"
+            : "conflict";
+        } catch {
+          return "conflict";
+        }
+      }
       return "claimed";
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS) {
