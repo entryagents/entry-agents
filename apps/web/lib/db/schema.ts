@@ -2352,9 +2352,15 @@ export const imageGenerationAttempts = pgTable(
     provider: text("provider").notNull(),
     priceMicros: integer("price_micros").notNull(),
     status: text("status", {
-      enum: ["claimed", "unknown", "verified", "settled"],
+      enum: ["claimed", "unknown", "verified", "settled", "refused"],
     }).notNull(),
     gatewayReceiptId: text("gateway_receipt_id"),
+    refusalQuote: jsonb("refusal_quote").$type<{
+      gatewayAuthority: string;
+      size: string;
+      quality: string;
+      version: string;
+    }>(),
     artifactKey: text("artifact_key"),
     artifactSha256: text("artifact_sha256"),
     artifactBytes: integer("artifact_bytes"),
@@ -2379,6 +2385,7 @@ export const imageGenerationAttempts = pgTable(
       sql`(
       (${t.status} IN ('claimed','unknown') AND ${t.gatewayReceiptId} IS NULL AND ${t.settledAt} IS NULL) OR
       (${t.status} = 'verified' AND ${t.gatewayReceiptId} IS NOT NULL AND ${t.settledAt} IS NULL) OR
+      (${t.status} = 'refused' AND ${t.gatewayReceiptId} IS NOT NULL AND ${t.settledAt} IS NOT NULL AND ${t.refusalQuote} IS NOT NULL AND ${t.artifactKey} IS NULL) OR
       (${t.status} = 'settled' AND ${t.gatewayReceiptId} IS NOT NULL AND ${t.settledAt} IS NOT NULL AND ${t.artifactKey} IS NOT NULL AND ${t.artifactSha256} IS NOT NULL AND ${t.artifactBytes} IS NOT NULL AND ${t.artifactVerifiedAt} IS NOT NULL)
     )`,
     ),

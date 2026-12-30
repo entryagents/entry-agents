@@ -73,9 +73,22 @@ messages left intact.
    write and never in the UI tool output. The app read route checks exact
    owner, current chat/session, settled receipt, pointer identity, and repeats
    bounded digest verification. Response is private/no-store.
-7. A lost acknowledgement retries database operations only. No charge before
+7. A lost acknowledgement retries database operations only. No paid charge before
    valid receipt + verified asset. A verified receipt without settled funds
    remains durable; resolving it never means regenerating blindly.
+8. If generation fails, an exact, authenticated metadata-only
+   `/v1/images/operation-status` lookup can prove the canonical provider
+   refused eligibility before any provider dispatch. Only a matching
+   operation, model, size, quality, quote version, original retail quote,
+   gateway receipt and explicit zero images/zero cost qualifies. The exact
+   managed gateway endpoint digest is pinned in the original shared
+   hold and quote; changed gateway origin, unauthorized lookup, generic
+   errors, timeout, uncertain outcomes and mismatches do not release credit.
+   The zero journal and terminal refused attempt commit atomically, with no
+   asset, paid usage row or result publication. An exact same-run replay
+   can reconcile the original refusal without repeating generation. This
+   is not a general refund, successful-image recovery, or a background
+   reconciliation worker.
 
 The image-only reservation protects competing image dispatches, but current
 language/subagent/tool debit producers are not yet all participants in the
@@ -96,10 +109,13 @@ Before activation:
   durable owner-scoped asset/receipt before allowing a changed tool-call id
   to generate again in the same logical turn; a fresh id alone is not
   renewed user authorization.
-- Persist the exact immutable selected matrix tuple and quote version alongside
-  the operation receipt in a subsequent migration before activation. Existing
-  attempt rows retain model, exact tariff, receipt and artifact; they are not
-  sufficient for matrix recovery without that added evidence.
+- New coordinated attempts persist the immutable matrix tuple, quote version
+  and gateway endpoint digest (migration 0116) alongside the operation's
+  existing model and tariff. Historical attempts have no such quote and
+  cannot obtain a refusal release. Complete stable server-owned logical
+  operation identity across workflow segments and lost successful delivery,
+  plus a durable recovery scheduler for claims without replay. The existing
+  refusal route does not attest a successful image or recover its bytes.
 - Verify the exact configured R2 bucket is private (including Workers/domain
   routes), the real storage/provider contracts and bounded runtime behavior.
   Existing workspace R2 credential scope is reused; no new bucket or secret

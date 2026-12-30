@@ -1,6 +1,7 @@
 import { makeGatewayPng } from "./gateway-image-fixture";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import type { GatewayImageModel } from "./image-catalog";
+import { getImageGatewayAuthority } from "./gateway-image-transport";
 import type { ImageClaim } from "./image-dispatch-store";
 const model: GatewayImageModel = {
   id: "image-fixture",
@@ -37,6 +38,10 @@ let claimAllowed = true;
 let claimCalls = 0;
 let lastBinding: unknown;
 let configured = true;
+let coordinatedRefusal = false;
+let refusalReads = 0;
+let refusalSettlements = 0;
+let recoveryClaim: ImageClaim | null = null;
 let claimPrice = 0;
 let settledPrice = 0;
 let currentModel: GatewayImageModel | null = model;
@@ -65,7 +70,35 @@ mock.module("./image-dispatch-store", () => ({
     claimCalls++;
     lastBinding = binding;
     claimPrice = selected.costMicros;
-    return claimAllowed ? { ...claim, priceMicros: selected.costMicros } : null;
+    if (!claimAllowed) return null;
+    const result = { ...claim, priceMicros: selected.costMicros };
+    if (!coordinatedRefusal) return result;
+    recoveryClaim = {
+      ...result,
+      sharedCreditScope: {
+        owner: claim.userId,
+        attempt: claim.id,
+        producer: "image",
+        model: claim.modelId,
+        tariff: "b".repeat(64),
+      },
+      refusalQuote: {
+        gatewayAuthority: getImageGatewayAuthority()!,
+        size: "1024x1024",
+        quality: "low",
+        version: "c".repeat(64),
+      },
+    };
+    return recoveryClaim;
+  },
+  findImageRefusalClaim: async () => recoveryClaim,
+  settleImagePreflightRefusal: async (
+    _claim: ImageClaim,
+    receipt: { receiptId: string },
+  ) => {
+    refusalSettlements++;
+    expect(receipt.receiptId).toBe("gwi_11111111-1111-4111-8111-111111111111");
+    return true;
   },
   markImageDispatchUnknown: async () => {
     unknownCalls++;
@@ -133,6 +166,10 @@ beforeEach(() => {
   claimCalls = 0;
   lastBinding = undefined;
   configured = true;
+  coordinatedRefusal = false;
+  refusalReads = 0;
+  refusalSettlements = 0;
+  recoveryClaim = null;
   claimPrice = 0;
   settledPrice = 0;
   currentModel = model;
@@ -141,11 +178,33 @@ beforeEach(() => {
   delete process.env.BLOB_READ_WRITE_TOKEN;
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/images/operation-status")) {
+        refusalReads++;
+        const id = "gwi_11111111-1111-4111-8111-111111111111";
+        const req = JSON.parse(String(init?.body));
+        return Response.json(
+          {
+            receipt: {
+              id,
+              operation_id: claim.id,
+              model: req.model,
+              size: req.size,
+              quality: req.quality,
+              image_quote_version: req.image_quote_version,
+              quoted_cost_usd: req.max_cost_usd,
+              status: "provider_refused_before_dispatch",
+              usage: { images: 0, cost_usd: 0 },
+            },
+          },
+          { headers: { "x-gateway-request-id": id } },
+        );
+      }
       expect(String(input)).toBe(
         "https://gateway.fixture.invalid/v1/images/generations",
       );
       expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(claim.id);
       gatewayCalls++;
+      if (coordinatedRefusal) return new Response(null, { status: 422 });
       const request = JSON.parse(String(init?.body)) as {
         size: string;
         quality?: string;
@@ -333,6 +392,7 @@ test("agent quality override reserves and settles the selected matrix price, not
   expect(claimPrice).toBe(107000);
   expect(lastBinding).toEqual({
     prompt: input.prompt,
+    gatewayAuthority: getImageGatewayAuthority(),
     size: "1024x1024",
     quality: "high",
     quoteVersion: "c".repeat(64),
@@ -379,4 +439,28 @@ test("sparse tariff at resolved aspect cannot reserve a different size before di
   );
   expect(claimPrice).toBe(0);
   expect(gatewayCalls).toBe(0);
+});
+
+test("real callback reconciles durable refusal but never repeats generation or publishes image", async () => {
+  enabled = true;
+  coordinatedRefusal = true;
+  currentModel = {
+    ...model,
+    tariffs: [{ size: "1024x1024", quality: "low", costMicros: 24720 }],
+    quoteVersion: "c".repeat(64),
+  };
+  const onSettled = mock(() => {});
+  const ctx = (await context(true, onSettled))!;
+  await expect(ctx.generate(input)).rejects.toThrow("image_unavailable");
+  expect(gatewayCalls).toBe(1);
+  expect(refusalReads).toBe(1);
+  expect(refusalSettlements).toBe(1);
+  expect(verifiedCalls).toBe(0);
+  expect(onSettled).not.toHaveBeenCalled();
+  claimAllowed = false;
+  await expect(ctx.generate(input)).rejects.toThrow("image_unavailable");
+  expect(gatewayCalls).toBe(1);
+  expect(refusalReads).toBe(2);
+  expect(refusalSettlements).toBe(2);
+  expect(onSettled).not.toHaveBeenCalled();
 });

@@ -9,11 +9,16 @@ import { resolveUserGatewayImageModel } from "./image-user-access";
 import {
   isImageGenerationConfigured,
   requestGatewayImage,
+  lookupGatewayImageRefusal,
+  getImageGatewayAuthority,
   resolveGatewayImageQuote,
   buildGeneratedImageResult,
 } from "./gateway-image-transport";
 import {
   claimImageDispatch,
+  findImageRefusalClaim,
+  settleImagePreflightRefusal,
+  type ImageClaim,
   markImageDispatchUnknown,
   markImageReceiptVerified,
   attachImageArtifactCandidate,
@@ -82,6 +87,26 @@ async function accessAllowed(
   return true;
 }
 
+async function reconcileRefusal(claim: ImageClaim): Promise<boolean> {
+  if (!claim.sharedCreditScope || !claim.refusalQuote) return false;
+  const receipt = await lookupGatewayImageRefusal({
+    operationId: claim.id,
+    modelId: claim.modelId,
+    ...claim.refusalQuote,
+    quotedCostMicros: claim.priceMicros,
+  });
+  if (!receipt) return false;
+  // Same exact proof; if acknowledgement is lost a retry is read-only.
+  for (let n = 0; n < 2; n++) {
+    try {
+      return await settleImagePreflightRefusal(claim, receipt);
+    } catch {
+      /* A committed refusal may be re-observed; never dispatch again. */
+    }
+  }
+  return false;
+}
+
 /** Configuration and authorization checks never trigger provider inference. */
 export async function createGatewayImageContext(
   identity: Identity,
@@ -148,28 +173,52 @@ export async function createGatewayImageContext(
         ))
       )
         throw new Error("image_unavailable");
+      const dispatchIdentity = { ...identity, toolCallId: params.toolCallId };
+      const pricedModel = { ...model, costMicros: quote.costMicros };
+      const gatewayAuthority = getImageGatewayAuthority();
+      if (!gatewayAuthority) throw new Error("image_unavailable");
+      const binding = {
+        gatewayAuthority,
+        prompt: params.prompt,
+        size: quote.size,
+        quality: quote.quality,
+        quoteVersion: quote.quoteVersion,
+      };
       const claim = await claimImageDispatch(
-        { ...identity, toolCallId: params.toolCallId },
-        { ...model, costMicros: quote.costMicros },
+        dispatchIdentity,
+        pricedModel,
         budget.enforceCreditBlock,
-        {
-          prompt: params.prompt,
-          size: quote.size,
-          quality: quote.quality,
-          quoteVersion: quote.quoteVersion,
-        },
+        binding,
       );
-      if (!claim) throw new Error("image_unavailable");
+      if (!claim) {
+        // An existing exact coordinated claim may have lost the original
+        // refusal reply. Read status only; even confirmed refusal cannot
+        // grant permission to repeat this generation.
+        const prior = await findImageRefusalClaim(
+          dispatchIdentity,
+          pricedModel,
+          binding,
+        ).catch(() => null);
+        if (prior) await reconcileRefusal(prior).catch(() => false);
+        throw new Error("image_unavailable");
+      }
       try {
         if (params.signal?.aborted) throw new Error("image_cancelled");
-        const verified = await requestGatewayImage({
-          prompt: params.prompt,
-          model,
-          size: quote.size,
-          quality: quote.quality,
-          operationId: claim.id,
-          signal: params.signal,
-        });
+        let verified: Awaited<ReturnType<typeof requestGatewayImage>>;
+        try {
+          verified = await requestGatewayImage({
+            prompt: params.prompt,
+            model,
+            size: quote.size,
+            quality: quote.quality,
+            operationId: claim.id,
+            gatewayAuthority,
+            signal: params.signal,
+          });
+        } catch (error) {
+          await reconcileRefusal(claim).catch(() => false);
+          throw error;
+        }
         // Persist the financial receipt before attempting durable storage.
         // Neither provider success nor a PUT acknowledgement proves delivery.
         let receiptSaved = false;

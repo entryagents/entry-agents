@@ -10,16 +10,17 @@ const PNG_SIGNATURE = Buffer.from([
 ]);
 
 /** Read only a bounded provider response; never expose parse/transport details. */
-export async function readImagePayload(response: Response): Promise<unknown> {
+export async function readImagePayload(
+  response: Response,
+  byteLimit = MAX_IMAGE_RESPONSE_BYTES,
+): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Image provider returned an invalid response.");
   let finished = false;
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    if (
-      Number(response.headers.get("content-length")) > MAX_IMAGE_RESPONSE_BYTES
-    )
+    if (Number(response.headers.get("content-length")) > byteLimit)
       throw new Error("Image provider response exceeds the size limit.");
     while (true) {
       let part: Awaited<ReturnType<typeof reader.read>>;
@@ -33,7 +34,7 @@ export async function readImagePayload(response: Response): Promise<unknown> {
         break;
       }
       total += part.value.byteLength;
-      if (total > MAX_IMAGE_RESPONSE_BYTES)
+      if (total > byteLimit)
         throw new Error("Image provider response exceeds the size limit.");
       chunks.push(part.value);
     }
