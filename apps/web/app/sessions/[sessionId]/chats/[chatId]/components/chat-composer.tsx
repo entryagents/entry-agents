@@ -128,6 +128,7 @@ interface ChatComposerProps {
   reasoningEffort: string | null;
   modelOptions: ModelOption[];
   modelOptionsLoading: boolean;
+  allowSnapPilotPreview?: boolean;
   isFreeTierLocked: boolean;
   freePlanModelId: string | null;
   freeTierAllowedModelIds: string[];
@@ -193,6 +194,7 @@ export const ChatComposer = memo(
       reasoningEffort,
       modelOptions,
       modelOptionsLoading,
+      allowSnapPilotPreview = false,
       isFreeTierLocked,
       freePlanModelId,
       freeTierAllowedModelIds,
@@ -1273,6 +1275,7 @@ export const ChatComposer = memo(
                           defaultReasoningEffort={defaultReasoningEffort}
                           onReasoningEffortChange={onReasoningEffortChange}
                           contextInfo={contextInfo}
+                          allowSnapPilotPreview={allowSnapPilotPreview}
                         />
                       )}
                       {contextUsageSlot}

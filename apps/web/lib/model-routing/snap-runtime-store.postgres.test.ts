@@ -115,6 +115,7 @@ test.skipIf(!port || port > 65535)(
       const {
         setSnapPilotConsent,
         getSnapPilotConsent,
+        getSnapPilotPreviewAvailability,
         claimSnapRuntimeDispatch,
         settleSnapRuntimeDispatch,
         pruneExpiredSnapPilotData,
@@ -220,8 +221,11 @@ test.skipIf(!port || port > 65535)(
       expect(await setSnapPilotConsent("other", true)).toBe(false);
       await runSnapRuntimeShadow(first, state, { fetchImpl: fake("ok") });
       expect(gets).toBe(0);
+      expect(await getSnapPilotPreviewAvailability("owner")).toBe(false);
       expect(await setSnapPilotConsent("owner", true)).toBe(true);
       expect(await getSnapPilotConsent("owner")).toBe(true);
+      expect(await getSnapPilotPreviewAvailability("owner")).toBe(true);
+      expect(await getSnapPilotPreviewAvailability("other")).toBe(false);
       const foreign = await turn("foreign", "other");
       await runSnapRuntimeShadow(foreign, state, { fetchImpl: fake("ok") });
       await runSnapRuntimeShadow(
@@ -233,6 +237,7 @@ test.skipIf(!port || port > 65535)(
       await runSnapRuntimeShadow(first, state, { fetchImpl: fake("revoke") });
       expect(posts).toBe(0);
       expect(await getSnapPilotConsent("owner")).toBe(false);
+      expect(await getSnapPilotPreviewAvailability("owner")).toBe(false);
       expect(await setSnapPilotConsent("owner", true)).toBe(true);
       await runSnapRuntimeShadow(first, state, {
         fetchImpl: fake("stale-cap"),
@@ -332,6 +337,7 @@ test.skipIf(!port || port > 65535)(
       await runSnapRuntimeShadow(exhausted, state, { fetchImpl: fake("ok") });
       expect(posts).toBe(4);
       expect(gets).toBe(getsBefore);
+      expect(await getSnapPilotPreviewAvailability("owner")).toBe(false);
       const [budget] =
         await client`select cap_micros,accounted_micros,dispatch_count from snap_sponsor_budgets`;
       expect(budget).toEqual({

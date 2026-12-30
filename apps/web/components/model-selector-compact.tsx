@@ -60,6 +60,7 @@ import { groupByProvider, type ModelOption } from "@/lib/model-options";
 import { selectLatestGatewayModelId } from "@/lib/models";
 import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
+import { canShowSnapPilotAutoPreview } from "@/lib/model-routing/snap-pilot-ui";
 
 const AUTO_MODEL_ID = "auto";
 const MODEL_CREDIT_TOAST_ID = "entry-model-credit-notice";
@@ -83,6 +84,7 @@ interface ModelSelectorCompactProps {
   onReasoningEffortChange?: (effort: string) => void;
   contextInfo?: ModelSelectorContextInfo | null;
   autoModeEnabled?: boolean;
+  allowSnapPilotPreview?: boolean;
 }
 
 type SelectorView =
@@ -107,6 +109,7 @@ export function ModelSelectorCompact({
   onReasoningEffortChange,
   contextInfo,
   autoModeEnabled: autoModeEnabledProp,
+  allowSnapPilotPreview = false,
 }: ModelSelectorCompactProps) {
   const {
     data: modelsApiMeta,
@@ -115,9 +118,15 @@ export function ModelSelectorCompact({
     mutate: refreshModels,
   } = useSWR<{
     autoModeEnabled?: boolean;
+    snapPilotPreviewAccountId?: string;
     modelCreditValues?: ModelCreditValues | null;
   }>("/api/models", fetcher);
-  const { session, loading: sessionLoading } = useSession();
+  const {
+    session,
+    loading: sessionLoading,
+    isAdmin,
+    error: sessionError,
+  } = useSession();
   const accountId = sessionLoading ? undefined : session?.user?.id;
   const authSnapshotAvailable = session !== null;
   const seenCreditNotices = useRef(new Map<string, string>());
@@ -153,6 +162,15 @@ export function ModelSelectorCompact({
   }
   const autoModeEnabled =
     autoModeEnabledProp ?? modelsApiMeta?.autoModeEnabled ?? true;
+  const snapAutoPreview = canShowSnapPilotAutoPreview({
+    interactive: allowSnapPilotPreview,
+    globalAutoEnabled: autoModeEnabled,
+    accountId,
+    previewAccountId: modelsApiMeta?.snapPilotPreviewAccountId,
+    admin: isAdmin,
+    loading: sessionLoading,
+    failed: Boolean(modelsApiError || sessionError),
+  });
   const isMobile = useIsMobile();
   const unlockedModelIds = useMemo(
     () =>
@@ -232,7 +250,8 @@ export function ModelSelectorCompact({
     [modelOptions, latestModelId],
   );
 
-  const isAutoSelected = autoModeEnabled && optimisticModelId === AUTO_MODEL_ID;
+  const isAutoSelected =
+    (autoModeEnabled || snapAutoPreview) && optimisticModelId === AUTO_MODEL_ID;
   const selectedOption = isAutoSelected
     ? undefined
     : modelOptions.find((option) => option.id === optimisticModelId);
@@ -337,7 +356,9 @@ export function ModelSelectorCompact({
   ]);
 
   const displayText = isAutoSelected
-    ? "Auto"
+    ? snapAutoPreview
+      ? "Auto preview"
+      : "Auto"
     : (selectedOption?.shortLabel ??
       fallbackOption?.shortLabel ??
       optimisticModelId);
@@ -379,11 +400,13 @@ export function ModelSelectorCompact({
       aria-label={`Change model: ${displayText}${selectedEffortLabel ? `, ${selectedEffortLabel} reasoning` : ""}`}
       aria-keyshortcuts="Meta+Alt+/"
       title={
-        isSelectedModelLocked
-          ? "This model requires a paid plan — click to switch models"
-          : appliesToNextPrompt
-            ? "Change model for next prompt (⌘⌥/)"
-            : "Change model (⌘⌥/)"
+        isAutoSelected && snapAutoPreview
+          ? "Decision pilot only. Snap does not choose the execution model."
+          : isSelectedModelLocked
+            ? "This model requires a paid plan — click to switch models"
+            : appliesToNextPrompt
+              ? "Change model for next prompt (⌘⌥/)"
+              : "Change model (⌘⌥/)"
       }
       className={cn(
         "flex h-8 min-w-0 max-w-full shrink items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-background/60 hover:text-foreground active:scale-[0.98] disabled:pointer-events-none disabled:opacity-60 sm:text-sm cursor-pointer",
@@ -497,9 +520,13 @@ export function ModelSelectorCompact({
           <CommandList className="max-h-[45vh] sm:max-h-72">
             <CommandEmpty>No models found</CommandEmpty>
             <CommandGroup>
-              {autoModeEnabled ? (
+              {autoModeEnabled || snapAutoPreview ? (
                 <CommandItem
-                  value="auto smart route planner flash"
+                  value={
+                    snapAutoPreview
+                      ? "auto preview decision pilot"
+                      : "auto smart route planner flash"
+                  }
                   onSelect={() => handleSelect(AUTO_MODEL_ID)}
                   className="flex items-center gap-2 py-2.5 sm:gap-1.5 sm:py-1.5"
                 >
@@ -508,10 +535,10 @@ export function ModelSelectorCompact({
                     strokeWidth={1.5}
                   />
                   <span className="min-w-0 truncate text-sm sm:text-xs">
-                    Auto
+                    {snapAutoPreview ? "Auto preview" : "Auto"}
                   </span>
                   <span className="ml-1 shrink-0 text-xs text-muted-foreground sm:text-[11px]">
-                    Smart route
+                    {snapAutoPreview ? "Decision only" : "Smart route"}
                   </span>
                   <CheckIcon
                     className={cn(

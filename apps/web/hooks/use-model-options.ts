@@ -39,6 +39,7 @@ interface ModelsResponse {
   freePlanModelId?: string | null;
   freeTierAllowedModelIds?: string[];
   autoModeEnabled?: boolean;
+  snapPilotPreviewAccountId?: string;
 }
 
 interface UseModelOptionsConfig {
@@ -73,6 +74,9 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
   return {
     modelOptions,
     models,
+    modelCatalogResolving:
+      !hasCompleteFetchedData && !modelsError && modelsLoading,
+    modelCatalogFailed: Boolean(modelsError),
     freeTierGate: modelsError ? null : (modelsData?.freeTierGate ?? null),
     creditGate: modelsError
       ? {
@@ -86,6 +90,9 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
     freeTierAllowedModelIds:
       modelsData?.freeTierAllowedModelIds ?? EMPTY_FREE_ALLOWED_MODELS,
     autoModeEnabled: modelsData?.autoModeEnabled ?? true,
+    snapPilotPreviewAccountId: modelsError
+      ? null
+      : (modelsData?.snapPilotPreviewAccountId ?? null),
     loading:
       initialModelOptions.length === 0 &&
       !hasCompleteFetchedData &&

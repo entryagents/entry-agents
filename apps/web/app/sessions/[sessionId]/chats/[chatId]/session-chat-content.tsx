@@ -4235,6 +4235,7 @@ export function SessionChatContent({
                     <ChatComposer
                       ref={composerRef}
                       chatId={chatInfo.id}
+                      allowSnapPilotPreview={session.kind === "interactive"}
                       sentPrompts={sentPrompts}
                       onRunShellCommand={handleRunShellCommand}
                       contextInfo={composerContextInfo}
