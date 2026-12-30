@@ -3,7 +3,11 @@ import {
   buildReviewTaskEnvelope,
 } from "./task-envelope";
 import { generateId } from "ai";
-import { getRun, getHookByToken, start } from "workflow/api";
+import { getRun, getHookByToken } from "workflow/api";
+import {
+  startAutomationRun,
+  startPrReviewRun,
+} from "@/lib/release-admission/start";
 import { runAgentWorkflow } from "@/app/workflows/chat";
 import type { WebAgentUIMessage } from "@/app/types";
 import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
@@ -240,9 +244,9 @@ export async function triggerAutomationRun(params: {
       code: finalAccess.code,
     };
   }
-  let wfRun: Awaited<ReturnType<typeof start>>;
+  let wfRun: Awaited<ReturnType<typeof startAutomationRun>>;
   try {
-    wfRun = await start(
+    wfRun = await startAutomationRun(
       runAgentWorkflow,
       [
         {
@@ -1137,9 +1141,9 @@ async function triggerPrReviewRunInternal(
     }).catch(() => {});
     return { triggered: false, runId: runRecord.id, reason };
   }
-  let wfRun: Awaited<ReturnType<typeof start>>;
+  let wfRun: Awaited<ReturnType<typeof startPrReviewRun>>;
   try {
-    wfRun = await start(
+    wfRun = await startPrReviewRun(
       runAgentWorkflow,
       [
         {

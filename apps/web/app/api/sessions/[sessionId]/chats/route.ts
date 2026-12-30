@@ -216,13 +216,18 @@ export async function POST(req: Request, context: RouteContext) {
       const { setChatRunStatus, claimChatActiveStreamId } =
         await import("@/lib/db/sessions");
       try {
-        const [{ generateId }, { start, getRun }, { runAgentWorkflow }] =
-          await Promise.all([
-            import("ai"),
-            import("workflow/api"),
-            import("@/app/workflows/chat"),
-          ]);
-        const run = await start(
+        const [
+          { generateId },
+          { startSessionChildChat },
+          { getRun },
+          { runAgentWorkflow },
+        ] = await Promise.all([
+          import("ai"),
+          import("@/lib/release-admission/start"),
+          import("workflow/api"),
+          import("@/app/workflows/chat"),
+        ]);
+        const run = await startSessionChildChat(
           runAgentWorkflow,
           [
             {

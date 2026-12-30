@@ -1,6 +1,7 @@
 import "server-only";
 import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
-import { getRun, start } from "workflow/api";
+import { getRun } from "workflow/api";
+import { startAutomationSchedulerControl } from "@/lib/release-admission/start";
 import { automationSchedulerWorkflow } from "@/app/workflows/automation-scheduler";
 
 // HTTP/API controls belong outside the workflow bundle. They use the database
@@ -43,9 +44,13 @@ export async function ensureAutomationSchedulerRunning(
     }
   }
 
-  const run = await start(automationSchedulerWorkflow, [{ automationId }], {
-    attributes: { automationId },
-  });
+  const run = await startAutomationSchedulerControl(
+    automationSchedulerWorkflow,
+    [{ automationId }],
+    {
+      attributes: { automationId },
+    },
+  );
   await updateAutomation(automationId, { schedulerRunId: run.runId });
   return run.runId;
 }

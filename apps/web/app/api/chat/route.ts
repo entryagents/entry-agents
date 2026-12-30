@@ -10,7 +10,7 @@ import {
   managedFeatureDeniedResponse,
 } from "@/lib/billing/managed-feature-access";
 import { checkBotProtection } from "@/lib/botid";
-import { start } from "workflow/api";
+import { startChatIngress } from "@/lib/release-admission/start";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
   claimChatActiveStreamIdWithStatus,
@@ -205,9 +205,9 @@ export async function POST(req: Request) {
       : undefined;
 
   // Start the durable workflow
-  let run: Awaited<ReturnType<typeof start>>;
+  let run: Awaited<ReturnType<typeof startChatIngress>>;
   try {
-    run = await start(
+    run = await startChatIngress(
       runAgentWorkflow,
       [
         {

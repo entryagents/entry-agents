@@ -1,6 +1,6 @@
 import "server-only";
 import { and, eq, sql } from "drizzle-orm";
-import { start } from "workflow/api";
+import { startVerifiedCleanupReceiptSettlement } from "@/lib/release-admission/start";
 import { archiveSandboxStopWorkflow } from "@/app/workflows/archive-sandbox-stop";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
@@ -48,7 +48,7 @@ export async function schedulePendingReceiptSettlements(): Promise<number> {
     seen.add(key);
     attempted++;
     try {
-      await start(archiveSandboxStopWorkflow, [
+      await startVerifiedCleanupReceiptSettlement(archiveSandboxStopWorkflow, [
         row.sessionId,
         "[Verified receipt reconciliation]",
         { ...row, marker: row.marker } satisfies ScheduledReceiptSettlement,

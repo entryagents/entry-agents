@@ -1,6 +1,6 @@
 import "server-only";
 
-import { start } from "workflow/api";
+import { startSandboxLifecycle } from "@/lib/release-admission/start";
 import { sandboxLifecycleWorkflow } from "@/app/workflows/sandbox-lifecycle";
 import {
   claimSessionLifecycleRunId,
@@ -29,7 +29,7 @@ async function startLifecycleRun(
   runId: string,
 ) {
   try {
-    const run = await start(sandboxLifecycleWorkflow, [
+    const run = await startSandboxLifecycle(sandboxLifecycleWorkflow, [
       sessionId,
       reason,
       runId,
