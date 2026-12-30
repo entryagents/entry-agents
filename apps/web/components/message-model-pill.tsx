@@ -37,6 +37,10 @@ interface MessageModelPillProps {
  * Uses 4 decimals for sub-dollar amounts (typical for a single message)
  * and 2 decimals once we cross $1.
  */
+function isValidDisplayCost(amount: unknown): amount is number {
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0;
+}
+
 function formatCostUsd(amount: number): string {
   if (amount === 0) {
     return "$0";
@@ -112,15 +116,20 @@ function StepBreakdownRow({
             Step {step.stepNumber} · {label}
           </span>
         </div>
-        {typeof step.cost === "number" && (
-          <span
-            className="shrink-0 text-xs tabular-nums font-medium text-foreground/80"
-            title="Base model cost before credit value adjustment"
-            aria-label={`${formatCostUsd(step.cost)} base model cost before credit value adjustment`}
-          >
-            {formatCostUsd(step.cost)}
-          </span>
-        )}
+        {isValidDisplayCost(step.cost) &&
+          (!step.usageCostUnverified || step.cost > 0) && (
+            <span
+              className="shrink-0 text-xs tabular-nums font-medium text-foreground/80"
+              title={
+                step.usageCostUnverified
+                  ? "Recorded base model cost (lower bound)"
+                  : "Base model cost before credit value adjustment"
+              }
+              aria-label={`${formatCostUsd(step.cost)} ${step.usageCostUnverified ? "recorded base model cost (lower bound)" : "base model cost"} before credit value adjustment`}
+            >
+              {formatCostUsd(step.cost)}
+            </span>
+          )}
       </div>
       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
         <span>in {formatTokenCount(step.usage?.inputTokens)}</span>
@@ -294,10 +303,12 @@ export function MessageModelPill({
     effectiveInputTokens - effectiveCacheReadTokens - effectiveCacheWriteTokens,
   );
 
+  const usageCostUnverified =
+    metadata?.usageCostUnverified === true ||
+    stepBreakdown?.some((step) => step.usageCostUnverified === true) === true;
   const hasDirectCost =
-    typeof totalMessageCost === "number" &&
-    Number.isFinite(totalMessageCost) &&
-    totalMessageCost >= 0;
+    isValidDisplayCost(totalMessageCost) &&
+    (!usageCostUnverified || totalMessageCost > 0);
 
   if (
     !selectedModelId &&
@@ -331,15 +342,34 @@ export function MessageModelPill({
     ? (option.shortLabel ?? stripProviderPrefix(option.label, provider))
     : displayLabel;
 
+  // Explicitly invalid historical costs are evidence of failed accounting,
+  // not missing legacy data that can be reconstructed from today's catalog.
+  const invalidHistoricalCost =
+    (totalMessageCost !== undefined && !isValidDisplayCost(totalMessageCost)) ||
+    stepBreakdown?.some(
+      (step) => step.cost !== undefined && !isValidDisplayCost(step.cost),
+    ) === true;
+
   // Price per-step whenever stepBreakdown is available so multi-step summed
   // input tokens never falsely trigger single-step context pricing tiers.
   const perStepEstimatedCost =
-    !hasDirectCost && stepBreakdown && stepBreakdown.length > 0
+    !hasDirectCost &&
+    !usageCostUnverified &&
+    !invalidHistoricalCost &&
+    stepBreakdown &&
+    stepBreakdown.length > 0
       ? stepBreakdown.reduce<number | undefined>((sum, step) => {
-          if (typeof step.cost === "number" && Number.isFinite(step.cost)) {
-            return (sum ?? 0) + step.cost;
+          if (sum === undefined) return undefined;
+          if (isValidDisplayCost(step.cost)) {
+            const next = sum + step.cost;
+            return isValidDisplayCost(next) ? next : undefined;
           }
-          if (!step.usage) return sum;
+          if (
+            !step.usage ||
+            (step.usage.inputTokens === undefined &&
+              step.usage.outputTokens === undefined)
+          )
+            return undefined;
           const stepOption = step.modelId
             ? modelOptions.find((o) => o.id === step.modelId)
             : option;
@@ -358,14 +388,21 @@ export function MessageModelPill({
                 stepOption.cost,
               )
             : undefined;
-          return stepCost !== undefined ? (sum ?? 0) + stepCost : sum;
-        }, undefined)
+          if (!isValidDisplayCost(stepCost)) return undefined;
+          const next = sum + stepCost;
+          return isValidDisplayCost(next) ? next : undefined;
+        }, 0)
       : undefined;
 
   const singleTurnFallbackCost =
     !hasDirectCost &&
+    !usageCostUnverified &&
+    !invalidHistoricalCost &&
+    !stepBreakdown?.length &&
     perStepEstimatedCost === undefined &&
     rawUsage &&
+    (rawUsage.inputTokens !== undefined ||
+      rawUsage.outputTokens !== undefined) &&
     option?.cost
       ? estimateModelUsageCost(
           {
@@ -382,12 +419,14 @@ export function MessageModelPill({
 
   const displayCost = hasDirectCost
     ? (totalMessageCost as number)
-    : typeof estimatedCost === "number" && Number.isFinite(estimatedCost)
+    : isValidDisplayCost(estimatedCost)
       ? estimatedCost
       : undefined;
 
   const baseCostLabel = hasDirectCost
-    ? "Base model cost"
+    ? usageCostUnverified
+      ? "Recorded base model cost (lower bound)"
+      : "Base model cost"
     : "Estimated base model cost";
 
   const hasBreakdown = Boolean(

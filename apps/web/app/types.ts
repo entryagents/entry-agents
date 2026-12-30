@@ -32,6 +32,8 @@ export type WebAgentStepCostBreakdown = {
   gatewayRouteEvidence?: GatewayRouteEvidence;
   /** Gateway/catalog-estimated cost of this single step, in USD. */
   cost?: number;
+  /** Cost is unresolved or a known lower bound, not a verified complete total. */
+  usageCostUnverified?: true;
   /** Names of tools invoked during this step, if any (e.g. ["bash", "write"]). */
   toolCallNames?: string[];
   /** Output tokens per second measured during this step's pure post-TTFT decode window. */
@@ -55,6 +57,8 @@ export type WebAgentMessageMetadata = {
   lastStepCost?: number;
   /** Cumulative gateway-reported cost across every step of the message, in USD. */
   totalMessageCost?: number;
+  /** Do not retrospectively price unresolved usage with a live model catalog. */
+  usageCostUnverified?: true;
   lastStepFinishReason?: FinishReason;
   lastStepRawFinishReason?: string;
   stepFinishReasons?: WebAgentStepFinishMetadata[];

@@ -343,3 +343,31 @@ describe("mergePreservingLocalWork", () => {
     );
   });
 });
+
+test("unresolved cost observation is not replaced by a stale estimate during synchronization", () => {
+  const base = {
+    id: "a1",
+    role: "assistant" as const,
+    parts: [{ type: "text" as const, text: "Saved" }],
+  };
+  const stale = { ...base, metadata: { totalMessageCost: 0.25 } };
+  const unknown: WebAgentUIMessage = {
+    ...base,
+    metadata: { usageCostUnverified: true },
+  };
+  const partial: WebAgentUIMessage = {
+    ...base,
+    metadata: { usageCostUnverified: true, totalMessageCost: 0.00001 },
+  };
+  for (const [server, local] of [
+    [unknown, stale],
+    [stale, unknown],
+  ] as const) {
+    const result = mergePreservingLocalWork([server], [local])[0]?.metadata;
+    expect(result?.usageCostUnverified).toBe(true);
+    expect(result?.totalMessageCost).toBeUndefined();
+  }
+  expect(
+    mergePreservingLocalWork([partial], [stale])[0]?.metadata?.totalMessageCost,
+  ).toBe(0.00001);
+});

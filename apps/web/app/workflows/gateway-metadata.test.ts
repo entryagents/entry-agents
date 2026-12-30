@@ -180,3 +180,31 @@ test("main-step cost can price validated gateway metadata after SDK raw details 
     ),
   ).toBeCloseTo(0.249, 8);
 });
+
+test("unknown totals are not a reported zero; valid zero and partial lower bounds remain distinct", () => {
+  expect(
+    estimateStepCost(undefined, "test-model", {}, catalog),
+  ).toBeUndefined();
+  expect(
+    estimateStepCost(
+      undefined,
+      "test-model",
+      { inputTokens: 0, outputTokens: 0 },
+      catalog,
+    ),
+  ).toBe(0);
+  expect(
+    estimateStepCost(undefined, "test-model", { outputTokens: 10 }, catalog),
+  ).toBeCloseTo(0.00015, 10);
+  expect(
+    estimateStepCost(undefined, "test-model", { inputTokens: 10 }, catalog),
+  ).toBeCloseTo(0.00003, 10);
+  expect(
+    estimateStepCost(
+      undefined,
+      "test-model",
+      { inputTokens: 1, outputTokens: 1 },
+      [{ id: "test-model", cost: { input: -3, output: 15 } }],
+    ),
+  ).toBeUndefined();
+});
