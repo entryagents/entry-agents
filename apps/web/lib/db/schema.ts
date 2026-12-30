@@ -1732,6 +1732,48 @@ export type WorkflowRunTelemetryRow = typeof workflowRunTelemetry.$inferSelect;
 export type NewWorkflowRunTelemetryRow =
   typeof workflowRunTelemetry.$inferInsert;
 
+// Opt-in operational capture of admitted Auto decisions. This is not a
+// training dataset: only derived task/budget features, no raw customer input.
+export const autoDecisionObservations = pgTable(
+  "auto_decision_observations",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    userMessageId: text("user_message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    assistantMessageId: text("assistant_message_id").notNull(),
+    originWorkflowRunId: text("origin_workflow_run_id").notNull(),
+    observation: jsonb("observation")
+      .$type<
+        import("@/lib/model-routing/auto-observation").AutoDecisionObservation
+      >()
+      .notNull(),
+    trainingEligible: boolean("training_eligible").notNull().default(false),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    expiresAt: timestamp("expires_at")
+      .notNull()
+      .default(sql`(now() + interval '30 days')`),
+  },
+  (t) => [
+    uniqueIndex("auto_decision_owner_turn_unique").on(
+      t.userId,
+      t.chatId,
+      t.userMessageId,
+    ),
+    index("auto_decision_expiration_idx").on(t.expiresAt),
+    check("auto_decision_training_disabled", sql`NOT ${t.trainingEligible}`),
+  ],
+);
+
 // Bounded, anomaly-only diagnostic events for chat streaming & UI glitches
 // (e.g. stream-divergence, message-rollback, stream-reconnect, snapshot-reconcile).
 // Server-side rate-capped per chat/run so it never floods the database.

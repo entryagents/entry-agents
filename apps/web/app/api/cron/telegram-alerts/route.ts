@@ -141,6 +141,17 @@ export async function GET(req: Request) {
     );
   }
 
+  let expiredAutoDecisionsDeleted: number | null = null;
+  try {
+    const { pruneExpiredAutoDecisions } =
+      await import("@/lib/model-routing/auto-observation-store");
+    expiredAutoDecisionsDeleted = await pruneExpiredAutoDecisions();
+  } catch {
+    console.warn(
+      "[cron/telegram-alerts] Auto observation retention unavailable",
+    );
+  }
+
   let expiredSnapshotsDeleted = 0;
   let legacySnapshotCleanupDisabled: boolean | null = null;
   try {
@@ -168,6 +179,7 @@ export async function GET(req: Request) {
       legacyReferenceSettlementsScheduled,
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
+      expiredAutoDecisionsDeleted,
       expiredSnapshotsDeleted,
       legacySnapshotCleanupDisabled,
     });

@@ -1193,7 +1193,95 @@ describe("subagent history immutable prefix", () => {
   });
 });
 
+const autoObservationWrites = mock(async (_input: unknown) => true);
+mock.module("@/lib/model-routing/auto-observation-store", () => ({
+  recordAutoDecisionObservation: autoObservationWrites,
+}));
+
 describe("runAgentWorkflow", () => {
+  test.each([
+    "default-off",
+    "admitted",
+    "claim-rejected",
+    "explicit",
+    "continuation",
+    "blocked",
+    "failure",
+  ] as const)("actual Auto observability boundary: %s", async (kind) => {
+    const prior = process.env.ENTRY_AUTO_OBSERVATION_ENABLED;
+    autoObservationWrites.mockClear();
+    if (kind === "default-off")
+      delete process.env.ENTRY_AUTO_OBSERVATION_ENABLED;
+    else process.env.ENTRY_AUTO_OBSERVATION_ENABLED = "1";
+    testChatRecord.modelId =
+      kind === "explicit" ? "gateway/latest-model" : "auto";
+    testAutoModeEnabled = true;
+    if (kind === "claim-rejected")
+      spies.claimActiveStream.mockImplementationOnce(async () => "conflict");
+    if (kind === "blocked") {
+      testBillingPlan = "free";
+      testFreeModelConfig = "auto,fixture/free";
+    }
+    if (kind === "failure")
+      autoObservationWrites.mockImplementationOnce(async () => {
+        throw new Error("Fixture store unavailable");
+      });
+    try {
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [
+            {
+              id: "user-1",
+              role: "user",
+              parts: [
+                {
+                  type: "text",
+                  text: "Implement a function using secret-fixture@example.invalid",
+                },
+              ],
+            },
+          ],
+          ...(kind === "continuation"
+            ? {
+                isContinuationSegment: true,
+                previousWorkflowRunId: "previous",
+                selectedModelId: "auto",
+                modelId: "gateway/latest-model",
+              }
+            : {}),
+        }),
+      );
+      if (kind === "admitted" || kind === "failure") {
+        expect(autoObservationWrites).toHaveBeenCalledTimes(1);
+        const write = autoObservationWrites.mock.calls[0]?.[0];
+        expect(write).toMatchObject({
+          userId: "user-1",
+          chatId: "chat-1",
+          sessionId: "session-1",
+          userMessageId: "user-1",
+          workflowRunId: "wrun_test-123",
+          observation: {
+            source: "legacy-auto",
+            snapStatus: "not_dispatched",
+            features: { task: { length: "short", hints: ["coding"] } },
+            admittedModelId: "gateway/latest-model",
+          },
+        });
+        expect(JSON.stringify(write)).not.toContain("secret-fixture");
+        expect(agentStreamOptions[0]?.model).toMatchObject({
+          id: "gateway/latest-model",
+        });
+        expect(agentStreamAttempts).toBe(1);
+      } else {
+        expect(autoObservationWrites).not.toHaveBeenCalled();
+      }
+    } finally {
+      if (prior === undefined)
+        delete process.env.ENTRY_AUTO_OBSERVATION_ENABLED;
+      else process.env.ENTRY_AUTO_OBSERVATION_ENABLED = prior;
+    }
+  });
+
   test.each(["available", "disabled", "missing"] as const)(
     "Auto continuation retains exact provider and billing model or blocks: %s",
     async (availability) => {
