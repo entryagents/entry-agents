@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
   PathnameContext,
   SearchParamsContext,
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 import { Providers } from "@/app/providers";
 import { SignedOutHero } from "@/components/auth/signed-out-hero";
 import { LoginShell } from "@/app/login/login-shell";
@@ -72,6 +72,43 @@ export function installPublicFixture(state: string, record: RecordCall) {
   let branchAttempts = 0;
   let feedbackAttempts = 0;
   let fixtureViewer: string | null = signedIn.user.id;
+  type BalanceMode = "pending" | "positive" | "zero" | "error" | "recovered";
+  let balanceMode: BalanceMode =
+    state === "sidebar-balance" ? "pending" : "positive";
+  const pendingBalance: Array<(response: Response) => void> = [];
+  const balanceResponse = () =>
+    balanceMode === "error"
+      ? json({ error: "Fixture billing unavailable" }, 503)
+      : json({
+          userId: fixtureViewer,
+          detectedCurrency: "USD",
+          plan: "free",
+          planName: "Free",
+          creditBalanceCents:
+            balanceMode === "zero"
+              ? 0
+              : balanceMode === "recovered"
+                ? 1234
+                : 320,
+          creditGrantCents: 100,
+        });
+  function SidebarBalanceControl() {
+    const { mutate } = useSWRConfig();
+    useEffect(() => {
+      Object.assign(window, {
+        fixtureSetSidebarBalance: async (next: BalanceMode) => {
+          balanceMode = next;
+          if (pendingBalance.length) {
+            for (const release of pendingBalance.splice(0))
+              release(await balanceResponse());
+          } else {
+            await mutate(["/api/billing/me", signedIn.user.id]).catch(() => {});
+          }
+        },
+      });
+    }, [mutate]);
+    return null;
+  }
   let saveSequence = 0;
   const pendingSaves: Array<{ resolve: () => void; reject: () => void }> = [];
   let draftSequence = 0;
@@ -279,6 +316,13 @@ export function installPublicFixture(state: string, record: RecordCall) {
           sessions: [],
           archivedCount: 0,
         });
+      if (url.pathname === "/api/billing/me" && state === "sidebar-balance") {
+        if (balanceMode === "pending")
+          return new Promise<Response>((resolve) =>
+            pendingBalance.push(resolve),
+          );
+        return balanceResponse();
+      }
       if (url.pathname === "/api/billing/me")
         return json({
           userId: fixtureViewer,
@@ -406,6 +450,7 @@ export function installPublicFixture(state: string, record: RecordCall) {
                   revalidateOnFocus: false,
                 }}
               >
+                {state === "sidebar-balance" && <SidebarBalanceControl />}
                 {state.startsWith("landing") ? (
                   <SignedOutHero
                     currency={state === "landing-ngn" ? "NGN" : "USD"}

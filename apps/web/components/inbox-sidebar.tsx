@@ -25,6 +25,7 @@ import { SessionRow } from "@/components/sidebar/session-row";
 import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
+import { formatUsdCents } from "@/lib/format-usd";
 import { usePathname, useRouter } from "next/navigation";
 import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -266,13 +267,21 @@ export function InboxSidebar({
   const profileTriggerRef = useRef<HTMLButtonElement>(null);
   const openingFeedbackRef = useRef(false);
   const { theme, setTheme } = useTheme();
-  const { data: billingData } = useBillingMe();
-  const creditDisplay = billingData
-    ? (billingData.creditBalanceCents / 100).toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })
-    : "0.00";
+  const {
+    data: billingData,
+    error: billingError,
+    isLoading: billingLoading,
+  } = useBillingMe();
+  // A missing receipt or failed revalidation is not a zero balance.
+  // Ignore even an older same-account amount while its status is unverified.
+  const creditDisplay =
+    !billingError &&
+    billingData &&
+    Number.isSafeInteger(billingData.creditBalanceCents)
+      ? formatUsdCents(billingData.creditBalanceCents)
+      : null;
+  const unavailableCreditLabel =
+    !billingError && billingLoading ? "Checking balance" : "Balance unverified";
   const activeSessions = useMemo(
     () => filterInteractiveHistory(sessions, "active"),
     [sessions],
@@ -912,8 +921,25 @@ export function InboxSidebar({
                       className="flex w-full items-center justify-between px-3.5 py-2 text-[13px] text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 cursor-pointer"
                     >
                       <span>Usage &amp; balance</span>
-                      <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                        {creditDisplay}
+                      <span
+                        aria-live="polite"
+                        title={
+                          creditDisplay === null
+                            ? unavailableCreditLabel
+                            : undefined
+                        }
+                        className="font-mono text-xs tabular-nums text-muted-foreground"
+                      >
+                        {creditDisplay === null ? (
+                          <>
+                            <span aria-hidden="true">—</span>
+                            <span className="sr-only">
+                              {unavailableCreditLabel}
+                            </span>
+                          </>
+                        ) : (
+                          creditDisplay
+                        )}
                       </span>
                     </button>
 

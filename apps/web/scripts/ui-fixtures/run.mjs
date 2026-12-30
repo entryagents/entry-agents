@@ -3362,6 +3362,100 @@ const publicViewports = [
     panelWidth: "100%",
   },
 ];
+async function sidebarBalanceCheck(page, viewport, _theme, _state, name) {
+  const balanceRow =
+    "[...document.querySelectorAll('button')].find(b=>b.firstElementChild?.textContent==='Usage & balance')";
+  const balance = `(${balanceRow})?.lastElementChild`;
+  await page.wait("typeof window.fixtureSetSidebarBalance==='function'");
+  await focus(page, '[data-sidebar="trigger"]');
+  await press(page, "Enter");
+  await page.wait(
+    "document.querySelector('[aria-label=\"Open profile menu\"]') && window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].path==='/api/billing/me')",
+  );
+  await focus(page, '[aria-label="Open profile menu"]');
+  await press(page, "Enter");
+  await page.wait(`Boolean(${balance})`);
+  const snapshot = () =>
+    page.evaluate(
+      `(()=>{const value=${balance},row=value.closest('button'),r=row.getBoundingClientRect(),visible=value.querySelector('[aria-hidden=true]');return {text:visible?.textContent??value.textContent,title:value.title,announcement:value.querySelector('.sr-only')?.textContent??null,width:r.width,height:r.height,fits:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,overflow:document.documentElement.scrollWidth>innerWidth}})()`,
+    );
+  const accessibleName = async () => {
+    const { result } = await page.send("Runtime.evaluate", {
+      expression: balanceRow,
+      returnByValue: false,
+    });
+    const { nodes } = await page.send("Accessibility.getPartialAXTree", {
+      objectId: result.objectId,
+      fetchRelatives: false,
+    });
+    return nodes.find((node) => node.role?.value === "button")?.name?.value;
+  };
+  const confirmed = async (text) => {
+    await page.wait(`(${balance})?.textContent===${JSON.stringify(text)}`);
+    const result = await snapshot();
+    equal(
+      result.text,
+      text,
+      "Display verified balance, including genuine zero",
+    );
+    equal(result.title, "", "Verified balance has no unavailable label");
+    equal(result.announcement, null, "Verified balance has no stale status");
+    assert.ok(
+      (await accessibleName())?.includes(text),
+      "Verified amount is accessible",
+    );
+    return result;
+  };
+  const unknown = async (title) => {
+    const result = await snapshot();
+    equal(result.text, "—", "Unavailable balance is never fabricated as zero");
+    equal(result.title, title, "Compact tooltip describes balance state");
+    equal(result.announcement, title, "Screen readers receive balance status");
+    const name = await accessibleName();
+    assert.ok(
+      name?.includes(title) && !name.includes("—"),
+      "Accessible name conveys status rather than dash",
+    );
+    return result;
+  };
+  const initial = await unknown("Checking balance");
+  await capture(page, name + "-checking");
+  await page.evaluate('window.fixtureSetSidebarBalance("positive")');
+  const positive = await confirmed("$3.20");
+  await page.evaluate('window.fixtureSetSidebarBalance("error")');
+  await page.wait(`(${balance})?.title==="Balance unverified"`);
+  const stale = await unknown("Balance unverified");
+  await capture(page, name + "-unverified");
+  await page.evaluate('window.fixtureSetSidebarBalance("zero")');
+  const zero = await confirmed("$0.00");
+  await page.evaluate('window.fixtureSetSidebarBalance("recovered")');
+  const recovery = await confirmed("$12.34");
+  await capture(page, name + "-recovered");
+  for (const item of [initial, positive, stale, zero, recovery]) {
+    equal(
+      item.height,
+      positive.height,
+      "Balance status does not enlarge the row",
+    );
+    equal(
+      item.width,
+      positive.width,
+      "Balance status does not change menu width",
+    );
+    assert.ok(item.fits && !item.overflow, "Balance row fits viewport");
+  }
+  await activate(page, `${balanceRow}`);
+  await page.wait(
+    "window.fixtureCalls.some(c=>c[0]==='public-navigation'&&c[1]==='/settings/usage')",
+  );
+  await page.wait(`!(${balance})`);
+  if (viewport.mobile)
+    await page.wait(
+      "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+    );
+  return { initial, positive, stale, zero, recovery };
+}
+
 async function reviewDraftCheck(page, _viewport, _theme, state, _name) {
   const snapshot = () =>
     page.evaluate(
@@ -4626,6 +4720,16 @@ try {
         "new-empty",
       ])
         await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "public-ui",
+        viewport,
+        theme,
+        "sidebar-balance",
+        sidebarBalanceCheck,
+      );
   for (const viewport of publicViewports)
     for (const theme of ["light", "dark"])
       for (const state of [
