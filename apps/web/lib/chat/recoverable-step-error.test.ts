@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { resolveTerminalTelemetryRetryStopCause } from "../../app/workflows/workflow-telemetry-tracker";
 import {
   exhaustedGatewaySdkRetries,
+  exhaustedManagedGatewayCircuitRequestIds,
   findProviderApiError,
   isRecoverableStepError,
   isTerminalProviderApiError,
@@ -242,6 +243,127 @@ describe("verified Gateway exhausted SDK retry envelope", () => {
     expect(exhaustedGatewaySdkRetries(error)).toBe(false);
     expect(isTerminalProviderApiError(error)).toBe(false);
     expect(isWorkflowStepAutoRecoverable(error)).toBe(true);
+  });
+});
+
+describe("managed Gateway circuit exhaustion", () => {
+  const base = "https://gateway.fixture.invalid/v1";
+  const model = "fixture-model";
+  const message = `All routes for ${model} are temporarily unavailable: circuit breaker open after repeated upstream failures.`;
+  function attempt(i: number, overrides: Record<string, unknown> = {}) {
+    const requestId = `gw_1798384211787_${i.toString(36).padStart(6, "0")}`;
+    return Object.assign(new Error(message), {
+      name: "AI_APICallError",
+      url: base + "/responses",
+      statusCode: 503,
+      isRetryable: true,
+      data: { error: { type: "ServiceUnavailableError", message } },
+      responseHeaders: {
+        "x-gateway-request-id": requestId,
+        "retry-after": "30",
+      },
+      responseBody: JSON.stringify({
+        error: {
+          type: "ServiceUnavailableError",
+          message,
+          requestId,
+          failures: [],
+        },
+      }),
+      ...overrides,
+    });
+  }
+  function retry(errors = [attempt(1), attempt(2), attempt(3)]) {
+    return Object.assign(new Error("Retry exhausted"), {
+      name: "AI_RetryError",
+      reason: "maxRetriesExceeded",
+      errors,
+      lastError: errors.at(-1),
+    });
+  }
+  it("accepts only a complete managed origin/model-specific SDK exhaustion", () => {
+    expect(
+      exhaustedManagedGatewayCircuitRequestIds(retry(), base, model),
+    ).toHaveLength(3);
+    expect(
+      exhaustedManagedGatewayCircuitRequestIds(retry(), undefined, model),
+    ).toBeNull();
+    expect(
+      exhaustedManagedGatewayCircuitRequestIds(retry(), base, "other-model"),
+    ).toBeNull();
+    expect(exhaustedGatewaySdkRetries(retry())).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(retry())).toBe(true); // generic interpretation unchanged
+  });
+  it("requires the final lastError and never traverses a mismatched retry envelope", () => {
+    const exact = retry();
+    expect(
+      exhaustedManagedGatewayCircuitRequestIds(
+        new Error("wrapper", { cause: exact }),
+        base,
+        model,
+      ),
+    ).toHaveLength(3);
+    for (const error of [
+      Object.assign(retry(), { lastError: attempt(99) }),
+      Object.assign(retry(), { lastError: undefined }),
+      Object.assign(
+        retry([attempt(1), attempt(2, { statusCode: 429 }), attempt(3)]),
+        { cause: exact },
+      ),
+      Object.assign(retry([attempt(1), attempt(2)]), { lastError: exact }),
+      Object.assign(new Error("wrapper"), { lastError: exact }),
+    ])
+      expect(
+        exhaustedManagedGatewayCircuitRequestIds(error, base, model),
+      ).toBeNull();
+  });
+  it.each([
+    ["single attempt", attempt(1)],
+    ["text only", new Error(message)],
+    ["partial exhaustion", retry([attempt(1), attempt(2)])],
+    [
+      "mixed 429",
+      retry([attempt(1), attempt(2, { statusCode: 429 }), attempt(3)]),
+    ],
+    [
+      "mixed 502",
+      retry([attempt(1), attempt(2, { statusCode: 502 }), attempt(3)]),
+    ],
+    ["generic 503", retry([attempt(1), attempt(2, { data: {} }), attempt(3)])],
+    [
+      "foreign origin",
+      retry([
+        attempt(1),
+        attempt(2, { url: "https://other.fixture.invalid/v1/responses" }),
+        attempt(3),
+      ]),
+    ],
+    [
+      "wrong path",
+      retry([attempt(1), attempt(2, { url: base + "/elsewhere" }), attempt(3)]),
+    ],
+    ["duplicate", retry([attempt(1), attempt(1), attempt(3)])],
+    [
+      "wrong cooldown",
+      retry([
+        attempt(1),
+        attempt(2, {
+          responseHeaders: {
+            "retry-after": "1",
+            "x-gateway-request-id": "gw_1798384211787_000002",
+          },
+        }),
+        attempt(3),
+      ]),
+    ],
+    [
+      "malformed body",
+      retry([attempt(1), attempt(2, { responseBody: "{}" }), attempt(3)]),
+    ],
+  ] as const)("does not classify %s", (_name, error) => {
+    expect(
+      exhaustedManagedGatewayCircuitRequestIds(error, base, model),
+    ).toBeNull();
   });
 });
 

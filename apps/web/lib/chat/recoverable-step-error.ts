@@ -146,8 +146,10 @@ function gatewayExhaustedRequestId(error: unknown): string | undefined {
  * another whole durable recovery storm. Single/mixed errors, raw 502,
  * ordinary 503/429 and context/transport recovery remain unchanged.
  */
-export function exhaustedGatewaySdkRequestIds(
+function exhaustedDistinctSdkRequestIds(
   error: unknown,
+  verify: (error: unknown) => string | undefined,
+  strictEnvelope = false,
 ): readonly string[] | null {
   const seen = new Set<unknown>();
   const queue = [error];
@@ -163,16 +165,129 @@ export function exhaustedGatewaySdkRequestIds(
       candidate.errors.length === 3
     ) {
       // Array.from visits sparse slots; a hole must not attest an attempt.
-      const ids = Array.from(candidate.errors, gatewayExhaustedRequestId);
+      const ids = Array.from(candidate.errors, verify);
       if (
         ids.every((id): id is string => id !== undefined) &&
-        new Set(ids).size === 3
+        new Set(ids).size === 3 &&
+        (!strictEnvelope || verify(candidate.lastError) === ids[2])
       )
         return ids;
     }
-    queue.push(candidate.cause, candidate.lastError);
+    // A managed circuit attestation must describe the outermost retry
+    // exhaustion. Never rescue a mixed/malformed retry with a nested group.
+    if (strictEnvelope && candidate.name === "AI_RetryError") return null;
+    queue.push(candidate.cause);
+    if (!strictEnvelope) queue.push(candidate.lastError);
   }
   return null;
+}
+
+export function exhaustedGatewaySdkRequestIds(
+  error: unknown,
+): readonly string[] | null {
+  return exhaustedDistinctSdkRequestIds(error, gatewayExhaustedRequestId);
+}
+
+/** Require the operator-configured managed Gateway origin and exact known
+ * text API endpoint, not an arbitrary per-call provider with lookalike JSON.
+ * The SDK has already observed its bounded retry window before this terminal
+ * decision; ordinary or mixed failures retain the existing recovery path.
+ */
+export function exhaustedManagedGatewayCircuitRequestIds(
+  error: unknown,
+  managedBaseURL: string | undefined,
+  modelId: string,
+): readonly string[] | null {
+  if (!managedBaseURL || !modelId || modelId.length > 256) return null;
+  let base: URL;
+  try {
+    base = new URL(managedBaseURL);
+  } catch {
+    return null;
+  }
+  if (
+    base.protocol !== "https:" ||
+    base.username ||
+    base.password ||
+    base.search ||
+    base.hash
+  )
+    return null;
+  const prefix = base.pathname.replace(/\/$/, "");
+  const allowedPaths = new Set(
+    ["/responses", "/chat/completions", "/messages"].map(
+      (suffix) => prefix + suffix,
+    ),
+  );
+  const message = `All routes for ${modelId} are temporarily unavailable: circuit breaker open after repeated upstream failures.`;
+  return exhaustedDistinctSdkRequestIds(
+    error,
+    (value) => {
+      const provider = recordOf(value);
+      if (
+        !provider ||
+        provider.name !== "AI_APICallError" ||
+        provider.statusCode !== 503 ||
+        provider.isRetryable !== true ||
+        provider.message !== message ||
+        typeof provider.url !== "string"
+      )
+        return undefined;
+      try {
+        const url = new URL(provider.url);
+        if (
+          url.origin !== base.origin ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          !allowedPaths.has(url.pathname)
+        )
+          return undefined;
+      } catch {
+        return undefined;
+      }
+      const typed = recordOf(recordOf(provider.data)?.error);
+      if (
+        typed?.type !== "ServiceUnavailableError" ||
+        typed.message !== message
+      )
+        return undefined;
+      const headers = recordOf(provider.responseHeaders);
+      const requestId = headers?.["x-gateway-request-id"];
+      // The existing Gateway contract emits the exact 30-second cooldown.
+      // Other versions/headers are deliberately left on ordinary recovery.
+      if (
+        headers?.["retry-after"] !== "30" ||
+        headers["retry-after-ms"] !== undefined ||
+        typeof requestId !== "string" ||
+        !/^gw_\d{10,16}_[a-z0-9]{1,20}$/.test(requestId)
+      )
+        return undefined;
+      const body = provider.responseBody;
+      if (
+        typeof body !== "string" ||
+        body.length > MAX_GATEWAY_ERROR_BODY_CHARS
+      )
+        return undefined;
+      try {
+        const envelope = recordOf(recordOf(JSON.parse(body))?.error);
+        if (
+          envelope?.type !== "ServiceUnavailableError" ||
+          envelope.message !== message ||
+          envelope.requestId !== requestId ||
+          !Array.isArray(envelope.failures) ||
+          envelope.failures.length > 64 ||
+          !envelope.failures.every((failure) => typeof failure === "string")
+        )
+          return undefined;
+        return requestId;
+      } catch {
+        return undefined;
+      }
+    },
+    true,
+  );
 }
 
 export function exhaustedGatewaySdkRetries(error: unknown): boolean {
