@@ -10,6 +10,8 @@ const RUNNING_CODE_SERVER_PID = "9001";
 
 const currentSessionRecord = {
   userId: "user-1",
+  lifecycleState: "active",
+  sandboxProvisioningRunId: null as string | null,
   sandboxState: {
     type: "boxd" as const,
     machineId: "machine-1",
@@ -136,12 +138,36 @@ const execDetachedMock = mock(async (command: string, cwd: string) => {
   return { commandId: "cmd-1" };
 });
 const domainMock = mock((port: number) => `https://sb-${port}.vercel.run`);
-const connectSandboxMock = mock(async () => ({
-  workingDirectory: "/vercel/sandbox",
-  exec: execMock,
-  readFile: readFileMock,
-  execDetached: execDetachedMock,
-  domain: domainMock,
+const connectSandboxMock = mock(
+  async (
+    _state?: unknown,
+    _options?: {
+      resume?: boolean;
+      createIfMissing?: boolean;
+      lightweight?: boolean;
+    },
+  ) => ({
+    workingDirectory: "/vercel/sandbox",
+    exec: execMock,
+    readFile: readFileMock,
+    execDetached: execDetachedMock,
+    domain: domainMock,
+  }),
+);
+
+let fallbackClaim: string | null = null;
+const provisionSessionSandboxMock = mock(async () => ({
+  sandbox: {
+    workingDirectory: "/vercel/sandbox",
+    exec: execMock,
+    readFile: readFileMock,
+    execDetached: execDetachedMock,
+    domain: domainMock,
+  },
+  session: { ...currentSessionRecord, sandboxProvisioningRunId: fallbackClaim },
+}));
+mock.module("@/lib/sandbox/provisioning", () => ({
+  provisionSessionSandbox: provisionSessionSandboxMock,
 }));
 
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
@@ -177,6 +203,10 @@ describe("/api/sessions/[sessionId]/code-editor", () => {
     lastLaunchCommand = null;
     lastLaunchCwd = null;
     currentAuthSession = null;
+    currentSessionRecord.lifecycleState = "active";
+    currentSessionRecord.sandboxProvisioningRunId = null;
+    fallbackClaim = null;
+    provisionSessionSandboxMock.mockClear();
     requireAuthenticatedUserMock.mockClear();
     requireOwnedSessionMock.mockClear();
     connectSandboxMock.mockClear();
@@ -184,6 +214,112 @@ describe("/api/sessions/[sessionId]/code-editor", () => {
     readFileMock.mockClear();
     execDetachedMock.mockClear();
     domainMock.mockClear();
+  });
+
+  test("editor refuses retained nonactive workspace and never calls provider", async () => {
+    const { POST } = await routeModulePromise;
+    currentSessionRecord.sandboxProvisioningRunId = "historical-claim";
+    currentSessionRecord.lifecycleState = "hibernated";
+    const response = await POST(
+      new Request("http://localhost/api/sessions/session-1/code-editor", {
+        method: "POST",
+      }),
+      createRouteContext(),
+    );
+    expect(response.status).toBe(409);
+    expect(connectSandboxMock).not.toHaveBeenCalled();
+    expect(execMock).not.toHaveBeenCalled();
+  });
+
+  test("verified active editor direct attach never wakes a Boxd machine", async () => {
+    const { GET } = await routeModulePromise;
+    currentSessionRecord.sandboxProvisioningRunId = "historical-claim";
+    const response = await GET(
+      new Request("http://localhost/api/sessions/session-1/code-editor"),
+      createRouteContext(),
+    );
+    expect(response.status).toBe(200);
+    expect(connectSandboxMock).toHaveBeenCalledWith(
+      currentSessionRecord.sandboxState,
+      expect.objectContaining({
+        resume: false,
+        createIfMissing: false,
+        lightweight: true,
+      }),
+    );
+  });
+
+  test("missing passive editor proxy refuses before any launch or wake", async () => {
+    const { POST } = await routeModulePromise;
+    currentSessionRecord.sandboxProvisioningRunId = "historical-claim";
+    domainMock.mockImplementationOnce(() => {
+      throw new Error("No existing proxy route for preview port");
+    });
+    const response = await POST(
+      new Request("http://localhost/api/sessions/session-1/code-editor", {
+        method: "POST",
+      }),
+      createRouteContext(),
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error:
+        "Workspace editor connection is not ready. Open the workspace and retry.",
+    });
+    expect(execDetachedMock).not.toHaveBeenCalled();
+    expect(execMock).not.toHaveBeenCalled();
+    expect(connectSandboxMock).toHaveBeenCalledWith(
+      currentSessionRecord.sandboxState,
+      expect.objectContaining({ resume: false, createIfMissing: false }),
+    );
+  });
+
+  test.each([
+    ["initial claim retained", "historical-claim", null],
+    ["newly retained on fallback", null, "historical-claim"],
+  ] as const)(
+    "central passive fallback retains missing-proxy preflight: %s",
+    async (_label, initial, final) => {
+      const { POST } = await routeModulePromise;
+      currentSessionRecord.sandboxProvisioningRunId = initial;
+      fallbackClaim = final;
+      connectSandboxMock.mockImplementationOnce(async () => {
+        throw new Error("Boxd sandbox is not running");
+      });
+      domainMock.mockImplementationOnce(() => {
+        throw new Error("No existing proxy route for preview port");
+      });
+      const response = await POST(
+        new Request("http://localhost/api/sessions/session-1/code-editor", {
+          method: "POST",
+        }),
+        createRouteContext(),
+      );
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        error:
+          "Workspace editor connection is not ready. Open the workspace and retry.",
+      });
+      expect(provisionSessionSandboxMock).toHaveBeenCalledTimes(1);
+      expect(execDetachedMock).not.toHaveBeenCalled();
+      expect(execMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test("ordinary unclaimed existing editor can explicitly wake a stopped workspace", async () => {
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      new Request("http://localhost/api/sessions/session-1/code-editor", {
+        method: "POST",
+      }),
+      createRouteContext(),
+    );
+    expect(response.status).toBe(200);
+    expect(connectSandboxMock).toHaveBeenCalledWith(
+      currentSessionRecord.sandboxState,
+      expect.objectContaining({ resume: true, createIfMissing: false }),
+    );
+    expect(execDetachedMock).toHaveBeenCalledTimes(1);
   });
 
   test("GET ignores unrelated processes that happen to use the editor port", async () => {

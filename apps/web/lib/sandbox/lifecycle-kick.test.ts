@@ -314,6 +314,25 @@ describe("kickSandboxLifecycleWorkflow", () => {
     expect(sessionRecord?.lifecycleRunId).toBe(lease);
   });
 
+  test("retired active stale lifecycle marker is retained before any clear or start", async () => {
+    sessionRecord = {
+      ...sessionRecord!,
+      sandboxState: { type: "modal", volumeName: "retained-volume" },
+      lifecycleRunId: "legacy-retained",
+    };
+    spies.getLifecycleDueAtMs.mockReturnValueOnce(0);
+    const { runKickSandboxLifecycleWorkflow } =
+      await lifecycleKickModulePromise;
+    await runKickSandboxLifecycleWorkflow({
+      sessionId: "session-1",
+      reason: "turn-finished",
+    });
+    expect(sessionRecord.lifecycleRunId).toBe("legacy-retained");
+    expect(spies.clearSessionLifecycleRunIdIfOwned).not.toHaveBeenCalled();
+    expect(spies.start).not.toHaveBeenCalled();
+    expect(spies.evaluateSandboxLifecycle).not.toHaveBeenCalled();
+  });
+
   test("legacy non-Boxd start failure retains existing inline fallback semantics", async () => {
     sessionRecord = {
       ...sessionRecord!,

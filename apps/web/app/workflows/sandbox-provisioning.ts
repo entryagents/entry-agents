@@ -32,7 +32,11 @@ async function runProvisioning(
       getSessionById,
     },
     { provisionSessionSandbox, SessionArchivedDuringProvisioningError },
-    { classifyProvisioningBlocker, getUnchangedProvisioningBlocker },
+    {
+      classifyProvisioningBlocker,
+      getUnchangedProvisioningBlocker,
+      ProvisioningClaimRetainedError,
+    },
     {
       SandboxCapacityQueuedError,
       SandboxAdmissionCancelledError,
@@ -132,6 +136,7 @@ async function runProvisioning(
   try {
     const result = await provisionSessionSandbox({
       sessionId,
+      provisioningRunId: runId,
       ...(expectedQueueId ? { expectedQueueId } : {}),
       ...(queueOnCapacity ? {} : { queueOnCapacity: false }),
     });
@@ -141,6 +146,9 @@ async function runProvisioning(
       sandboxState: result.sandboxState,
     };
   } catch (error) {
+    if (error instanceof ProvisioningClaimRetainedError) {
+      return { skipped: true, reason: "provisioning-owner-unverified" };
+    }
     if (error instanceof SessionArchivedDuringProvisioningError) {
       await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
       return { skipped: true, reason: "session-archived" };

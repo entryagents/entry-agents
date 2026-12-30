@@ -150,6 +150,8 @@ export async function runKickSandboxLifecycleWorkflow(input: {
   }
 
   const state = session.sandboxState;
+  // Retired provider references are evidence, not an age-clearable lease.
+  if (isRetiredSandboxState(state)) return;
   let boxdScope: BoxdLifecycleClaimScope | undefined;
   if (state?.type === "boxd") {
     if (

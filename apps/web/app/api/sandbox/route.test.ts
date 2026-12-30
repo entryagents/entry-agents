@@ -900,6 +900,100 @@ describe("/api/sandbox lifecycle kicks", () => {
     }
   });
 
+  test("central provisioning refuses retained claims outside the exact workflow owner", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    for (const lifecycleState of ["provisioning", "hibernated"] as const) {
+      sessionRecord.lifecycleState = lifecycleState;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("No replacement workspace was started");
+      await expect(
+        provisionSessionSandbox({
+          sessionId: sessionRecord.id,
+          provisioningRunId: "wrong-run",
+        }),
+      ).rejects.toThrow("No replacement workspace was started");
+    }
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+  });
+
+  test("verified active reconnect with a retained claim cannot allocate or wake a replacement", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.lifecycleState = "active";
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "existing-vm",
+      machineName: "entry-existing-vm",
+    };
+    connectErrorOnce = new Error("fixture unavailable");
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("fixture unavailable");
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.machineId).toBe("existing-vm");
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(connectConfigs[0]?.options?.resume).toBe(false);
+    expect(connectConfigs[0]?.options?.lightweight).toBe(true);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+  });
+
+  test("legitimate exact owned provisioning and active reconnect remain usable", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    await provisionSessionSandbox({
+      sessionId: sessionRecord.id,
+      provisioningRunId: "bound-run",
+    });
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(true);
+    expect(dispatchEvents).toContain("dispatch");
+    // A separate already active workspace with retained claim can reconnect
+    // without touching the claim or launching lifecycle work.
+    sessionRecord.lifecycleState = "active";
+    sessionRecord.sandboxProvisioningRunId = "historical-claim";
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineName: "entry-existing-vm",
+      machineId: "existing-vm",
+    };
+    const kicksBefore = kickCalls.length;
+    connectConfigs.length = 0;
+    dispatchEvents.length = 0;
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(kickCalls).toHaveLength(kicksBefore);
+    expect(sessionRecord.sandboxProvisioningRunId).toBe("historical-claim");
+  });
+
+  test("unclaimed retained physical handle still allows explicit wake without allocation", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.lifecycleState = "hibernated";
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "stopped-existing-vm",
+      machineName: "entry-existing-vm",
+    };
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.machineId).toBe("stopped-existing-vm");
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(connectConfigs[0]?.options?.resume).toBe(true);
+    expect(dispatchEvents).toHaveLength(0);
+  });
+
   test("a new compatible chat attaches without restarting or restoring over an active workspace", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");

@@ -15,6 +15,15 @@ export const PROVISIONING_RECOVERY_REQUIRED_NOTICE =
 export const PROVISIONING_STILL_RUNNING_NOTICE =
   "Workspace did not finish starting. Existing setup is retained; retry once it is ready.";
 
+/** This admission was not authorized by the current provisioning owner.
+ * Do not translate it into a failure that clears the retained claim. */
+export class ProvisioningClaimRetainedError extends Error {
+  constructor() {
+    super(PROVISIONING_STATE_UNKNOWN_NOTICE);
+    this.name = "ProvisioningClaimRetainedError";
+  }
+}
+
 export class WorkspaceDemandRecoveryError extends Error {
   constructor(message = RETAINED_LEGACY_WORKSPACE_NOTICE) {
     super(message);
