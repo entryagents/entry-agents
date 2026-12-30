@@ -1259,7 +1259,15 @@ test("newest deferred head alone launches after prior terminal, rechecks permiss
 
 test("enqueue failure cannot acknowledge a signed webhook as successfully persisted", async () => {
   failEnqueue = true;
-  await expect(event()).rejects.toThrow("fixture DB unavailable");
+  const response = await event();
+  const body = await response.text();
+  expect(response.status).toBe(503);
+  expect(JSON.parse(body)).toMatchObject({
+    ok: false,
+    reviewsTriggered: 0,
+    reviewOutcomes: { unknownErrors: 1 },
+  });
+  expect(body).not.toContain("fixture DB unavailable");
   expect(startCount).toBe(0);
 });
 test("permission revoked during session setup never reaches paid start", async () => {
@@ -1290,7 +1298,15 @@ test("zero credit leaves a durable pending receipt; same exact head after top-up
 
 test("automatic setup failure creates no standalone workspace, prompt or paid run", async () => {
   failAutomaticSetup = true;
-  await expect(event()).rejects.toThrow("fixture atomic setup failed");
+  const response = await event();
+  const body = await response.text();
+  expect(response.status).toBe(503);
+  expect(JSON.parse(body)).toMatchObject({
+    ok: false,
+    reviewsTriggered: 0,
+    reviewOutcomes: { unknownErrors: 1 },
+  });
+  expect(body).not.toContain("fixture atomic setup failed");
   expect(atomicSetupCalls).toBe(1);
   expect([
     separateSessionCreates,
@@ -1348,13 +1364,19 @@ test("automatic setup uses claimed bundle once and manual review preserves stand
 
 test("free or expired users cannot launch webhook PR reviews, admins can", async () => {
   billedPlan = "free";
-  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(await (await event()).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { planUpgradeRequired: 1 },
+  });
   expect(intents.size).toBe(0);
   expect(startCount).toBe(0);
   expect(session).toBeUndefined();
   billedPlan = "sprint_weekly";
   billingAnchor = new Date(Date.now() - 8 * 86400_000);
-  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(await (await event()).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { planUpgradeRequired: 1 },
+  });
   expect(startCount).toBe(0);
   adminUser = true;
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
@@ -1408,7 +1430,12 @@ test("manual review and manual/scheduled automation admission deny free plan bef
 
 test("signed webhook during billing outage saves exact receipt and launches once after recovery", async () => {
   unavailableReads.add(1);
-  expect((await event()).status).toBe(200);
+  const response = await event();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { billingUnavailable: 1 },
+  });
   expect(intents.get(sha)?.state).toBe("pending");
   expect(startCount).toBe(0);
   expect(session).toBeUndefined();

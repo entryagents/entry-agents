@@ -6,6 +6,7 @@ import { db } from "@/lib/db/client";
 import { billingUsageEvents, creditTransactions, users } from "@/lib/db/schema";
 import { lotKindForTransaction } from "./credit-lot-policy";
 import {
+  assertNoActiveSharedCreditHoldTx,
   assertLegacyMainStepFamilyUnclaimedTx,
   assertLegacyImageReferenceUnclaimedTx,
   sharedCreditHoldAuthorityReady,
@@ -186,6 +187,8 @@ async function applyLedgerEntry(
     // Lots are the source of truth for expiry and FEFO spend order.
     const prepared = await prepareLots(tx, userId);
     if (amountCents < 0) {
+      if (sharedCreditHoldAuthorityReady())
+        await assertNoActiveSharedCreditHoldTx(tx, userId);
       await spendFromLots(tx, userId, -amountCents);
     } else {
       const kind = lotKindForTransaction(type);
@@ -796,6 +799,12 @@ export async function recordBillableUsage(
         duplicate: true,
       };
     }
+
+    // A different producer/reference must not consume held cents or
+    // fractional carry. A duplicate already returned above; a new event
+    // rolls back atomically on rejection.
+    if (sharedCreditHoldAuthorityReady())
+      await assertNoActiveSharedCreditHoldTx(tx, userId);
 
     const [current] = await tx
       .select({

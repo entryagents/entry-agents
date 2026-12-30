@@ -65,7 +65,7 @@ type UseSessionChatRuntimeReturn = {
   chat: UseChatHelpers<WebAgentUIMessage>;
   stopChatStream: () => Promise<boolean>;
   stopLocalChatStream: () => Promise<void>;
-  retryChatStream: (opts?: RetryChatStreamOptions) => void;
+  retryChatStream: (opts?: RetryChatStreamOptions) => boolean;
   getLastChunkReceivedAt: () => number;
   getLastUiChunkReceivedAt: () => number;
   getActiveWorkflowRunId: () => string | null;
@@ -608,17 +608,17 @@ export function useSessionChatRuntime({
       ) {
         // Still clear the error so the UI doesn't show a stale error banner.
         chatRef.current.clearError();
-        return;
+        return false;
       }
       if (
         opts?.auto &&
         typeof navigator !== "undefined" &&
         navigator.onLine === false
       ) {
-        return;
+        return false;
       }
       if (retryInFlightRef.current && strategy === "soft") {
-        return;
+        return false;
       }
       if (!opts?.auto) {
         userStoppedRef.current = false;
@@ -954,6 +954,8 @@ export function useSessionChatRuntime({
           }
         }
       })();
+      // Accepted for asynchronous handling, not proof of resumption.
+      return true;
     },
     [chatId, chatInstance, markReconnecting, sessionId, stopLocalChatStream],
   );

@@ -11,6 +11,7 @@ import {
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
   shouldScheduleStallRecovery,
+  shouldAttachErroredServerStream,
 } from "./stream-recovery-policy";
 
 describe("getStreamRecoveryDecision", () => {
@@ -40,6 +41,61 @@ describe("getStreamRecoveryDecision", () => {
     });
 
     expect(decision).toBe("retry-error");
+  });
+
+  test("continues passive polling after an error has already consumed its retry", () => {
+    const input = {
+      now,
+      lastRecoveryAt: now - STREAM_RECOVERY_MIN_INTERVAL_MS,
+      status: "error" as const,
+      hasAssistantRenderableContent: false,
+      inFlightStartedAt: null,
+      isProbeInFlight: false,
+      isVisibilityRecovery: true,
+      hasAutoRetriedCurrentError: true,
+    };
+    expect(getStreamRecoveryDecision(input)).toBe("probe");
+    expect(getStreamRecoveryDecision({ ...input, isProbeInFlight: true })).toBe(
+      "none",
+    );
+    expect(
+      getStreamRecoveryDecision({ ...input, isVisibilityRecovery: false }),
+    ).toBe("none");
+    expect(
+      getStreamRecoveryDecision({
+        ...input,
+        hasAutoRetriedCurrentError: false,
+      }),
+    ).toBe("retry-error");
+  });
+
+  test("does not start another errored attachment for the same server owner or while attaching", () => {
+    const observation = {
+      operationActive: false,
+      previouslyAttached: true,
+      previousAttachedStreamId: "run-a",
+      serverActiveStreamId: "run-a",
+    };
+    expect(shouldAttachErroredServerStream(observation)).toBe(false);
+    expect(
+      shouldAttachErroredServerStream({
+        ...observation,
+        serverActiveStreamId: "run-b",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAttachErroredServerStream({
+        ...observation,
+        previouslyAttached: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAttachErroredServerStream({
+        ...observation,
+        serverActiveStreamId: "run-b",
+        operationActive: true,
+      }),
+    ).toBe(false);
   });
 
   test("does not probe unless chat is still submitted with no content", () => {

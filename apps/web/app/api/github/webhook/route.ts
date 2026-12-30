@@ -529,7 +529,52 @@ async function handlePullRequestWebhook(
       });
     }
     const configs = allConfigs.filter((config) => config.enabled);
-    let reviewsTriggered = 0;
+    // The signed delivery may address multiple independently authorized
+    // payers. Report bounded outcomes, not their IDs, plans or raw errors.
+    const reviewOutcomes = {
+      triggered: 0,
+      planUpgradeRequired: 0,
+      billingUnavailable: 0,
+      alreadyRunning: 0,
+      startUnconfirmed: 0,
+      notTriggered: 0,
+      unknownErrors: 0,
+    };
+    const dispatchCandidate = async (
+      request: Parameters<typeof triggerPrReviewRun>[0],
+    ) => {
+      try {
+        const result = await triggerPrReviewRun(request);
+        if (result.triggered) {
+          reviewOutcomes.triggered++;
+          return;
+        }
+        switch (result.code) {
+          case "PLAN_UPGRADE_REQUIRED":
+            reviewOutcomes.planUpgradeRequired++;
+            break;
+          case "BILLING_UNAVAILABLE":
+            reviewOutcomes.billingUnavailable++;
+            break;
+          case "REVIEW_ALREADY_RUNNING":
+            reviewOutcomes.alreadyRunning++;
+            break;
+          case "REVIEW_START_UNCONFIRMED":
+            reviewOutcomes.startUnconfirmed++;
+            break;
+          default:
+            // No extra claims: existing receipts, stale heads, permission
+            // changes, insufficient credits etc. can all be non-triggered.
+            reviewOutcomes.notTriggered++;
+        }
+      } catch {
+        // An exception does not prove a start failed. Do not restart this
+        // candidate, clear its claim, or infer anything about its receipt.
+        // Continue independent candidates and return an unsuccessful
+        // delivery status rather than silently acknowledging lost work.
+        reviewOutcomes.unknownErrors++;
+      }
+    };
 
     if (isBotSender) {
       return Response.json({
@@ -588,7 +633,7 @@ async function handlePullRequestWebhook(
 
     for (const cfg of configs) {
       if (payload.pull_request.draft && !cfg.autoReviewDrafts) continue;
-      const res = await triggerPrReviewRun({
+      await dispatchCandidate({
         userId: cfg.userId,
         config: cfg,
         repoOwner,
@@ -605,7 +650,6 @@ async function handlePullRequestWebhook(
         baseBranch: payload.pull_request.base?.ref ?? null,
         triggerType: action === "synchronize" ? "pr_synchronize" : "pr_opened",
       });
-      if (res.triggered) reviewsTriggered += 1;
     }
 
     // Zero-config auto review: an installed GitHub App receives PR events for
@@ -624,7 +668,7 @@ async function handlePullRequestWebhook(
         repoName,
       });
       for (const userId of ownerIds) {
-        const res = await triggerPrReviewRun({
+        await dispatchCandidate({
           userId,
           config: null,
           repoOwner,
@@ -642,16 +686,20 @@ async function handlePullRequestWebhook(
           triggerType:
             action === "synchronize" ? "pr_synchronize" : "pr_opened",
         });
-        if (res.triggered) reviewsTriggered += 1;
       }
     }
 
-    return Response.json({
-      ok: true,
-      event: "pull_request",
-      action,
-      reviewsTriggered,
-    });
+    const ok = reviewOutcomes.unknownErrors === 0;
+    return Response.json(
+      {
+        ok,
+        event: "pull_request",
+        action,
+        reviewsTriggered: reviewOutcomes.triggered,
+        reviewOutcomes,
+      },
+      { status: ok ? 200 : 503 },
+    );
   }
 
   if (action !== "closed" && action !== "reopened") {
