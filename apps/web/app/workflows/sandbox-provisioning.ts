@@ -73,7 +73,7 @@ async function runProvisioning(
         queueId: expectedQueueId,
       });
     }
-    await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+    await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId, true);
     return { skipped: true, reason: "session-archived" };
   }
   if (session.sandboxProvisioningRunId === null) {
@@ -121,7 +121,11 @@ async function runProvisioning(
             queueId: expectedQueueId,
           });
         }
-        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+        await clearSessionSandboxProvisioningRunIdIfOwned(
+          sessionId,
+          runId,
+          true,
+        );
         return { skipped: true, reason: "session-archived" };
       }
       // A changed lifecycle is not authority to consume or abandon a queue.
@@ -132,6 +136,23 @@ async function runProvisioning(
   } else if (session.sandboxProvisioningRunId !== runId) {
     return { skipped: true, reason: "run-replaced" };
   }
+
+  // A failed failure-CAS is not authority to erase a still-retained claim.
+  // Only a positively archived, lifecycle-unclaimed row can release it.
+  const observeFailedOwnership = async () => {
+    if (
+      await clearSessionSandboxProvisioningRunIdIfOwned(
+        sessionId,
+        runId,
+        true,
+      ).catch(() => false)
+    )
+      return "run-replaced" as const;
+    const latest = await getSessionById(sessionId).catch(() => undefined);
+    return latest && latest.sandboxProvisioningRunId !== runId
+      ? ("run-replaced" as const)
+      : ("provisioning-owner-unverified" as const);
+  };
 
   try {
     const result = await provisionSessionSandbox({
@@ -150,7 +171,7 @@ async function runProvisioning(
       return { skipped: true, reason: "provisioning-owner-unverified" };
     }
     if (error instanceof SessionArchivedDuringProvisioningError) {
-      await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+      await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId, true);
       return { skipped: true, reason: "session-archived" };
     }
 
@@ -167,7 +188,11 @@ async function runProvisioning(
           sessionId,
           queueId: error.queueId,
         });
-        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+        await clearSessionSandboxProvisioningRunIdIfOwned(
+          sessionId,
+          runId,
+          true,
+        );
         return { skipped: true, reason: "session-archived" };
       }
       if (current?.sandboxProvisioningRunId !== runId) {
@@ -177,12 +202,18 @@ async function runProvisioning(
       }
       if (expectedQueueId && error.queueId !== expectedQueueId) {
         const cancelled = new SandboxAdmissionCancelledError();
-        await failSessionSandboxProvisioningRunIfOwned(
+        const persisted = await failSessionSandboxProvisioningRunIfOwned(
           sessionId,
           runId,
           cancelled.message,
+          session,
         );
-        return { skipped: true, reason: "capacity-cancelled" };
+        return {
+          skipped: true,
+          reason: persisted
+            ? "capacity-cancelled"
+            : await observeFailedOwnership(),
+        };
       }
       // Return across the Workflow step boundary: execution sleeps durably
       // outside the Node provisioning step, retaining its claim and FIFO row.
@@ -196,16 +227,15 @@ async function runProvisioning(
         sessionId,
         runId,
         error.message,
+        session,
       );
-      if (!persisted)
-        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
       return {
         skipped: true,
         reason: persisted
           ? error instanceof SandboxAdmissionCancelledError
             ? "capacity-cancelled"
             : "admission-recovery-required"
-          : "run-replaced",
+          : await observeFailedOwnership(),
       };
     }
 
@@ -224,16 +254,16 @@ async function runProvisioning(
         sessionId,
         runId,
         message,
+        session,
       );
-      if (!persisted) {
-        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
-      }
       // Capacity is temporary. End the current attempt, not the caller's
       // work or existing sandboxes; a later explicit kick may retry it.
       // An impossible VM size or provider-level refusal is not a FIFO wait.
       return {
         skipped: true,
-        reason: persisted ? "capacity-unavailable" : "run-replaced",
+        reason: persisted
+          ? "capacity-unavailable"
+          : await observeFailedOwnership(),
       };
     }
     const blocker = classifyProvisioningBlocker(message);
@@ -242,27 +272,25 @@ async function runProvisioning(
         sessionId,
         runId,
         message,
+        session,
       );
       // An archive can win while this run still owns the provisioning ID.
-      // Release that ID without changing archived lifecycle; a successor's
-      // claim is protected by the same compare-and-set.
-      if (!persisted) {
-        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
-      }
+      // Release only an archived row without a retained lifecycle owner.
+      // Any other stale failure preserves the original provisioning marker.
       // Returning a terminal step result prevents Workflow SDK retries for
       // deterministic setup errors; consumers read the failed lifecycle.
       return persisted
         ? { skipped: true, reason: "blocked-setup", blocker }
-        : { skipped: true, reason: "run-replaced" };
+        : { skipped: true, reason: await observeFailedOwnership() };
     }
     const persisted = await failSessionSandboxProvisioningRunIfOwned(
       sessionId,
       runId,
       message,
+      session,
     );
     if (!persisted) {
-      await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
-      return { skipped: true, reason: "run-replaced" };
+      return { skipped: true, reason: await observeFailedOwnership() };
     }
     // A genuine failure owned by this run still reaches Workflow's normal
     // retry policy; a stale failure cannot overwrite a successor's state.
@@ -315,6 +343,7 @@ async function expireCapacityWait(
     sessionId,
     runId,
     new SandboxAdmissionCancelledError().message,
+    current,
   );
   return {
     skipped: true,

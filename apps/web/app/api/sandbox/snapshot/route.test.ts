@@ -17,7 +17,10 @@ type TestSessionRecord = {
   sandboxState: TestSandboxState | null;
   snapshotUrl: string | null;
   snapshotCreatedAt: Date | null;
+  snapshotSizeBytes: number | null;
   lifecycleVersion: number;
+  lifecycleRunId: string | null;
+  sandboxProvisioningRunId: string | null;
   lifecycleState: string | null;
   sandboxExpiresAt: Date | null;
   hibernateAfter: Date | null;
@@ -49,6 +52,7 @@ mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
   },
 }));
 let connectSandboxResumeError: Error | null = null;
+let changeLeaseOnConnect: Partial<TestSessionRecord> | null = null;
 let sessionRecord: TestSessionRecord;
 
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
@@ -78,6 +82,34 @@ mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatsBySessionId: async () => [],
   getSessionById: async () => sessionRecord,
+  publishSnapshotRestoreIfUnchanged: async (
+    expected: TestSessionRecord,
+    patch: Record<string, unknown>,
+    options?: { requireUnclaimed?: boolean },
+  ) => {
+    if (
+      sessionRecord.lifecycleVersion !== expected.lifecycleVersion ||
+      sessionRecord.lifecycleRunId !== expected.lifecycleRunId ||
+      sessionRecord.lifecycleRunId?.startsWith("verified-cleanup:delete:") ||
+      sessionRecord.sandboxProvisioningRunId !==
+        expected.sandboxProvisioningRunId ||
+      sessionRecord.lifecycleState !== expected.lifecycleState ||
+      sessionRecord.userId !== expected.userId ||
+      sessionRecord.snapshotUrl !== expected.snapshotUrl ||
+      sessionRecord.snapshotCreatedAt?.getTime() !==
+        expected.snapshotCreatedAt?.getTime() ||
+      sessionRecord.snapshotSizeBytes !== expected.snapshotSizeBytes ||
+      JSON.stringify(sessionRecord.sandboxState) !==
+        JSON.stringify(expected.sandboxState) ||
+      (options?.requireUnclaimed &&
+        (expected.lifecycleRunId !== null ||
+          expected.sandboxProvisioningRunId !== null))
+    )
+      return undefined;
+    updateCalls.push(patch);
+    sessionRecord = { ...sessionRecord, ...patch };
+    return sessionRecord;
+  },
   updateSession: async (_sessionId: string, patch: Record<string, unknown>) => {
     updateCalls.push(patch);
     sessionRecord = {
@@ -108,6 +140,8 @@ mock.module("@entry-agents/sandbox", () => ({
     const effectiveOptions =
       (stateOrConfig.options as Record<string, unknown> | undefined) ?? options;
     connectCalls.push({ state, options: effectiveOptions });
+    if (changeLeaseOnConnect)
+      sessionRecord = { ...sessionRecord, ...changeLeaseOnConnect };
 
     if (connectSandboxResumeError && effectiveOptions?.resume === true) {
       throw connectSandboxResumeError;
@@ -152,7 +186,10 @@ function makeSessionRecord(
     },
     snapshotUrl: null,
     snapshotCreatedAt: null,
+    snapshotSizeBytes: null,
     lifecycleVersion: 2,
+    lifecycleRunId: null,
+    sandboxProvisioningRunId: null,
     lifecycleState: "active",
     sandboxExpiresAt: new Date(Date.now() + 60_000),
     hibernateAfter: new Date(Date.now() + 30_000),
@@ -170,6 +207,7 @@ describe("/api/sandbox/snapshot", () => {
     cleanupCalls.length = 0;
     cleanupResult = true;
     connectSandboxResumeError = null;
+    changeLeaseOnConnect = null;
     sessionRecord = makeSessionRecord();
   });
 
@@ -401,5 +439,74 @@ describe("/api/sandbox/snapshot", () => {
     expect(connectCalls[0]?.options?.createIfMissing).toBe(false);
     expect(sessionRecord.snapshotUrl).toBe("snap-legacy-1");
     expect(sessionRecord.snapshotCreatedAt?.getTime()).toBe(1000);
+  });
+  test("late lifecycle or provisioning claim or version blocks stale restored state publication", async () => {
+    const { PUT } = await routeModulePromise;
+    for (const patch of [
+      { lifecycleRunId: "next-life" },
+      { sandboxProvisioningRunId: "next-provision" },
+      { lifecycleVersion: 3 },
+      { snapshotCreatedAt: new Date(1234) },
+      { snapshotSizeBytes: 42 },
+      { lifecycleRunId: "verified-cleanup:delete:v2:late" },
+    ]) {
+      connectCalls.length = 0;
+      updateCalls.length = 0;
+      kickCalls.length = 0;
+      sessionRecord = makeSessionRecord({
+        lifecycleState: "hibernated",
+        snapshotUrl: "backup",
+      });
+      changeLeaseOnConnect = patch;
+      const response = await PUT(
+        new Request("http://localhost/api/sandbox/snapshot", {
+          method: "PUT",
+          body: JSON.stringify({ sessionId: "session-1" }),
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect(connectCalls).toHaveLength(1);
+      expect(updateCalls).toHaveLength(0);
+      expect(kickCalls).toHaveLength(0);
+      expect(sessionRecord).toMatchObject(patch);
+      expect(sessionRecord.snapshotUrl).toBe("backup");
+    }
+  });
+  test("unchanged acknowledged destructive marker blocks restore before provider IO", async () => {
+    const { PUT } = await routeModulePromise;
+    sessionRecord = makeSessionRecord({
+      lifecycleState: "hibernated",
+      lifecycleRunId: "verified-cleanup:delete:v2:fixture",
+      snapshotUrl: "backup",
+    });
+    const before = structuredClone(sessionRecord);
+    const response = await PUT(
+      new Request("http://localhost/api/sandbox/snapshot", {
+        method: "PUT",
+        body: JSON.stringify({ sessionId: "session-1" }),
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(connectCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(kickCalls).toHaveLength(0);
+    expect(sessionRecord).toEqual(before);
+  });
+  test("unchanged non-destructive lifecycle marker does not block ordinary restore", async () => {
+    const { PUT } = await routeModulePromise;
+    sessionRecord = makeSessionRecord({
+      lifecycleState: "hibernated",
+      lifecycleRunId: "lifecycle:healthy",
+      snapshotUrl: "backup",
+    });
+    const response = await PUT(
+      new Request("http://localhost/api/sandbox/snapshot", {
+        method: "PUT",
+        body: JSON.stringify({ sessionId: "session-1" }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(connectCalls).toHaveLength(1);
+    expect(sessionRecord.lifecycleRunId).toBe("lifecycle:healthy");
   });
 });

@@ -663,6 +663,66 @@ export async function updateSessionIfNotArchived(
   return session ? normalizeSessionRecord(session) : session;
 }
 
+/** A provider result does not authorize overwriting a newer workspace lease.
+ * Compare the exact row observed before the snapshot request's provider IO.
+ */
+export async function publishSnapshotRestoreIfUnchanged(
+  expected: SessionWithoutCachedDiff,
+  data: Partial<Omit<NewSession, "id" | "userId" | "createdAt">>,
+  options?: { requireUnclaimed?: boolean },
+) {
+  // The unavailable-snapshot cleanup clears resume state and lifecycleRunId.
+  // Never use it to retire a retained owner, even if that owner is unchanged.
+  if (
+    options?.requireUnclaimed &&
+    (expected.lifecycleRunId !== null ||
+      expected.sandboxProvisioningRunId !== null)
+  )
+    return undefined;
+  const [session] = await db
+    .update(sessions)
+    .set({ ...data, updatedAt: new Date() })
+    .where(
+      and(
+        eq(sessions.id, expected.id),
+        eq(sessions.userId, expected.userId),
+        ne(sessions.status, "archived"),
+        // Preserve updateSession's hard fence for already-dispatched deletes.
+        or(
+          isNull(sessions.lifecycleRunId),
+          notLike(sessions.lifecycleRunId, "verified-cleanup:delete:%"),
+        ),
+        eq(sessions.lifecycleVersion, expected.lifecycleVersion),
+        expected.lifecycleRunId === null
+          ? isNull(sessions.lifecycleRunId)
+          : eq(sessions.lifecycleRunId, expected.lifecycleRunId),
+        expected.sandboxProvisioningRunId === null
+          ? isNull(sessions.sandboxProvisioningRunId)
+          : eq(
+              sessions.sandboxProvisioningRunId,
+              expected.sandboxProvisioningRunId,
+            ),
+        expected.lifecycleState === null
+          ? isNull(sessions.lifecycleState)
+          : eq(sessions.lifecycleState, expected.lifecycleState),
+        expected.sandboxState === null
+          ? isNull(sessions.sandboxState)
+          : eq(sessions.sandboxState, expected.sandboxState),
+        expected.snapshotUrl === null
+          ? isNull(sessions.snapshotUrl)
+          : eq(sessions.snapshotUrl, expected.snapshotUrl),
+        expected.snapshotCreatedAt === null
+          ? isNull(sessions.snapshotCreatedAt)
+          : sql`date_trunc('milliseconds', ${sessions.snapshotCreatedAt}) = ${expected.snapshotCreatedAt.toISOString()}::timestamp`,
+        expected.snapshotSizeBytes === null
+          ? isNull(sessions.snapshotSizeBytes)
+          : eq(sessions.snapshotSizeBytes, expected.snapshotSizeBytes),
+      ),
+    )
+    .returning();
+  return session ? normalizeSessionRecord(session) : session;
+}
+
 /**
  * Atomically claims the session lifecycle lease when no run is currently
  * recorded. Returns true when the claim succeeds.
@@ -794,6 +854,7 @@ export async function failSessionSandboxProvisioningRunIfOwned(
   sessionId: string,
   runId: string,
   message: string,
+  expected: Pick<SessionRecord, "lifecycleVersion" | "lifecycleRunId">,
 ) {
   const [updated] = await db
     .update(sessions)
@@ -808,6 +869,11 @@ export async function failSessionSandboxProvisioningRunIfOwned(
       and(
         eq(sessions.id, sessionId),
         eq(sessions.sandboxProvisioningRunId, runId),
+        eq(sessions.lifecycleVersion, expected.lifecycleVersion),
+        expected.lifecycleRunId === null
+          ? isNull(sessions.lifecycleRunId)
+          : eq(sessions.lifecycleRunId, expected.lifecycleRunId),
+        eq(sessions.lifecycleState, "provisioning"),
         ne(sessions.status, "archived"),
       ),
     )
@@ -818,6 +884,7 @@ export async function failSessionSandboxProvisioningRunIfOwned(
 export async function clearSessionSandboxProvisioningRunIdIfOwned(
   sessionId: string,
   runId: string,
+  archivedOnly = false,
 ) {
   const [updated] = await db
     .update(sessions)
@@ -831,6 +898,12 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
       and(
         eq(sessions.id, sessionId),
         eq(sessions.sandboxProvisioningRunId, runId),
+        archivedOnly
+          ? and(
+              eq(sessions.status, "archived"),
+              isNull(sessions.lifecycleRunId),
+            )
+          : undefined,
       ),
     )
     .returning({ id: sessions.id });

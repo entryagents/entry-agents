@@ -21,6 +21,7 @@ import {
   ArrowUp,
   Check,
   Inbox,
+  LoaderCircle,
   Mic,
   Paperclip,
   Square,
@@ -122,6 +123,7 @@ interface ChatComposerProps {
   onRunShellCommand?: (command: string) => void;
   isArchived: boolean;
   isChatInFlight: boolean;
+  isCreatingChat?: boolean;
   hasPendingResponse: boolean;
   composerGate: ChatComposerGate | null;
   modelId: string | null;
@@ -188,6 +190,7 @@ export const ChatComposer = memo(
       onRunShellCommand,
       isArchived,
       isChatInFlight,
+      isCreatingChat = false,
       hasPendingResponse,
       composerGate,
       modelId,
@@ -873,7 +876,7 @@ export const ChatComposer = memo(
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (showInlineQuestion) return;
-                  if (isArchived) return;
+                  if (isArchived || isCreatingChat) return;
                   if (composerGate || !browserOnlineHint()) return;
 
                   if (isShellMode) {
@@ -1359,6 +1362,7 @@ export const ChatComposer = memo(
                                       ? "Queue message"
                                       : "Send message"
                                 }
+                                aria-busy={isCreatingChat || undefined}
                                 size="icon"
                                 onTouchEnd={() => {
                                   inputRef.current?.blur();
@@ -1366,6 +1370,7 @@ export const ChatComposer = memo(
                                 disabled={
                                   !isOnline ||
                                   savingSubmission ||
+                                  isCreatingChat ||
                                   isArchived ||
                                   Boolean(composerGate) ||
                                   (isShellMode
@@ -1374,7 +1379,12 @@ export const ChatComposer = memo(
                                 }
                                 className="h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
                               >
-                                {isShellMode ? (
+                                {isCreatingChat ? (
+                                  <LoaderCircle
+                                    aria-hidden="true"
+                                    className="h-4 w-4 motion-safe:animate-spin"
+                                  />
+                                ) : isShellMode ? (
                                   <Terminal className="h-4 w-4" />
                                 ) : (
                                   <ArrowUp className="h-4 w-4" />
@@ -1393,7 +1403,7 @@ export const ChatComposer = memo(
                           <TooltipContent side="top">
                             {!isOnline
                               ? "Reconnect to send"
-                              : savingSubmission
+                              : isCreatingChat || savingSubmission
                                 ? "Saving message…"
                                 : isShellMode
                                   ? "Run in terminal"
