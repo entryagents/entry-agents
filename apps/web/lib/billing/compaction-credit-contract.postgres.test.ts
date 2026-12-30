@@ -314,6 +314,81 @@ test.skipIf(!port)(
       const [carry] =
         await observer`select billing_accrued_micros as carry,credit_balance_cents as balance from users where id='fixture-usage'`;
       expect(carry).toEqual({ carry: 0, balance: 9 });
+      // Modern replay has an immutable quoted tariff and exact rounded
+      // micro-cents/model. Keep the no-quote compatibility behavior above.
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor) values ('fixture-quoted','quoted','builder_monthly',10,5,now())`;
+      await observer`insert into credit_lots(id,user_id,kind,original_cents,remaining_cents,expires_at) values ('fixture-quoted-plan','fixture-quoted','plan',5,5,now()+interval '1 day'),('fixture-quoted-purchase','fixture-quoted','purchased',5,5,now()+interval '20 days')`;
+      const quoted = (
+        usd: number,
+        modelId = "fixture-model",
+        billingReference = "wrun_fixture:main-step:1:midstream",
+      ) =>
+        recordBillableUsage("fixture-quoted", usd, {
+          modelId,
+          modelCreditQuote: "0.5",
+          billingReference,
+        });
+      const attempts = await Promise.all(
+        Array.from({ length: 10 }, () => quoted(0.002)),
+      );
+      expect(attempts.filter((r) => !r.duplicate)).toHaveLength(1);
+      expect(attempts.filter((r) => r.duplicate)).toHaveLength(9);
+      expect(await quoted(0.00200000001)).toMatchObject({
+        duplicate: true,
+        chargedCents: 0,
+      });
+      const conflicts = await Promise.allSettled(
+        Array.from({ length: 20 }, (_, i) =>
+          i % 2 === 0 ? quoted(0.003) : quoted(0.002, "other-model"),
+        ),
+      );
+      expect(
+        conflicts.every(
+          (r) =>
+            r.status === "rejected" &&
+            String(r.reason).includes(
+              "Quoted usage debit requires receipt reconciliation",
+            ),
+        ),
+      ).toBe(true);
+      const [beforeExpiry] =
+        await observer`select credit_balance_cents balance,billing_accrued_micros carry,(select count(*)::int from billing_usage_events where user_id='fixture-quoted') journal from users where id='fixture-quoted'`;
+      expect(beforeExpiry).toEqual({ balance: 10, carry: 4000, journal: 1 });
+      // Real expiry: paid pass credits disappear, purchased lots survive.
+      await observer`update users set billing_cycle_anchor=now()-interval '60 days' where id='fixture-quoted'`;
+      await observer`update credit_lots set expires_at=now()-interval '1 day' where id='fixture-quoted-plan'`;
+      expect((await enforcePlanExpiry("fixture-quoted"))?.plan).toBe("free");
+      expect(await quoted(0.002)).toMatchObject({
+        duplicate: true,
+        chargedCents: 0,
+        balanceCents: 5,
+      });
+      await expect(quoted(0.003)).rejects.toThrow(
+        "Quoted usage debit requires receipt reconciliation",
+      );
+      // Actual final residual uses a different reference, and delayed
+      // immutable tariff stays the same even after the one-time pass expires.
+      expect(
+        await quoted(0.003, "fixture-model", "wrun_fixture:main-step:1:final"),
+      ).toMatchObject({ duplicate: false, chargedCents: 1, balanceCents: 4 });
+      const [afterExpiry] =
+        await observer`select credit_balance_cents balance,billing_accrued_micros carry,(select count(*)::int from billing_usage_events where user_id='fixture-quoted') journal from users where id='fixture-quoted'`;
+      expect(afterExpiry).toEqual({ balance: 4, carry: 0, journal: 2 });
+      const stored = Array.from(
+        await observer`select reference,cost_micros,model_id from billing_usage_events where user_id='fixture-quoted' order by reference`,
+      );
+      expect(stored).toEqual([
+        {
+          reference: "wrun_fixture:main-step:1:final",
+          cost_micros: 6000,
+          model_id: "fixture-model",
+        },
+        {
+          reference: "wrun_fixture:main-step:1:midstream",
+          cost_micros: 4000,
+          model_id: "fixture-model",
+        },
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
       await Promise.allSettled(clients.map((c) => c.end({ timeout: 2 })));
