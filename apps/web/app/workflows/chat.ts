@@ -274,6 +274,7 @@ type Options = {
   inputMessagesPersisted?: boolean;
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
+  segmentHandoffIntentId?: string;
   continuationModelProjection?: ContinuationModelProjection;
   turnStartedAt?: number;
   originTurnStartedAt?: number;
@@ -3013,11 +3014,87 @@ function selectManagedTerminalText(params: {
   return extractReviewFinalText(params.reply.parts);
 }
 
+async function verifyStagedSegmentAdmissionStep(input: {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+  workflowRunId: string;
+  assistantId: string;
+  sourceRunId: string;
+  intentId: string;
+  nextStepOffset: number;
+  launchPayload?: Omit<Options, "segmentHandoffIntentId">;
+  launchDigest?: string;
+}): Promise<{
+  state: "waiting" | "denied" | "admitted";
+  launchDigest?: string;
+}> {
+  "use step";
+  const { durableSegmentHandoffEnabled } =
+    await import("@/lib/chat/segment-handoff-gate");
+  if (!durableSegmentHandoffEnabled()) return { state: "denied" };
+  try {
+    const { segmentLaunchDigest, verifySegmentSuccessorAdmission } =
+      await import("@/lib/db/segment-handoff-intent");
+    const launchDigest = input.launchPayload
+      ? segmentLaunchDigest(input.launchPayload)
+      : input.launchDigest;
+    if (!launchDigest) return { state: "denied" };
+    const state = await verifySegmentSuccessorAdmission({
+      ...input,
+      launchDigest,
+    });
+    return { state, launchDigest };
+  } catch {
+    return { state: "waiting" };
+  }
+}
+
 export async function runAgentWorkflow(options: Options) {
   "use workflow";
 
   const { workflowRunId } = getWorkflowMetadata();
   const writable = getWritable<UIMessageChunk>();
+
+  let admittedSegmentDigest: string | undefined;
+  if (options.segmentHandoffIntentId !== undefined) {
+    // A staged child may start before the predecessor's app binding commits.
+    // It has no permission to read history, claim stream or perform model /
+    // tool work until the exact durable app intent admits this run.
+    if (
+      !options.segmentHandoffIntentId ||
+      !options.isContinuationSegment ||
+      !options.previousWorkflowRunId ||
+      !options.assistantId ||
+      options.stepOffset === undefined
+    )
+      return;
+    let admitted = false;
+    let launchDigest: string | undefined;
+    const { segmentHandoffIntentId: _, ...launchPayload } = options;
+    for (let n = 0; n < 15; n++) {
+      const result = await verifyStagedSegmentAdmissionStep({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        chatId: options.chatId,
+        workflowRunId,
+        assistantId: options.assistantId,
+        sourceRunId: options.previousWorkflowRunId,
+        intentId: options.segmentHandoffIntentId,
+        nextStepOffset: options.stepOffset,
+        ...(launchDigest ? { launchDigest } : { launchPayload }),
+      });
+      launchDigest = result.launchDigest ?? launchDigest;
+      if (result.state === "admitted") {
+        admitted = true;
+        break;
+      }
+      if (result.state === "denied") return;
+      await sleep("1s");
+    }
+    if (!admitted || !launchDigest) return;
+    admittedSegmentDigest = launchDigest;
+  }
 
   const resolvedMessages =
     options.isContinuationSegment && options.messages.length === 0
@@ -3136,6 +3213,19 @@ export async function runAgentWorkflow(options: Options) {
     assistantId,
     options.previousWorkflowRunId,
     userMessageMarker ?? null,
+    ...(options.segmentHandoffIntentId && admittedSegmentDigest
+      ? [
+          {
+            userId: options.userId,
+            sessionId: options.sessionId,
+            assistantId: options.assistantId!,
+            sourceRunId: options.previousWorkflowRunId!,
+            intentId: options.segmentHandoffIntentId,
+            nextStepOffset: options.stepOffset!,
+            launchDigest: admittedSegmentDigest,
+          },
+        ]
+      : []),
   );
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
@@ -3879,7 +3969,7 @@ export async function runAgentWorkflow(options: Options) {
               finishReason: "segment_handoff",
             }),
           });
-          if (handoff.ownershipLost) {
+          if (handoff.ownershipLost || handoff.handoffUnconfirmed) {
             lostStreamOwnership = true;
             workflowStatus = "aborted";
             skipSandboxLifecycle = true;
@@ -4971,7 +5061,7 @@ export async function runAgentWorkflow(options: Options) {
             finishReason: "segment_handoff",
           }),
         });
-        if (handoff.ownershipLost) {
+        if (handoff.ownershipLost || handoff.handoffUnconfirmed) {
           lostStreamOwnership = true;
           workflowStatus = "aborted";
           skipSandboxLifecycle = true;

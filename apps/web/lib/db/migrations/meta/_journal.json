@@ -820,6 +820,13 @@
       "when": 1798612985105,
       "tag": "0116_image_refusal_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1798614201781,
+      "tag": "0117_segment_handoff_intent",
+      "breakpoints": true
     }
   ]
 }

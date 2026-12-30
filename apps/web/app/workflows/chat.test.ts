@@ -97,6 +97,7 @@ const spies = {
       nextRunId: undefined as string | undefined,
       checkpointUnconfirmed: undefined as true | undefined,
       ownershipLost: undefined as true | undefined,
+      handoffUnconfirmed: undefined as true | undefined,
     }),
   ),
   loadContinuationMessagesStep: mock(() => Promise.resolve([])),
@@ -1225,7 +1226,23 @@ mock.module("@/lib/model-routing/snap-runtime-service", () => ({
 }));
 
 describe("runAgentWorkflow", () => {
-  test.each(["unconfirmed", "ownership_lost"] as const)(
+  test("marked staged successor is denied while real activation is off, before history or model work", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        messages: [],
+        isContinuationSegment: true,
+        previousWorkflowRunId: "old",
+        assistantId: "assistant",
+        stepOffset: 1,
+        segmentHandoffIntentId: "fixture-intent",
+      }),
+    );
+    expect(spies.loadContinuationMessagesStep).not.toHaveBeenCalled();
+    expect(spies.claimActiveStream).not.toHaveBeenCalled();
+    expect(agentStreamAttempts).toBe(0);
+    expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
+  });
+  test.each(["unconfirmed", "ownership_lost", "handoff_unknown"] as const)(
     "continuation checkpoint %s stops model/tool execution without unauthorized finalization",
     async (kind) => {
       spies.continueAgentWorkflowSegmentStep.mockImplementationOnce(
@@ -1234,6 +1251,7 @@ describe("runAgentWorkflow", () => {
           nextRunId: undefined,
           checkpointUnconfirmed: kind === "unconfirmed" ? true : undefined,
           ownershipLost: kind === "ownership_lost" ? true : undefined,
+          handoffUnconfirmed: kind === "handoff_unknown" ? true : undefined,
         }),
       );
       mockModelCostCatalog = [

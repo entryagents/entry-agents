@@ -740,6 +740,15 @@ export async function claimActiveStream(
   messageId: string | undefined,
   previousWorkflowRunId: string | undefined,
   userMessageMarker: { id: string; text: string } | null,
+  stagedSegment?: {
+    userId: string;
+    sessionId: string;
+    assistantId: string;
+    sourceRunId: string;
+    intentId: string;
+    nextStepOffset: number;
+    launchDigest: string;
+  },
 ): Promise<ClaimActiveStreamResult> {
   "use step";
 
@@ -768,14 +777,32 @@ export async function claimActiveStream(
     attempt++
   ) {
     try {
-      const { claimChatActiveStreamAndMarkRunning } =
-        await import("@/lib/db/sessions");
-      const ok = await claimChatActiveStreamAndMarkRunning(
-        chatId,
-        workflowRunId,
-        previousWorkflowRunId,
-        messageId,
-      );
+      let ok: boolean;
+      if (stagedSegment) {
+        // A staged child is already bound by the app admission transaction.
+        // It may not exploit the legacy empty/previous-stream self-claim.
+        const { durableSegmentHandoffEnabled } =
+          await import("@/lib/chat/segment-handoff-gate");
+        const { verifySegmentSuccessorAdmission } =
+          await import("@/lib/db/segment-handoff-intent");
+        ok =
+          durableSegmentHandoffEnabled() &&
+          messageId === stagedSegment.assistantId &&
+          (await verifySegmentSuccessorAdmission({
+            ...stagedSegment,
+            chatId,
+            workflowRunId,
+          })) === "admitted";
+      } else {
+        const { claimChatActiveStreamAndMarkRunning } =
+          await import("@/lib/db/sessions");
+        ok = await claimChatActiveStreamAndMarkRunning(
+          chatId,
+          workflowRunId,
+          previousWorkflowRunId,
+          messageId,
+        );
+      }
       if (!ok) {
         console.warn(
           "[workflow] activeStreamId slot owned by a different run or chat was cancelled:",
@@ -788,6 +815,7 @@ export async function claimActiveStream(
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS) {
         console.error("[workflow] Failed to claim activeStreamId:", error);
+        if (stagedSegment) return "conflict";
         // Preserve the previous behavior: still emit start/marker chunks on the
         // non-fatal claim-error path so the client can render the turn.
         await emitStartChunks().catch(() => {});
@@ -2059,6 +2087,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   nextRunId?: string;
   checkpointUnconfirmed?: true;
   ownershipLost?: true;
+  handoffUnconfirmed?: true;
 }> {
   "use step";
 
@@ -2079,6 +2108,115 @@ export async function continueAgentWorkflowSegmentStep(params: {
     workflowRunId: params.currentWorkflowRunId,
     assistantId: params.assistantId,
   };
+  const successorOptions: Parameters<
+    typeof import("./chat").runAgentWorkflow
+  >[0] = {
+    messages: [],
+    chatId: params.chatId,
+    sessionId: params.sessionId,
+    userId: params.userId,
+    requestUrl: params.requestUrl,
+    authSession: params.authSession,
+    assistantId: params.assistantId,
+    inputMessagesPersisted: true,
+    isContinuationSegment: true,
+    ...(params.modelCreditTariff !== undefined
+      ? { modelCreditTariff: params.modelCreditTariff }
+      : {}),
+    ...(params.billedTurnSpendMicros !== undefined
+      ? { billedTurnSpendMicros: params.billedTurnSpendMicros }
+      : {}),
+    previousWorkflowRunId: params.currentWorkflowRunId,
+    ...(params.continuationModelProjection
+      ? {
+          continuationModelProjection: params.continuationModelProjection,
+        }
+      : {}),
+    turnStartedAt: params.turnStartedAt,
+    ...(params.originTurnStartedAt !== undefined
+      ? { originTurnStartedAt: params.originTurnStartedAt }
+      : {}),
+    ...(params.autoContinueCount !== undefined
+      ? { autoContinueCount: params.autoContinueCount }
+      : {}),
+    stepOffset: params.nextStepOffset,
+    ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
+    ...(params.selectedModelId !== undefined
+      ? { selectedModelId: params.selectedModelId }
+      : {}),
+    ...(params.modelId !== undefined ? { modelId: params.modelId } : {}),
+    ...(params.overrideModelId !== undefined
+      ? { overrideModelId: params.overrideModelId }
+      : {}),
+    ...(params.overrideReasoningEffort !== undefined
+      ? { overrideReasoningEffort: params.overrideReasoningEffort }
+      : {}),
+    ...(params.teamRoleModels && Object.keys(params.teamRoleModels).length > 0
+      ? { teamRoleModels: params.teamRoleModels }
+      : {}),
+    ...(params.autoCommitEnabled !== undefined
+      ? { autoCommitEnabled: params.autoCommitEnabled }
+      : {}),
+    ...(params.autoCreatePrEnabled !== undefined
+      ? { autoCreatePrEnabled: params.autoCreatePrEnabled }
+      : {}),
+    ...(params.unattended ? { unattended: true } : {}),
+    ...(params.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+    ...(params.readOnlyGithub ? { readOnlyGithub: true } : {}),
+    ...(params.automationId ? { automationId: params.automationId } : {}),
+    ...(params.automationRunId
+      ? { automationRunId: params.automationRunId }
+      : {}),
+    ...(params.prReviewRunId
+      ? {
+          prReviewRunId: params.prReviewRunId,
+          ...(params.managedReviewOriginRunId
+            ? {
+                managedReviewOriginRunId: params.managedReviewOriginRunId,
+              }
+            : {}),
+        }
+      : {}),
+    ...(params.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+    ...(params.maxTurnSpendCents !== undefined
+      ? { maxTurnSpendCents: params.maxTurnSpendCents }
+      : {}),
+  };
+  const { durableSegmentHandoffEnabled } =
+    await import("@/lib/chat/segment-handoff-gate");
+  const staged = durableSegmentHandoffEnabled()
+    ? await import("@/lib/db/segment-handoff-intent")
+    : null;
+  const stagedScope = staged
+    ? {
+        ...scope,
+        nextStepOffset: params.nextStepOffset,
+        launchDigest: staged.segmentLaunchDigest(successorOptions),
+      }
+    : null;
+  let stagedIntent:
+    | import("@/lib/db/segment-handoff-intent").SegmentHandoffIntent
+    | undefined;
+  // A replay may see that the old stream is already transferred. Resolve
+  // the existing exact intent before attempting an older checkpoint write.
+  if (staged && stagedScope) {
+    try {
+      const prior = await staged.readSegmentHandoffIntent(stagedScope);
+      if (prior.kind === "existing") {
+        const id = await staged.recoverSegmentHandoff(
+          stagedScope,
+          prior.intent,
+        );
+        return id
+          ? { continued: true, nextRunId: id }
+          : { continued: false, handoffUnconfirmed: true };
+      }
+      if (prior.kind !== "absent")
+        return { continued: false, handoffUnconfirmed: true };
+    } catch {
+      return { continued: false, handoffUnconfirmed: true };
+    }
+  }
   const sanitized = sanitizeMessageForDatabase(
     dedupeMessageParts(params.pendingAssistantResponse),
   );
@@ -2135,6 +2273,30 @@ export async function continueAgentWorkflowSegmentStep(params: {
   if (chat.sessionId !== params.sessionId)
     return { continued: false, ownershipLost: true };
 
+  if (staged && stagedScope) {
+    try {
+      const reserved = await staged.reserveSegmentHandoffIntent(
+        stagedScope,
+        data,
+      );
+      if (reserved.kind === "existing") {
+        const id = await staged.recoverSegmentHandoff(
+          stagedScope,
+          reserved.intent,
+        );
+        return id
+          ? { continued: true, nextRunId: id }
+          : { continued: false, handoffUnconfirmed: true };
+      }
+      if (reserved.kind !== "claimed")
+        return { continued: false, handoffUnconfirmed: true };
+      stagedIntent = reserved.intent;
+    } catch {
+      // A lost reservation acknowledgement cannot grant first dispatch.
+      return { continued: false, handoffUnconfirmed: true };
+    }
+  }
+
   // 3. Release this segment's billing turn lease BEFORE starting the next segment
   //    so segment 2's claimUserBillingTurn can never be blocked by segment 1.
   try {
@@ -2157,82 +2319,16 @@ export async function continueAgentWorkflowSegmentStep(params: {
       runAgentWorkflow,
       [
         {
-          messages: [],
-          chatId: params.chatId,
-          sessionId: params.sessionId,
-          userId: params.userId,
-          requestUrl: params.requestUrl,
-          authSession: params.authSession,
-          assistantId: params.assistantId,
-          inputMessagesPersisted: true,
-          isContinuationSegment: true,
-          ...(params.modelCreditTariff !== undefined
-            ? { modelCreditTariff: params.modelCreditTariff }
-            : {}),
-          ...(params.billedTurnSpendMicros !== undefined
-            ? { billedTurnSpendMicros: params.billedTurnSpendMicros }
-            : {}),
-          previousWorkflowRunId: params.currentWorkflowRunId,
-          ...(params.continuationModelProjection
-            ? {
-                continuationModelProjection: params.continuationModelProjection,
-              }
-            : {}),
-          turnStartedAt: params.turnStartedAt,
-          ...(params.originTurnStartedAt !== undefined
-            ? { originTurnStartedAt: params.originTurnStartedAt }
-            : {}),
-          ...(params.autoContinueCount !== undefined
-            ? { autoContinueCount: params.autoContinueCount }
-            : {}),
-          stepOffset: params.nextStepOffset,
-          ...(params.maxSteps !== undefined
-            ? { maxSteps: params.maxSteps }
-            : {}),
-          ...(params.selectedModelId !== undefined
-            ? { selectedModelId: params.selectedModelId }
-            : {}),
-          ...(params.modelId !== undefined ? { modelId: params.modelId } : {}),
-          ...(params.overrideModelId !== undefined
-            ? { overrideModelId: params.overrideModelId }
-            : {}),
-          ...(params.overrideReasoningEffort !== undefined
-            ? { overrideReasoningEffort: params.overrideReasoningEffort }
-            : {}),
-          ...(params.teamRoleModels &&
-          Object.keys(params.teamRoleModels).length > 0
-            ? { teamRoleModels: params.teamRoleModels }
-            : {}),
-          ...(params.autoCommitEnabled !== undefined
-            ? { autoCommitEnabled: params.autoCommitEnabled }
-            : {}),
-          ...(params.autoCreatePrEnabled !== undefined
-            ? { autoCreatePrEnabled: params.autoCreatePrEnabled }
-            : {}),
-          ...(params.unattended ? { unattended: true } : {}),
-          ...(params.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
-          ...(params.readOnlyGithub ? { readOnlyGithub: true } : {}),
-          ...(params.automationId ? { automationId: params.automationId } : {}),
-          ...(params.automationRunId
-            ? { automationRunId: params.automationRunId }
-            : {}),
-          ...(params.prReviewRunId
-            ? {
-                prReviewRunId: params.prReviewRunId,
-                ...(params.managedReviewOriginRunId
-                  ? {
-                      managedReviewOriginRunId: params.managedReviewOriginRunId,
-                    }
-                  : {}),
-              }
-            : {}),
-          ...(params.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
-          ...(params.maxTurnSpendCents !== undefined
-            ? { maxTurnSpendCents: params.maxTurnSpendCents }
+          ...successorOptions,
+          ...(stagedIntent
+            ? { segmentHandoffIntentId: stagedIntent.intentId }
             : {}),
         },
       ],
       {
+        ...(staged && stagedIntent
+          ? { hook: staged.segmentHandoffStartHook(stagedIntent) }
+          : {}),
         attributes: {
           chatId: params.chatId,
           sessionId: params.sessionId,
@@ -2245,6 +2341,22 @@ export async function continueAgentWorkflowSegmentStep(params: {
     );
 
     startedRunId = nextRun.runId;
+
+    if (staged && stagedScope && stagedIntent) {
+      const id = await staged.recoverSegmentHandoff(
+        stagedScope,
+        stagedIntent,
+        nextRun.runId,
+      );
+      if (!id) return { continued: false, handoffUnconfirmed: true };
+      if (params.telemetrySnapshot)
+        await import("@/lib/db/workflow-telemetry")
+          .then(({ recordWorkflowRunTelemetry }) =>
+            recordWorkflowRunTelemetry(params.telemetrySnapshot!),
+          )
+          .catch(() => {});
+      return { continued: true, nextRunId: id };
+    }
 
     // 4. Atomically hand off activeStreamId from currentWorkflowRunId -> nextRun.runId.
     //    If segment 2 already started and promoted activeStreamId via claimActiveStream,
@@ -2316,6 +2428,22 @@ export async function continueAgentWorkflowSegmentStep(params: {
     );
     return { continued: true, nextRunId: nextRun.runId };
   } catch (error) {
+    if (staged && stagedScope && stagedIntent) {
+      // Start (including an unknown commit) is never called twice. Only the
+      // exact retained hook may establish the existing successor.
+      const prior = await staged
+        .readSegmentHandoffIntent(stagedScope)
+        .catch(() => null);
+      const id =
+        prior?.kind === "existing"
+          ? await staged
+              .recoverSegmentHandoff(stagedScope, prior.intent, startedRunId)
+              .catch(() => null)
+          : null;
+      return id
+        ? { continued: true, nextRunId: id }
+        : { continued: false, handoffUnconfirmed: true };
+    }
     if (startedRunId) {
       console.warn(
         "[workflow] Successor was started before a handoff-side failure; preserving it for self-claim.",

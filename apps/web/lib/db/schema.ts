@@ -593,6 +593,45 @@ export const chatContinuityEvents = pgTable(
   ],
 );
 
+// Dormant automatic segment admission. Direct user ingress and managed review
+// records retain their own authority; this key identifies one predecessor.
+export const chatSegmentHandoffIntents = pgTable(
+  "chat_segment_handoff_intents",
+  {
+    sourceRunId: text("source_run_id").primaryKey(),
+    intentId: uuid("intent_id").notNull().unique(),
+    hookToken: text("hook_token").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "cascade" }),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    assistantId: text("assistant_id").notNull(),
+    nextStepOffset: integer("next_step_offset").notNull(),
+    launchDigest: text("launch_digest").notNull(),
+    checkpointDigest: text("checkpoint_digest").notNull(),
+    checkpointRevision: integer("checkpoint_revision").notNull(),
+    state: text("state", { enum: ["starting", "bound"] }).notNull(),
+    successorRunId: text("successor_run_id").unique(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      "segment_handoff_identity_bound",
+      sql`octet_length(${t.sourceRunId}) between 1 and 256 and octet_length(${t.assistantId}) between 1 and 256 and octet_length(${t.hookToken}) between 16 and 128 and ${t.nextStepOffset}>=0 and ${t.checkpointRevision}>=0 and ${t.launchDigest} ~ '^[0-9a-f]{64}$' and ${t.checkpointDigest} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      "segment_handoff_state_shape",
+      sql`(${t.state}='starting' and ${t.successorRunId} is null) or (${t.state}='bound' and ${t.successorRunId} is not null and ${t.successorRunId}<>${t.sourceRunId} and octet_length(${t.successorRunId}) between 1 and 256)`,
+    ),
+    index("segment_handoff_chat_idx").on(t.chatId),
+  ],
+);
+
 // Unwired direct-ingress attempt foundation. Separate from the journal and
 // legacy status/stream projection; no enrollment or runtime reader by default.
 export const chatIngressAttemptHeads = pgTable(
