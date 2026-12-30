@@ -84,6 +84,7 @@ import {
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
   exhaustedGatewaySdkRequestIds,
+  exhaustedManagedGatewayCircuitRequestIds,
   findProviderApiError,
   isRecoverableStepError,
   isTerminalProviderApiError,
@@ -6295,6 +6296,20 @@ const runAgentStep = async (
 ) => {
   "use step";
 
+  // A per-call alternative Gateway cannot attest the managed circuit.
+  const managedCircuitBaseURL =
+    typeof agentOptions.model === "object" && agentOptions.model?.gatewayConfig
+      ? undefined
+      : process.env.GATEWAY_BASE_URL;
+  const circuitExhaustion = (error: unknown) =>
+    exhaustedManagedGatewayCircuitRequestIds(
+      error,
+      managedCircuitBaseURL,
+      modelId,
+    );
+  const terminalProvider = (error: unknown) =>
+    circuitExhaustion(error) !== null || isTerminalProviderApiError(error);
+
   // This logical step may safely retry before any visible output/tool.
   // Keep its first historical reference stable, but distinguish separately
   // metered provider attempts from a replay of the same attempt.
@@ -8091,7 +8106,11 @@ const runAgentStep = async (
           // verified exhausted Gateway envelope: the terminal path records
           // only bounded gateway request IDs and static status metadata.
           onModelStreamError: (error: unknown) => {
-            if (!exhaustedGatewaySdkRequestIds(error)) console.error(error);
+            if (
+              !exhaustedGatewaySdkRequestIds(error) &&
+              !circuitExhaustion(error)
+            )
+              console.error(error);
           },
           ...(agentOptions.unattendedPromptMode === "pr_review"
             ? {
@@ -8162,7 +8181,7 @@ const runAgentStep = async (
             // Empty results belong to the workflow's single bounded
             // recovery budget. Do not multiply it by this transport loop.
             if (
-              isTerminalProviderApiError(streamErr) ||
+              terminalProvider(streamErr) ||
               classifyChatError(streamErr) === "no_output" ||
               (!isAbortError(streamErr) &&
                 !isWorkflowStepAutoRecoverable(streamErr))
@@ -8398,8 +8417,8 @@ const runAgentStep = async (
               const raw = streamPart.error;
               if (
                 rawTopLevelStreamError === undefined ||
-                (!isTerminalProviderApiError(rawTopLevelStreamError) &&
-                  isTerminalProviderApiError(raw))
+                (!terminalProvider(rawTopLevelStreamError) &&
+                  terminalProvider(raw))
               )
                 rawTopLevelStreamError = raw;
               return undefined;
@@ -9601,7 +9620,7 @@ const runAgentStep = async (
     const stepError =
       rawTopLevelStreamError !== undefined &&
       (!abortController.signal.aborted ||
-        isTerminalProviderApiError(rawTopLevelStreamError))
+        terminalProvider(rawTopLevelStreamError))
         ? rawTopLevelStreamError
         : error;
     const abortLike = isAbortError(stepError);
@@ -9954,7 +9973,12 @@ const runAgentStep = async (
       abortDisposition !== "provider_interruption"
         ? exhaustedGatewaySdkRequestIds(stepError)
         : null;
+    const circuitRequestIds =
+      abortDisposition !== "provider_interruption"
+        ? circuitExhaustion(stepError)
+        : null;
     const terminalProviderError =
+      circuitRequestIds !== null ||
       exhaustedRequestIds !== null ||
       isTerminalProviderApiError(errorWithStepTiming);
     const recoveryAction = terminalProviderError
@@ -10007,6 +10031,24 @@ const runAgentStep = async (
 
     // Use `FatalError` only for genuinely unrecoverable terminal errors.
     if (terminalProviderError || didWriteOutputToWritable || !maySafelyRetry) {
+      if (circuitRequestIds) {
+        console.warn(
+          "[workflow] Gateway circuit unavailable after SDK retries",
+          {
+            statusCode: 503,
+            gatewayRequestIds: circuitRequestIds,
+          },
+        );
+        const fatalError = new FatalError(
+          "Provider HTTP 503: Gateway temporarily unavailable after retrying.",
+        );
+        Object.assign(fatalError, {
+          stepTiming: (errorWithStepTiming as { stepTiming?: unknown })
+            .stepTiming,
+          statusCode: 503,
+        });
+        throw fatalError;
+      }
       if (exhaustedRequestIds) {
         // Never attach the raw SDK/provider error as a durable cause. It
         // contains the request body, response body and private headers.

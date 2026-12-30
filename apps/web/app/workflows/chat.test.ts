@@ -443,7 +443,7 @@ mock.module("@/app/config", () => ({
           prompt: gatewayFixturePrompt,
           options: {
             model: {
-              id: "gpt-6.3-astra",
+              id: "gpt-4",
               gatewayProtocols: ["openai-responses"],
               gatewayConfig: {
                 baseURL: "https://retry.fixture.invalid/v1",
@@ -3917,16 +3917,52 @@ describe("runAgentWorkflow", () => {
       expectedCalls: 5,
       expectedSleeps: 4,
     },
+    {
+      label: "managed exhausted circuit 503",
+      status: 503,
+      verified: false,
+      circuit: "all",
+      expectedRequests: 3,
+      expectedCalls: 1,
+      expectedSleeps: 0,
+    },
+    {
+      label: "mixed managed circuit and ordinary 503",
+      status: 503,
+      verified: false,
+      circuit: "mixed",
+      expectedRequests: 15,
+      expectedCalls: 5,
+      expectedSleeps: 4,
+    },
   ])(
     "real SDK retry policy: $label",
     async ({
       status,
       verified,
+      circuit,
       expectedRequests,
       expectedCalls,
       expectedSleeps,
     }) => {
       const originalFetch = globalThis.fetch;
+      const originalTimer = globalThis.setTimeout;
+      const originalBase = process.env.GATEWAY_BASE_URL;
+      const sdkCooldowns: number[] = [];
+      if (circuit) {
+        process.env.GATEWAY_BASE_URL = "https://retry.fixture.invalid/v1";
+        globalThis.setTimeout = Object.assign(
+          (
+            fn: (...args: unknown[]) => void,
+            delay?: number,
+            ...args: unknown[]
+          ) => {
+            if (delay === 30_000) sdkCooldowns.push(delay);
+            return originalTimer(fn, delay === 30_000 ? 0 : delay, ...args);
+          },
+          { __promisify__: originalTimer.__promisify__ },
+        ) as typeof setTimeout;
+      }
       simulateGatewayExhaustion = true;
       globalThis.fetch = Object.assign(
         async (input: RequestInfo | URL) => {
@@ -3935,25 +3971,38 @@ describe("runAgentWorkflow", () => {
             throw new Error("Unexpected external fixture request");
           gatewayFixtureRequests++;
           const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
+          const circuitResponse =
+            circuit === "all" ||
+            (circuit === "mixed" && gatewayFixtureRequests % 3 !== 2);
           return Response.json(
             {
-              error: verified
+              error: circuitResponse
                 ? {
-                    type: "UpstreamError",
-                    message: "All compatible upstream routes failed.",
+                    type: "ServiceUnavailableError",
+                    message:
+                      "All routes for gpt-4 are temporarily unavailable: circuit breaker open after repeated upstream failures.",
                     requestId,
-                    failures: ["conifer: Upstream 503: unavailable"],
+                    failures: [],
                   }
-                : {
-                    type: "provider_error",
-                    message: "Synthetic transient provider failure",
-                  },
+                : verified
+                  ? {
+                      type: "UpstreamError",
+                      message: "All compatible upstream routes failed.",
+                      requestId,
+                      failures: ["conifer: Upstream 503: unavailable"],
+                    }
+                  : {
+                      type: "provider_error",
+                      message: "Synthetic transient provider failure",
+                    },
             },
             {
               status,
               headers: {
                 "x-gateway-request-id": requestId,
-                "retry-after-ms": "1",
+                ...(circuit
+                  ? { "retry-after": "30" }
+                  : { "retry-after-ms": "1" }),
               },
             },
           );
@@ -3966,8 +4015,12 @@ describe("runAgentWorkflow", () => {
         expect(agentStreamAttempts).toBe(expectedCalls);
         expect(sleepCalls.length).toBe(expectedSleeps);
         expect(meteredDebits).not.toHaveBeenCalled();
+        if (circuit) expect(sdkCooldowns).toHaveLength(expectedCalls * 2);
       } finally {
         globalThis.fetch = originalFetch;
+        globalThis.setTimeout = originalTimer;
+        if (originalBase === undefined) delete process.env.GATEWAY_BASE_URL;
+        else process.env.GATEWAY_BASE_URL = originalBase;
       }
     },
   );
@@ -4062,119 +4115,144 @@ describe("runAgentWorkflow", () => {
     }
   });
 
-  test("verified exhausted gateway after a completed tool step retains saved progress and prior metered usage", async () => {
-    const originalFetch = globalThis.fetch;
-    mockModelCostCatalog = [
-      {
-        id: "gpt-4",
-        name: "Priced fixture",
-        modelType: "language",
-        cost: { input: 2, output: 6 },
-      },
-    ];
-    agentFinishReason = "tool-calls";
-    agentAssistantParts = [
-      { type: "text", text: "Completed prior work" },
-      {
-        type: "tool-read",
-        state: "output-available",
-        toolCallId: "fixture-read",
-        input: { path: "fixture" },
-        output: { success: true },
-      },
-    ];
-    agentStreamParts = [
-      { type: "text-start", id: "progress" },
-      { type: "text-delta", id: "progress", delta: "Completed prior work" },
-      { type: "text-end", id: "progress" },
-      {
-        type: "finish-step",
-        finishReason: "tool-calls",
-        usage: agentTotalUsage,
-      },
-    ];
-    agentResponseMessages = [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "tool-call",
-            toolCallId: "fixture-read",
-            toolName: "read",
-            input: { path: "fixture" },
-          },
-        ],
-      },
-      {
-        role: "tool",
-        content: [
-          {
-            type: "tool-result",
-            toolCallId: "fixture-read",
-            toolName: "read",
-            output: { type: "json", value: { success: true } },
-          },
-        ],
-      },
-    ];
-    agentResponse = { messages: agentResponseMessages };
-    onAgentAttempt = (attempt) => {
-      if (attempt === 2) simulateGatewayExhaustion = true;
-    };
-    globalThis.fetch = Object.assign(
-      async (input: RequestInfo | URL) => {
-        if (String(input) !== "https://retry.fixture.invalid/v1/responses")
-          throw new Error("Unexpected external fixture request");
-        gatewayFixtureRequests++;
-        const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
-        return Response.json(
-          {
-            error: {
-              type: "UpstreamError",
-              message: "All compatible upstream routes failed.",
-              requestId,
-              failures: ["conifer: Upstream 503: unavailable"],
+  test.each([502, 503])(
+    "verified exhausted gateway %s after a completed tool step retains saved progress and prior metered usage",
+    async (status) => {
+      const originalFetch = globalThis.fetch;
+      const originalTimer = globalThis.setTimeout;
+      const originalBase = process.env.GATEWAY_BASE_URL;
+      if (status === 503) {
+        process.env.GATEWAY_BASE_URL = "https://retry.fixture.invalid/v1";
+        globalThis.setTimeout = Object.assign(
+          (
+            fn: (...args: unknown[]) => void,
+            delay?: number,
+            ...args: unknown[]
+          ) => originalTimer(fn, delay === 30_000 ? 0 : delay, ...args),
+          { __promisify__: originalTimer.__promisify__ },
+        ) as typeof setTimeout;
+      }
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Priced fixture",
+          modelType: "language",
+          cost: { input: 2, output: 6 },
+        },
+      ];
+      agentFinishReason = "tool-calls";
+      agentAssistantParts = [
+        { type: "text", text: "Completed prior work" },
+        {
+          type: "tool-read",
+          state: "output-available",
+          toolCallId: "fixture-read",
+          input: { path: "fixture" },
+          output: { success: true },
+        },
+      ];
+      agentStreamParts = [
+        { type: "text-start", id: "progress" },
+        { type: "text-delta", id: "progress", delta: "Completed prior work" },
+        { type: "text-end", id: "progress" },
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "fixture-read",
+              toolName: "read",
+              input: { path: "fixture" },
             },
-          },
-          {
-            status: 502,
-            headers: {
-              "x-gateway-request-id": requestId,
-              "retry-after-ms": "1",
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "fixture-read",
+              toolName: "read",
+              output: { type: "json", value: { success: true } },
             },
-          },
-        );
-      },
-      { preconnect: () => {} },
-    );
-    try {
-      await expect(
-        runAgentWorkflow(makeOptions({ maxSteps: 5 })),
-      ).rejects.toThrow();
-      expect([
-        gatewayFixtureRequests,
-        agentStreamAttempts,
-        sleepCalls.length,
-      ]).toEqual([3, 2, 0]);
-      expect(meteredDebits).toHaveBeenCalledTimes(1);
-      expect(
-        spies.persistAssistantMessageInternal.mock.calls.some(
-          (call) =>
-            JSON.stringify(call).includes("Completed prior work") &&
-            JSON.stringify(call).includes("fixture-read"),
-        ),
-      ).toBe(true);
-      expect(
-        spies.persistAssistantMessage.mock.calls.some(
-          (call) =>
-            JSON.stringify(call).includes("Completed prior work") &&
-            JSON.stringify(call).includes("fixture-read"),
-        ),
-      ).toBe(true);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
+          ],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      onAgentAttempt = (attempt) => {
+        if (attempt === 2) simulateGatewayExhaustion = true;
+      };
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL) => {
+          if (String(input) !== "https://retry.fixture.invalid/v1/responses")
+            throw new Error("Unexpected external fixture request");
+          gatewayFixtureRequests++;
+          const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
+          return Response.json(
+            {
+              error: {
+                type:
+                  status === 503 ? "ServiceUnavailableError" : "UpstreamError",
+                message:
+                  status === 503
+                    ? "All routes for gpt-4 are temporarily unavailable: circuit breaker open after repeated upstream failures."
+                    : "All compatible upstream routes failed.",
+                requestId,
+                failures: ["conifer: Upstream 503: unavailable"],
+              },
+            },
+            {
+              status,
+              headers: {
+                "x-gateway-request-id": requestId,
+                ...(status === 503
+                  ? { "retry-after": "30" }
+                  : { "retry-after-ms": "1" }),
+              },
+            },
+          );
+        },
+        { preconnect: () => {} },
+      );
+      try {
+        await expect(
+          runAgentWorkflow(makeOptions({ maxSteps: 5 })),
+        ).rejects.toThrow();
+        expect([
+          gatewayFixtureRequests,
+          agentStreamAttempts,
+          sleepCalls.length,
+        ]).toEqual([3, 2, 0]);
+        expect(meteredDebits).toHaveBeenCalledTimes(1);
+        expect(
+          spies.persistAssistantMessageInternal.mock.calls.some(
+            (call) =>
+              JSON.stringify(call).includes("Completed prior work") &&
+              JSON.stringify(call).includes("fixture-read"),
+          ),
+        ).toBe(true);
+        expect(
+          spies.persistAssistantMessage.mock.calls.some(
+            (call) =>
+              JSON.stringify(call).includes("Completed prior work") &&
+              JSON.stringify(call).includes("fixture-read"),
+          ),
+        ).toBe(true);
+      } finally {
+        globalThis.fetch = originalFetch;
+        globalThis.setTimeout = originalTimer;
+        if (originalBase === undefined) delete process.env.GATEWAY_BASE_URL;
+        else process.env.GATEWAY_BASE_URL = originalBase;
+      }
+    },
+  );
 
   test("permanent Muse route 404 in a streamed error is not converted into no-output or retried", async () => {
     agentRawStreamError = paidRouteUnavailableError();
