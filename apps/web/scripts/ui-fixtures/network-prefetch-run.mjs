@@ -33,12 +33,16 @@ try {
   server = createServer(async (req, res) => {
     const path =
       new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
-    if (req.method !== "GET" || !Object.hasOwn(mime, path))
-      return res.writeHead(404).end();
+    const contentType = Object.hasOwn(mime, path)
+      ? mime[path]
+      : /^chunk-[\w-]+\.js$/.test(path)
+        ? "text/javascript"
+        : null;
+    if (req.method !== "GET" || !contentType) return res.writeHead(404).end();
     try {
       res
         .writeHead(200, {
-          "Content-Type": mime[path],
+          "Content-Type": contentType,
           "Cache-Control": "no-store",
           "Content-Security-Policy":
             "connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'",
@@ -100,10 +104,26 @@ try {
               x.startsWith("/api/sessions") || x === "/api/plugins/commands",
           ),
         );
-        await page.evaluate("window.openPalette()");
+        const paletteChunkRequested = () =>
+          page.evaluate(
+            "performance.getEntriesByType('resource').some(e=>e.name.includes('/chunk-command-palette-dialog-'))",
+          );
+        if (!paletteBaseline)
+          assert.equal(await paletteChunkRequested(), false);
+        if (mobile) await page.evaluate("window.openPalette()");
+        else
+          assert.equal(
+            await page.evaluate(
+              "window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,cancelable:true}))",
+            ),
+            false,
+            "First keyboard shortcut opens the cold palette",
+          );
         await page.wait(
           "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim()==='Session 0')",
         );
+        if (!paletteBaseline) assert.equal(await paletteChunkRequested(), true);
+        await page.wait("document.activeElement.matches('[cmdk-input]')");
         await page.wait(
           "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim().startsWith('/account-a-command'))",
         );

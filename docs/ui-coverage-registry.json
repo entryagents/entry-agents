@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 354,
+    "componentFiles": 356,
     "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
@@ -811,6 +811,7 @@
       },
       "sourceFiles": [
         "app/providers.tsx",
+        "components/command-palette-dialog.tsx",
         "components/command-palette.tsx",
         "components/inbox-sidebar-rename-dialog.tsx",
         "components/inbox-sidebar.tsx",
@@ -962,6 +963,7 @@
         "components/github-import-dialog.tsx",
         "components/github-reconnect-dialog.tsx",
         "components/github-reconnect-gate.tsx",
+        "components/github-reconnect-prompt.tsx",
         "components/home-skeleton.tsx",
         "components/image-attachments-preview.tsx",
         "components/image-model-preference.tsx",
@@ -1079,7 +1081,7 @@
         "components/chat/share-dialog.tsx",
         "components/chat/workspace-recovery-notice.tsx",
         "components/close-pr-dialog.tsx",
-        "components/command-palette.tsx",
+        "components/command-palette-dialog.tsx",
         "components/commit-dialog.tsx",
         "components/connect-repo-dialog.tsx",
         "components/create-pr-dialog.tsx",
@@ -1089,7 +1091,7 @@
         "components/genui/widget-block.tsx",
         "components/github-import-dialog.tsx",
         "components/github-reconnect-dialog.tsx",
-        "components/github-reconnect-gate.tsx",
+        "components/github-reconnect-prompt.tsx",
         "components/github/github-hub-empty.tsx",
         "components/github/github-pr-reviews-panel.tsx",
         "components/github/review-fix-draft-dialog.tsx",
@@ -1278,8 +1280,8 @@
           "markers": ["Dialog", "DialogContent", "named-file"]
         },
         {
-          "sourceFile": "components/command-palette.tsx",
-          "markers": ["CommandDialog"]
+          "sourceFile": "components/command-palette-dialog.tsx",
+          "markers": ["CommandDialog", "named-file"]
         },
         {
           "sourceFile": "components/commit-dialog.tsx",
@@ -1318,7 +1320,7 @@
           "markers": ["Dialog", "DialogContent", "named-file"]
         },
         {
-          "sourceFile": "components/github-reconnect-gate.tsx",
+          "sourceFile": "components/github-reconnect-prompt.tsx",
           "markers": ["GitHubReconnectDialog"]
         },
         {

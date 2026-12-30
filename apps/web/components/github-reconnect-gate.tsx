@@ -1,10 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
-import { useGitHubConnectionStatus } from "@/hooks/use-github-connection-status";
-import { useSession } from "@/hooks/use-session";
-import { GitHubReconnectDialog } from "./github-reconnect-dialog";
+import { type ComponentType, useEffect, useState } from "react";
 
 // Pages where GitHub access actually matters: session/chat pages (repo
 // selection and repo-backed actions live there). The Accounts page owns its
@@ -28,36 +25,26 @@ export function GitHubReconnectGate() {
   // Keep the status/auth hooks out of unrelated route startup entirely,
   // not just the dialog. The status endpoint reconciles GitHub installations
   // and can perform provider requests and database writes.
-  if (!pathname || !pathNeedsGitHub(pathname)) return null;
-  return <GitHubReconnectPrompt pathname={pathname} />;
-}
-
-function GitHubReconnectPrompt({ pathname }: { pathname: string }) {
-  const { isAuthenticated, loading } = useSession();
-  const { reconnectRequired, reason, isLoading } = useGitHubConnectionStatus({
-    enabled: isAuthenticated,
-  });
-  const [dismissed, setDismissed] = useState(false);
-
-  // Re-prompt on navigation to a new page instead of staying dismissed
-  // forever, but never block the page load itself.
+  const needsGitHub = Boolean(pathname && pathNeedsGitHub(pathname));
+  const [Prompt, setPrompt] = useState<ComponentType<{
+    pathname: string;
+  }> | null>(null);
   useEffect(() => {
-    setDismissed(false);
-  }, [pathname]);
+    if (!needsGitHub || Prompt) return;
+    let active = true;
+    void import("./github-reconnect-prompt")
+      .then(({ GitHubReconnectPrompt }) => {
+        if (active) setPrompt(() => GitHubReconnectPrompt);
+      })
+      .catch(() => {
+        // A failed optional reconnect UI download must never block the page.
+        // A later route change attempts the import again.
+      });
+    return () => {
+      active = false;
+    };
+  }, [needsGitHub, pathname, Prompt]);
 
-  const handleDismiss = useCallback(() => setDismissed(true), []);
-
-  if (
-    loading ||
-    !isAuthenticated ||
-    isLoading ||
-    !reconnectRequired ||
-    dismissed
-  ) {
-    return null;
-  }
-
-  return (
-    <GitHubReconnectDialog open reason={reason} onDismiss={handleDismiss} />
-  );
+  if (!pathname || !needsGitHub || !Prompt) return null;
+  return <Prompt pathname={pathname} />;
 }

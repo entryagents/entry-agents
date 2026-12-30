@@ -16,39 +16,46 @@ export async function GET() {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
+  const userId = session.user.id;
+  const reply = (status: Omit<GitHubConnectionStatusResponse, "userId">) =>
+    NextResponse.json(
+      { userId, ...status },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+
   const [linked, installations] = await Promise.all([
     hasGitHubAccount(session.user.id),
     getInstallationsByUserId(session.user.id),
   ]);
 
   if (!linked) {
-    return NextResponse.json({
+    return reply({
       status: "not_connected",
       reason: null,
       hasInstallations: installations.length > 0,
       syncedInstallationsCount: installations.length,
-    } satisfies GitHubConnectionStatusResponse);
+    });
   }
 
   const token = await getUserGitHubToken(session.user.id);
   if (!token) {
-    return NextResponse.json({
+    return reply({
       status: "reconnect_required",
       reason: "token_unavailable",
       hasInstallations: installations.length > 0,
       syncedInstallationsCount: null,
-    } satisfies GitHubConnectionStatusResponse);
+    });
   }
 
   try {
     const username = await getGitHubUsernameStrict(session.user.id);
     if (!username) {
-      return NextResponse.json({
+      return reply({
         status: "reconnect_required",
         reason: "sync_auth_failed",
         hasInstallations: installations.length > 0,
         syncedInstallationsCount: null,
-      } satisfies GitHubConnectionStatusResponse);
+      });
     }
 
     const syncedInstallationsCount = await syncUserInstallations(
@@ -59,29 +66,29 @@ export async function GET() {
     const reconnectRequired =
       installations.length > 0 && syncedInstallationsCount === 0;
 
-    return NextResponse.json({
+    return reply({
       status: reconnectRequired ? "reconnect_required" : "connected",
       reason: reconnectRequired ? "installations_missing" : null,
       hasInstallations: syncedInstallationsCount > 0,
       syncedInstallationsCount,
-    } satisfies GitHubConnectionStatusResponse);
+    });
   } catch (error) {
     if (isGitHubInstallationsAuthError(error)) {
-      return NextResponse.json({
+      return reply({
         status: "reconnect_required",
         reason: "sync_auth_failed",
         hasInstallations: installations.length > 0,
         syncedInstallationsCount: null,
-      } satisfies GitHubConnectionStatusResponse);
+      });
     }
 
     console.error("Failed to validate GitHub connection status:", error);
 
-    return NextResponse.json({
+    return reply({
       status: "connected",
       reason: null,
       hasInstallations: installations.length > 0,
       syncedInstallationsCount: installations.length,
-    } satisfies GitHubConnectionStatusResponse);
+    });
   }
 }

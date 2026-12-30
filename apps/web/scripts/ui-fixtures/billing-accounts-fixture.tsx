@@ -299,6 +299,7 @@ window.fetch = Object.assign(
       return Response.json({ sessions });
     if (url.pathname === "/api/github/connection-status")
       return Response.json({
+        userId: quoteAccount,
         status: "connected",
         reason: null,
         hasInstallations: true,
