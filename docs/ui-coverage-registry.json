@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 352,
+    "componentFiles": 353,
     "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
@@ -993,6 +993,7 @@
         "components/selection-popover.tsx",
         "components/sessions/quick-switch.tsx",
         "components/slash-command-dropdown.tsx",
+        "components/snap-shadow-preference.tsx",
         "components/snippet-chip.tsx",
         "components/streaming-markdown.tsx",
         "components/task-group-view.tsx",

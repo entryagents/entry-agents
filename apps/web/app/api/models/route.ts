@@ -52,6 +52,19 @@ export async function GET(req: Request) {
         getAutoModeEnabled().catch(() => true),
       ]);
     const freeModelConfig = parseAdminFreeTierModels(configuredFreeModelId);
+    // Preserve the platform Auto flag. A private, account-bound UI hint is
+    // separate and only emitted for the configured opted-in admin owner.
+    let snapPilotPreviewAccountId: string | null = null;
+    if (isAdminUser && session?.user?.id && !autoModeEnabled) {
+      try {
+        const { getSnapPilotPreviewAvailability } =
+          await import("@/lib/model-routing/snap-runtime-store");
+        if (await getSnapPilotPreviewAvailability(session.user.id))
+          snapPilotPreviewAccountId = session.user.id;
+      } catch {
+        // Pilot UI is fail-closed and must not disrupt model/catalog access.
+      }
+    }
 
     let creditGate: CreditGateStatus | null = null;
     let creditBalanceCents: number | null = null;
@@ -149,6 +162,7 @@ export async function GET(req: Request) {
         freePlanModelId: freeModelConfig.primaryModelId,
         freeTierAllowedModelIds: freeModelConfig.allowedModelIds,
         autoModeEnabled,
+        ...(snapPilotPreviewAccountId ? { snapPilotPreviewAccountId } : {}),
       },
       {
         headers: {

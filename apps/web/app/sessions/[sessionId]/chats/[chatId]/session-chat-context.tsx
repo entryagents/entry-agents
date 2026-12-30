@@ -47,6 +47,8 @@ import {
   type UserPlanInfo,
 } from "@/hooks/use-model-options";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
+import { useSession } from "@/hooks/use-session";
+import { shouldDeferAutoModelHealing } from "@/lib/model-routing/snap-pilot-ui";
 import { useSessionDiff } from "@/hooks/use-session-diff";
 import { useSessionFiles } from "@/hooks/use-session-files";
 import {
@@ -415,9 +417,19 @@ export function SessionChatProvider({
     userPlan,
     freePlanModelId,
     freeTierAllowedModelIds,
+    snapPilotPreviewAccountId,
+    modelCatalogResolving,
+    modelCatalogFailed,
   } = useModelOptions({
     initialModelOptions,
   });
+  const {
+    session: viewerAuth,
+    loading: viewerAuthLoading,
+    error: viewerAuthError,
+    isAdmin: viewerAdmin,
+  } = useSession();
+  const viewerAccountId = viewerAuth?.user?.id;
   const { preferences: userPrefs } = useUserPreferences();
   const enabledModelIds = userPrefs?.enabledModelIds;
   const baseModelOptions = useMemo(() => {
@@ -1437,6 +1449,18 @@ export function SessionChatProvider({
       !modelOptionsLoadingFromApi &&
       allModelOptions.length > 0 &&
       chatInfo.modelId &&
+      !shouldDeferAutoModelHealing({
+        modelId: chatInfo.modelId,
+        catalogResolving: modelCatalogResolving,
+        catalogFailed: modelCatalogFailed,
+        authLoading: viewerAuthLoading,
+        authFailed: Boolean(viewerAuthError),
+        interactive: sessionRecord.kind === "interactive",
+        admin: viewerAdmin,
+        accountId: viewerAccountId,
+        sessionOwnerId: sessionRecord.userId,
+        previewAccountId: snapPilotPreviewAccountId,
+      }) &&
       !allModelOptions.some((o) => o.id === chatInfo.modelId)
     ) {
       const fallbackId = getDefaultModelOptionId(allModelOptions);
@@ -1448,6 +1472,15 @@ export function SessionChatProvider({
     allModelOptions,
     chatInfo.modelId,
     modelOptionsLoadingFromApi,
+    sessionRecord.kind,
+    sessionRecord.userId,
+    snapPilotPreviewAccountId,
+    modelCatalogResolving,
+    modelCatalogFailed,
+    viewerAuthLoading,
+    viewerAuthError,
+    viewerAdmin,
+    viewerAccountId,
     updateChatModel,
   ]);
 

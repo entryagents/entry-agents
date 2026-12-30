@@ -820,6 +820,7 @@ export function SessionsIndexShell() {
                 hasPendingResponse={false}
                 composerGate={composerGate}
                 modelId={effectiveModelId}
+                allowSnapPilotPreview={!reviewFixDraft}
                 reasoningEffort={reasoningEffort}
                 modelOptions={modelOptions}
                 modelOptionsLoading={modelOptionsLoading}

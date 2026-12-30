@@ -50,6 +50,43 @@ export async function getSnapPilotConsent(userId: string): Promise<boolean> {
   return row?.enabled === true && row.revision === SNAP_PILOT_CONSENT;
 }
 
+/** Read-only UI hint, never authority to dispatch. Only the configured
+ * opted-in owner can see an Auto preview; exhausted/stale sponsor config
+ * hides it. Actual native claim rechecks admin, consent and active turn. */
+export async function getSnapPilotPreviewAvailability(
+  userId: string,
+): Promise<boolean> {
+  const config = getSnapPilotConfig();
+  if (!config || config.ownerId !== userId) return false;
+  const [consent] = await db
+    .select({
+      admin: users.isAdmin,
+      enabled: snapPilotConsents.enabled,
+      revision: snapPilotConsents.revision,
+    })
+    .from(snapPilotConsents)
+    .innerJoin(users, eq(users.id, snapPilotConsents.userId))
+    .where(eq(snapPilotConsents.userId, userId))
+    .limit(1);
+  if (
+    !consent?.admin ||
+    !consent.enabled ||
+    consent.revision !== SNAP_PILOT_CONSENT
+  )
+    return false;
+  const [budget] = await db
+    .select()
+    .from(snapSponsorBudgets)
+    .where(eq(snapSponsorBudgets.id, SNAP_PILOT_BUDGET_ID))
+    .limit(1);
+  return (
+    !budget ||
+    (budget.capMicros === config.capMicros &&
+      budget.dispatchCount < SNAP_PILOT_MAX_ATTEMPTS &&
+      budget.accountedMicros + SNAP_PILOT_RESERVE_MICROS <= budget.capMicros)
+  );
+}
+
 /** Authenticated self-consent only. Operator enablement and admin status
  * are independently revalidated by the paid-durable claim below. */
 export async function setSnapPilotConsent(

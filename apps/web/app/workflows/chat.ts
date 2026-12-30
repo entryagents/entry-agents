@@ -1297,11 +1297,14 @@ async function resolveChatModelRuntime(params: {
   // Auto-heal: if the model resolved to a different active gateway model
   // (e.g. chat was previously pinned to an unavailable free model),
   // persist the healed model to the chat row so it never fails again.
+  // Preserve the explicit Auto choice for the opted-in shadow pilot as well;
+  // ordinary users, disabled or revoked consent still follow normal healing.
+  // Snap never changes the concrete model admitted for the turn.
   // Never overwrite an explicit "auto" selection while Auto mode is enabled.
   if (
     !params.continuationModel &&
     !params.overrideModelId &&
-    (selectedModelId !== "auto" || !autoModeAllowed) &&
+    (selectedModelId !== "auto" || (!autoModeAllowed && !snapPilotCandidate)) &&
     chat &&
     mainModelSelection.id !== chat.modelId
   ) {

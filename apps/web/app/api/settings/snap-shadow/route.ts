@@ -1,10 +1,15 @@
 import { getServerSession } from "@/lib/session/get-server-session";
+import { isUserAdmin } from "@/lib/db/users";
 import { getAuthBaseURLFallback } from "@/lib/auth/host-config";
 import {
   getSnapPilotConsent,
+  getSnapPilotPreviewAvailability,
   setSnapPilotConsent,
 } from "@/lib/model-routing/snap-runtime-store";
-import { SNAP_PILOT_CONSENT } from "@/lib/model-routing/snap-runtime-config";
+import {
+  getSnapPilotConfig,
+  SNAP_PILOT_CONSENT,
+} from "@/lib/model-routing/snap-runtime-config";
 
 const disclosure =
   "Optional admin-only Snap shadow pilot. Sends only task-length category, fixed task hints, balance band and coarse usage-window percentages to the managed decision Gateway. No raw prompt, customer charge, route change or training use. Operational request/result retained up to 30 days plus scheduled cleanup. Revocation prevents future dispatches, not already authorized in-flight requests.";
@@ -18,10 +23,27 @@ export async function GET() {
       { status: 401, headers: responseHeaders },
     );
   try {
+    const userId = session.user.id;
+    const enabled = await getSnapPilotConsent(userId);
+    const available =
+      getSnapPilotConfig()?.ownerId === userId && (await isUserAdmin(userId));
+    // Existing self-consent may always be revoked after the operator turns
+    // the pilot off. Unrelated accounts never receive the private pilot UI.
+    if (!available && !enabled) {
+      return Response.json(
+        { error: "Not found" },
+        { status: 404, headers: responseHeaders },
+      );
+    }
+    const previewAvailable =
+      available && enabled && (await getSnapPilotPreviewAvailability(userId));
     return Response.json(
       {
+        accountId: userId,
         consentRevision: SNAP_PILOT_CONSENT,
-        enabled: await getSnapPilotConsent(session.user.id),
+        enabled,
+        available,
+        previewAvailable,
         disclosure,
       },
       { headers: responseHeaders },
@@ -103,7 +125,16 @@ export async function PATCH(req: Request) {
     );
   const enabled = body.consent === SNAP_PILOT_CONSENT;
   try {
-    if (!(await setSnapPilotConsent(session.user.id, enabled))) {
+    const userId = session.user.id;
+    const available =
+      getSnapPilotConfig()?.ownerId === userId && (await isUserAdmin(userId));
+    if (!available && !(await getSnapPilotConsent(userId))) {
+      return Response.json(
+        { error: "Not found" },
+        { status: 404, headers: responseHeaders },
+      );
+    }
+    if (!(await setSnapPilotConsent(userId, enabled))) {
       return Response.json(
         { error: "Pilot not available" },
         { status: 403, headers: responseHeaders },
@@ -116,7 +147,12 @@ export async function PATCH(req: Request) {
     );
   }
   return Response.json(
-    { consentRevision: SNAP_PILOT_CONSENT, enabled, disclosure },
+    {
+      accountId: session.user.id,
+      consentRevision: SNAP_PILOT_CONSENT,
+      enabled,
+      disclosure,
+    },
     { headers: responseHeaders },
   );
 }

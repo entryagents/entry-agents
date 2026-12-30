@@ -651,8 +651,12 @@ mock.module("@entry-agents/agent", () => ({
   isScaleDownConfigured: () => false,
 }));
 
+const pilotChatModelWrites = mock(
+  async (_id: string, _updates: unknown) => testChatRecord,
+);
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
+  updateChat: pilotChatModelWrites,
   getChatById: async (_id?: string, options?: { runControlOnly?: boolean }) => {
     if (!chatReadProbe) return testChatRecord;
     const control = options?.runControlOnly === true;
@@ -1223,6 +1227,8 @@ describe("runAgentWorkflow", () => {
     "off",
     "admitted",
     "legacy-disabled",
+    "revoked-legacy-disabled",
+    "off-legacy-disabled",
     "no-consent",
     "non-admin",
     "wrong-owner",
@@ -1246,7 +1252,8 @@ describe("runAgentWorkflow", () => {
       const prior = Object.fromEntries(
         names.map((name) => [name, process.env[name]]),
       );
-      process.env.ENTRY_SNAP_RUNTIME_ENABLED = kind === "off" ? "0" : "1";
+      process.env.ENTRY_SNAP_RUNTIME_ENABLED =
+        kind === "off" || kind === "off-legacy-disabled" ? "0" : "1";
       process.env.ENTRY_SNAP_RUNTIME_OWNER_ID =
         kind === "wrong-owner" ? "other-user" : "user-1";
       process.env.ENTRY_SNAP_RUNTIME_KEY = "fixture-native-runtime-key";
@@ -1254,13 +1261,17 @@ describe("runAgentWorkflow", () => {
       process.env.ENTRY_SNAP_EVALUATION_KEY_FINGERPRINT = "a".repeat(64);
       snapPilotConsent.mockClear();
       snapShadowCalls.mockClear();
+      pilotChatModelWrites.mockClear();
       testAdmin = kind !== "non-admin";
       testSessionRecord.kind =
         kind === "managed" ? "automation" : "interactive";
       testChatRecord.modelId =
         kind === "explicit" ? "gateway/latest-model" : "auto";
-      testAutoModeEnabled = kind !== "legacy-disabled";
-      if (kind === "no-consent")
+      testAutoModeEnabled =
+        kind !== "legacy-disabled" &&
+        kind !== "revoked-legacy-disabled" &&
+        kind !== "off-legacy-disabled";
+      if (kind === "no-consent" || kind === "revoked-legacy-disabled")
         snapPilotConsent.mockImplementationOnce(async () => false);
       if (kind === "conflict")
         spies.claimActiveStream.mockImplementationOnce(async () => "conflict");
@@ -1311,6 +1322,15 @@ describe("runAgentWorkflow", () => {
             ],
           }),
         );
+        if (kind === "legacy-disabled")
+          expect(pilotChatModelWrites).not.toHaveBeenCalled();
+        else if (
+          kind === "revoked-legacy-disabled" ||
+          kind === "off-legacy-disabled"
+        )
+          expect(pilotChatModelWrites).toHaveBeenCalledWith("chat-1", {
+            modelId: "gateway/latest-model",
+          });
         if (
           kind === "admitted" ||
           kind === "legacy-disabled" ||

@@ -35,6 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ModelCombobox } from "@/components/model-combobox";
 import { ImageModelPreference } from "@/components/image-model-preference";
+import { SnapShadowPreference } from "@/components/snap-shadow-preference";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -1084,6 +1085,8 @@ export function ModelPreferencesSection({
           </div>
           {showImageModelPreference && <ImageModelPreference />}
         </div>
+
+        <SnapShadowPreference />
 
         <EnabledModelsSection
           modelOptions={modelOptions}

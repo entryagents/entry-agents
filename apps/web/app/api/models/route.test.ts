@@ -23,6 +23,12 @@ let billingState: UserBillingState;
 let billingMissing = false;
 let billingLookupError = false;
 let dealsUnavailable = false;
+let testAdmin = false;
+let testAutoModeEnabled = true;
+let previewAllowed = false;
+const previewReads = mock(
+  async (userId: string) => previewAllowed && userId === "pilot-owner",
+);
 let dealsConfig = getDefaultModelDealsConfig();
 
 function defaultBillingState(): UserBillingState {
@@ -58,13 +64,16 @@ mock.module("@/lib/session/get-server-session", () => ({
 }));
 mock.module("@/lib/db/users", () => ({
   ...realDbUsers,
-  isUserAdmin: async () => false,
+  isUserAdmin: async () => testAdmin,
 }));
 mock.module("@/lib/db/platform-settings", () => ({
   ...realPlatformSettings,
   getFreeTierGateStatus: async () => freeTierGate,
   getFreeTierModelId: async () => configuredFreeModels,
-  getAutoModeEnabled: async () => true,
+  getAutoModeEnabled: async () => testAutoModeEnabled,
+}));
+mock.module("@/lib/model-routing/snap-runtime-store", () => ({
+  getSnapPilotPreviewAvailability: previewReads,
 }));
 mock.module("@/lib/billing/model-deals-store", () => ({
   getModelDealsConfig: async () => {
@@ -103,6 +112,10 @@ beforeEach(async () => {
   billingLookupError = false;
   billingMissing = false;
   dealsUnavailable = false;
+  testAdmin = false;
+  testAutoModeEnabled = true;
+  previewAllowed = false;
+  previewReads.mockClear();
   dealsConfig = getDefaultModelDealsConfig();
   process.env.GATEWAY_BASE_URL = GATEWAY_BASE_URL;
   process.env.GATEWAY_API_KEY = "test-gateway-key";
@@ -138,6 +151,41 @@ async function getModelsResponse() {
 }
 
 describe("/api/models authoritative gateway catalog", () => {
+  test("private Auto preview is account-bound without enabling global Auto", async () => {
+    currentSession = { user: { id: "pilot-owner" } };
+    gatewayModels.push({ id: "fixture/model", modelType: "language" });
+    testAutoModeEnabled = false;
+    previewAllowed = true;
+    testAdmin = false;
+    let response = await getModelsResponse();
+    let body = await response.json();
+    expect(body.autoModeEnabled).toBe(false);
+    expect(body.snapPilotPreviewAccountId).toBeUndefined();
+    expect(previewReads).not.toHaveBeenCalled();
+    testAdmin = true;
+    response = await getModelsResponse();
+    body = await response.json();
+    expect(body.autoModeEnabled).toBe(false);
+    expect(body.snapPilotPreviewAccountId).toBe("pilot-owner");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("vary")).toBe("Cookie");
+    expect(previewReads).toHaveBeenCalledWith("pilot-owner");
+    previewAllowed = false;
+    expect(
+      (await (await getModelsResponse()).json()).snapPilotPreviewAccountId,
+    ).toBeUndefined();
+    previewAllowed = true;
+    currentSession = { user: { id: "other-admin" } };
+    expect(
+      (await (await getModelsResponse()).json()).snapPilotPreviewAccountId,
+    ).toBeUndefined();
+    currentSession = { user: { id: "pilot-owner" } };
+    testAutoModeEnabled = true;
+    body = await (await getModelsResponse()).json();
+    expect(body.autoModeEnabled).toBe(true);
+    expect(body.snapPilotPreviewAccountId).toBeUndefined();
+  });
+
   test("publishes only the current account and available models' plan-specific credit values", async () => {
     currentSession = { user: { id: "paid-owner" } };
     billingState.creditBalanceCents = 320;
