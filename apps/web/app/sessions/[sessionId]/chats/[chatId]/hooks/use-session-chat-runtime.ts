@@ -143,6 +143,14 @@ export function useSessionChatRuntime({
   initialChatStatus,
   contextLimit,
 }: UseSessionChatRuntimeParams): UseSessionChatRuntimeReturn {
+  const routeActiveRef = useRef(false);
+  useEffect(() => {
+    routeActiveRef.current = true;
+    return () => {
+      routeActiveRef.current = false;
+    };
+  }, [chatId]);
+  const stopEpochRef = useRef(0);
   const contextLimitRef = useRef<number | null>(contextLimit);
   const userStoppedRef = useRef(
     initialChatStatus === "cancelled" || isChatStoppedByUser(chatId),
@@ -258,13 +266,14 @@ export function useSessionChatRuntime({
           triggerBillingSync();
         },
         onFinish: ({ isAbort }) => {
-          const activeController = streamControllerRef.current;
+          const activeController = streamController;
           if (
-            isAbort ||
-            activeController.isSuppressedGeneration(
-              activeController.getGeneration(),
-            )
-          ) {
+            streamControllerRef.current !== activeController ||
+            !routeActiveRef.current
+          )
+            return;
+          const generation = activeController.getGeneration();
+          if (isAbort || activeController.isSuppressedGeneration(generation)) {
             // Abandoned/suppressed handoff: drop the refs so a later normal
             // finish is never misread as a pending handoff.
             pendingSegmentHandoffRef.current = false;
@@ -295,25 +304,41 @@ export function useSessionChatRuntime({
           ) {
             pendingSegmentHandoffRef.current = false;
             setIsReconnecting(true);
-            // The server has committed the handoff by the time this segment
-            // finishes, so switching the run id here is race-free and the
-            // resume below re-attaches to the right run.
+            const ownerTransport = activeTransportRef.current ?? transport;
+            const previousRunId = ownerTransport.getActiveWorkflowRunId();
             const nextRunId = pendingNextRunIdRef.current;
             pendingNextRunIdRef.current = null;
-            if (nextRunId) {
-              (activeTransportRef.current ?? transport).setActiveWorkflowRunId(
-                nextRunId,
-              );
-            }
-            // Defer to next microtask so the current makeRequest() exits its
-            // finally block before the next segment stream starts.
-            queueMicrotask(() => {
-              void activeController.runExclusive({
-                kind: "resume",
-                forceReplace: false,
-                execute: () => chatRef.current.resumeStream(),
+            const mayResume = () =>
+              routeActiveRef.current &&
+              streamControllerRef.current === activeController &&
+              !userStoppedRef.current &&
+              !isChatStoppedByUser(chatId) &&
+              ownerTransport === (activeTransportRef.current ?? transport) &&
+              ownerTransport.getActiveWorkflowRunId() === previousRunId;
+            // SDK onFinish runs before its makeRequest promise settles.
+            // Reserve the successor only once the old generation exits.
+            void activeController
+              .afterGenerationSettles(generation, async () => {
+                if (!mayResume()) return;
+                await activeController.runExclusive({
+                  kind: "resume",
+                  execute: async () => {
+                    if (!mayResume()) return;
+                    if (nextRunId) {
+                      ownerTransport.setActiveWorkflowRunId(nextRunId);
+                    }
+                    await chatRef.current.resumeStream();
+                  },
+                });
+              })
+              .catch(() => {
+                if (
+                  routeActiveRef.current &&
+                  streamControllerRef.current === activeController
+                ) {
+                  setIsReconnecting(false);
+                }
               });
-            });
             return;
           }
           pendingSegmentHandoffRef.current = false;
@@ -386,6 +411,7 @@ export function useSessionChatRuntime({
   const retryGenerationRef = useRef(0);
 
   const stopChatStream = useCallback((): Promise<boolean> => {
+    stopEpochRef.current += 1;
     userStoppedRef.current = true;
     markChatStoppedByUser(chatId);
 
@@ -480,12 +506,25 @@ export function useSessionChatRuntime({
     UseChatHelpers<WebAgentUIMessage>["sendMessage"]
   >(
     async (message, options) => {
-      await streamControllerRef.current.runExclusive({
+      const stopEpoch = stopEpochRef.current;
+      const controller = streamControllerRef.current;
+      const outcome = await controller.runExclusive({
         kind: "send",
         forceReplace: true,
         abortPrevious: stopLocalChatStream,
-        execute: () => chatRef.current.sendMessage(message, options),
+        execute: async () => {
+          if (
+            stopEpochRef.current !== stopEpoch ||
+            !routeActiveRef.current ||
+            streamControllerRef.current !== controller
+          ) {
+            throw new Error("Message not sent because the stream was stopped");
+          }
+          await chatRef.current.sendMessage(message, options);
+        },
       });
+      if (!outcome.ran)
+        throw new Error("Another stream operation is still settling");
     },
     [stopLocalChatStream],
   );
@@ -494,25 +533,49 @@ export function useSessionChatRuntime({
     UseChatHelpers<WebAgentUIMessage>["regenerate"]
   >(
     async (options) => {
-      await streamControllerRef.current.runExclusive({
+      const stopEpoch = stopEpochRef.current;
+      const controller = streamControllerRef.current;
+      const outcome = await controller.runExclusive({
         kind: "send",
         forceReplace: true,
         abortPrevious: stopLocalChatStream,
-        execute: () => chatRef.current.regenerate(options),
+        execute: async () => {
+          if (
+            stopEpochRef.current !== stopEpoch ||
+            !routeActiveRef.current ||
+            streamControllerRef.current !== controller
+          ) {
+            throw new Error("Retry not started because the stream was stopped");
+          }
+          await chatRef.current.regenerate(options);
+        },
       });
+      if (!outcome.ran)
+        throw new Error("Another stream operation is still settling");
     },
     [stopLocalChatStream],
   );
 
   const serializedResumeStream = useCallback<
     UseChatHelpers<WebAgentUIMessage>["resumeStream"]
-  >(async (options) => {
-    await streamControllerRef.current.runExclusive({
-      kind: "resume",
-      forceReplace: false,
-      execute: () => chatRef.current.resumeStream(options),
-    });
-  }, []);
+  >(
+    async (options) => {
+      await streamControllerRef.current.runExclusive({
+        kind: "resume",
+        forceReplace: false,
+        execute: async () => {
+          if (
+            !routeActiveRef.current ||
+            userStoppedRef.current ||
+            isChatStoppedByUser(chatId)
+          )
+            return;
+          await chatRef.current.resumeStream(options);
+        },
+      });
+    },
+    [chatId],
+  );
 
   const serializedAddToolApprovalResponse = useCallback<
     UseChatHelpers<WebAgentUIMessage>["addToolApprovalResponse"]
@@ -760,45 +823,42 @@ export function useSessionChatRuntime({
           // attempting recovery). Now show the reconnecting indicator.
           markReconnecting(true);
 
-          if (strategy === "hard" || strategy === "reconnect") {
-            // Abort the stale/hung local stream AND wait for AbstractChat's
-            // previous `makeRequest()` finally block to finish completely so it
-            // can never clobber the new stream's status or activeResponse.
-            await streamControllerRef.current.abortAndWaitForSettle(
-              stopLocalChatStream,
-            );
-          }
-
-          if (serverSnapshotData?.messages) {
-            chatRef.current.setMessages(
-              mergePreservingLocalWork(
-                serverSnapshotData.messages,
-                chatInstance.messages,
-              ),
-            );
-          }
-
-          const messagesBeforeResume = chatInstance.messages;
-          const lastMessageIdBeforeResume =
+          let messagesBeforeResume = chatInstance.messages;
+          let lastMessageIdBeforeResume =
             messagesBeforeResume[messagesBeforeResume.length - 1]?.id;
-
-          // Release retryInFlightRef before awaiting resumeStream() because
-          // resumeStream() stays pending for the entire SSE stream lifetime
-          // (potentially minutes). Keeping retryInFlightRef=true would block
-          // subsequent stall recovery if the resumed socket later freezes.
-          if (retryGenerationRef.current === retryGeneration) {
-            retryInFlightRef.current = false;
-          }
-
-          const resumeOutcome = await streamControllerRef.current.runExclusive({
+          let didResume = false;
+          const controller = streamControllerRef.current;
+          const mayResume = () =>
+            routeActiveRef.current &&
+            streamControllerRef.current === controller &&
+            retryGenerationRef.current === retryGeneration &&
+            !userStoppedRef.current &&
+            !isChatStoppedByUser(chatId);
+          const resumeOutcome = await controller.runExclusive({
             kind: "resume",
             forceReplace: strategy === "hard" || strategy === "reconnect",
             abortPrevious: stopLocalChatStream,
-            execute: () => chatRef.current.resumeStream(),
+            execute: async () => {
+              if (!mayResume()) return;
+              if (serverSnapshotData?.messages) {
+                chatRef.current.setMessages(
+                  mergePreservingLocalWork(
+                    serverSnapshotData.messages,
+                    chatInstance.messages,
+                  ),
+                );
+              }
+              messagesBeforeResume = chatInstance.messages;
+              lastMessageIdBeforeResume =
+                messagesBeforeResume[messagesBeforeResume.length - 1]?.id;
+              // Release only when the reservation owns the exact reader and
+              // snapshot, not while another reader is still settling.
+              retryInFlightRef.current = false;
+              didResume = true;
+              await chatRef.current.resumeStream();
+            },
           });
-          if (!resumeOutcome.ran) {
-            return;
-          }
+          if (!resumeOutcome.ran || !didResume || !mayResume()) return;
 
           const messagesAfterResume = chatInstance.messages;
           const lastMessageIdAfterResume =
