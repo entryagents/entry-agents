@@ -88,9 +88,11 @@ export function AdminAutomationsSection({
         body: JSON.stringify({ action: "reconcile_schedulers" }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { reconciled?: number };
+      const json = (await res.json()) as { reconciled?: number; held?: number };
       setNotice(
-        `Re-kicked ${json.reconciled ?? 0} overdue durable scheduler(s).`,
+        typeof json.held === "number"
+          ? `Re-kicked ${json.reconciled ?? 0}; held ${json.held} scheduler(s) pending safe recovery.`
+          : `Re-kicked ${json.reconciled ?? 0}; held count unavailable.`,
       );
       await load();
     } catch (err) {
@@ -193,9 +195,7 @@ export function AdminAutomationsSection({
             className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md bg-foreground px-3 text-xs font-medium text-background hover:opacity-90 disabled:opacity-50"
           >
             <Wrench className="size-3" strokeWidth={1.7} />
-            <span>
-              {reconciling ? "Reconciling..." : "Reconcile schedulers"}
-            </span>
+            <span>{reconciling ? "Checking..." : "Check schedulers"}</span>
           </button>
         </section>
       ) : null}

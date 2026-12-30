@@ -6,7 +6,7 @@ import {
 } from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
 import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
-import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
+import { observeAutomationSchedulerForRecovery } from "@/lib/automations/scheduler-control";
 import { listOverdueActiveAutomations } from "@/lib/db/automations";
 import { checkAndNotifyTelegramAlerts } from "@/lib/telegram-alerts";
 
@@ -113,14 +113,16 @@ export async function GET(req: Request) {
     );
   }
 
-  let overdueAutomationsRekicked = 0;
+  const overdueAutomationsRekicked = 0;
+  let overdueAutomationsHeld: number | null = null;
   try {
     const overdueAutomations = await listOverdueActiveAutomations(10);
+    overdueAutomationsHeld = 0;
     for (const auto of overdueAutomations) {
-      const runId = await ensureAutomationSchedulerRunning(auto.id, {
-        forceRestart: true,
-      }).catch(() => null);
-      if (runId) overdueAutomationsRekicked += 1;
+      const state = await observeAutomationSchedulerForRecovery(auto.id).catch(
+        () => "unknown" as const,
+      );
+      if (state !== "inactive") overdueAutomationsHeld += 1;
     }
   } catch (err) {
     console.error(
@@ -187,6 +189,7 @@ export async function GET(req: Request) {
       receiptSettlementsScheduled,
       legacyReferenceSettlementsScheduled,
       overdueAutomationsRekicked,
+      overdueAutomationsHeld,
       automaticReviewsReconciled,
       expiredAutoDecisionsDeleted,
       expiredSnapPilotPayloadsCleared,
