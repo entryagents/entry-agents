@@ -164,6 +164,15 @@ export interface CandidateEvidence {
   warmUserMicros: number | null;
   /** Must match the full current cache identity, not a model alias. */
   cacheIdentity: string | null;
+  /** Optional recent, comparable prefix reuse observations for this exact
+   * route/revision/tariff/cache identity. Callers must supply independent,
+   * non-duplicated observations, not pooled tokens. A hit means the measured
+   * warm cost scenario was realized, not merely that some tokens were cached. */
+  cacheReuse?: {
+    measuredAtMs: number;
+    comparableAttempts: number;
+    verifiedWarmAttempts: number;
+  };
 }
 /** Reuse pre-turn pacing result; null means no applicable window restriction
  * (including purchased-credit bypass), never unbounded shared balance. A
@@ -220,6 +229,65 @@ export interface LiveEligibleModel {
 const MAX_EVIDENCE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_TRIALS = 30;
 const MIN_SUCCESS_LOWER_BOUND = 0.6;
+const MAX_CACHE_EVIDENCE_AGE_MS = 60 * 60 * 1000;
+
+// Wilson bounds express sampling uncertainty, not a cache hit guarantee.
+// Matching route/revision/tariff/prefix identities alone prove compatibility,
+// not warmth. No raw token-volume threshold establishes a warm cache.
+function reuseBounds(e: CandidateEvidence, nowMs: number): [number, number] {
+  const r = e.cacheReuse;
+  if (
+    !r ||
+    !Number.isSafeInteger(r.measuredAtMs) ||
+    r.measuredAtMs > nowMs ||
+    nowMs - r.measuredAtMs > MAX_CACHE_EVIDENCE_AGE_MS ||
+    !Number.isSafeInteger(r.comparableAttempts) ||
+    r.comparableAttempts < MIN_TRIALS ||
+    !Number.isSafeInteger(r.verifiedWarmAttempts) ||
+    r.verifiedWarmAttempts < 0 ||
+    r.verifiedWarmAttempts > r.comparableAttempts
+  )
+    return [0, 1];
+  return [
+    Math.max(
+      0,
+      successLowerBound(r.verifiedWarmAttempts, r.comparableAttempts),
+    ),
+    Math.min(
+      1,
+      1 -
+        successLowerBound(
+          r.comparableAttempts - r.verifiedWarmAttempts,
+          r.comparableAttempts,
+        ),
+    ),
+  ];
+}
+
+function costBounds(cold: number, warm: number, reuse: [number, number]) {
+  const lower = Math.min(cold, warm);
+  const upper = Math.max(cold, warm);
+  // Preserve exact terminal cases, including a completely cold estimate.
+  const estimate = (p: number) => {
+    if (p === 0) return { min: cold, max: cold };
+    if (p === 1) return { min: warm, max: warm };
+    if (cold === warm) return { min: cold, max: cold };
+    const cost = cold + p * (warm - cold);
+    // Outward micro rounding with a small guard against floating arithmetic
+    // near large safe-integer inputs. Clamp to the measured endpoint range.
+    const guard = Math.max(1, Math.ceil(8 * Number.EPSILON * upper));
+    return {
+      min: Math.max(lower, Math.floor(cost - guard)),
+      max: Math.min(upper, Math.ceil(cost + guard)),
+    };
+  };
+  const a = estimate(reuse[0]);
+  const b = estimate(reuse[1]);
+  return { min: Math.min(a.min, b.min), max: Math.max(a.max, b.max) };
+}
+
+const validCost = (cost: unknown): cost is number =>
+  typeof cost === "number" && Number.isSafeInteger(cost) && cost >= 0;
 
 function successLowerBound(successes: number, trials: number): number {
   const p = successes / trials;
@@ -259,7 +327,8 @@ export function rankShadowCandidate(params: {
     return fallback;
   const scored: {
     modelId: string;
-    expectedProviderCost: number;
+    lowerProviderCost: number;
+    upperProviderCost: number;
     lowerBound: number;
   }[] = [];
   for (const live of params.liveModels) {
@@ -269,7 +338,10 @@ export function rankShadowCandidate(params: {
       !live.routeIdentity ||
       !live.revision ||
       !live.tariffIdentity ||
-      params.liveModels.filter((m) => m.modelId === live.modelId).length !== 1
+      params.liveModels.filter((m) => m.modelId === live.modelId).length !==
+        1 ||
+      params.liveModels.filter((m) => m.routeIdentity === live.routeIdentity)
+        .length !== 1
     )
       continue;
     const profiles = params.evidence.filter(
@@ -297,33 +369,57 @@ export function rankShadowCandidate(params: {
       continue;
     const lowerBound = successLowerBound(e.verifiedSuccesses, e.trials);
     if (lowerBound < MIN_SUCCESS_LOWER_BOUND) continue;
-    const warm =
-      live.cacheIdentity !== null &&
-      live.cacheIdentity === e.cacheIdentity &&
-      e.warmProviderMicros !== null &&
-      e.warmUserMicros !== null;
-    const providerCost = warm ? e.warmProviderMicros! : e.coldProviderMicros;
-    const userCost = warm ? e.warmUserMicros! : e.coldUserMicros;
+    if (!validCost(e.coldProviderMicros) || !validCost(e.coldUserMicros))
+      continue;
+    const matchingCacheIdentity =
+      Boolean(live.cacheIdentity) && live.cacheIdentity === e.cacheIdentity;
+    // Completely absent warm estimates permit a cold forecast. A partial
+    // or malformed compatible profile is not evidence of a cheaper attempt:
+    // e.g. known cache-write costs with unknown user-side metering.
     if (
-      !Number.isSafeInteger(providerCost) ||
-      providerCost < 0 ||
-      !Number.isSafeInteger(userCost) ||
-      userCost < 0
+      matchingCacheIdentity &&
+      (e.warmProviderMicros !== null || e.warmUserMicros !== null) &&
+      (!validCost(e.warmProviderMicros) || !validCost(e.warmUserMicros))
     )
       continue;
+    const compatibleWarm =
+      matchingCacheIdentity &&
+      validCost(e.warmProviderMicros) &&
+      validCost(e.warmUserMicros);
+    const reuse = compatibleWarm
+      ? reuseBounds(e, params.nowMs)
+      : ([0, 0] as [number, number]);
+    const warmProvider = compatibleWarm
+      ? e.warmProviderMicros!
+      : e.coldProviderMicros;
+    const warmUser = compatibleWarm ? e.warmUserMicros! : e.coldUserMicros;
+    const provider = costBounds(e.coldProviderMicros, warmProvider, reuse);
+    // Budget checks do not spend expected cache savings: even recent warm
+    // hits cannot guarantee the next attempt. This is still only ranking,
+    // not a reservation or hard bound for an actual provider dispatch.
+    const maximumProvider = Math.max(e.coldProviderMicros, warmProvider);
     const quotedUserCost = quotedUserCostMicros(
-      providerCost,
+      maximumProvider,
       live.quotedCreditMultiplier,
     );
     if (quotedUserCost === null) continue;
-    const conservativeUserCost = Math.max(userCost, quotedUserCost);
-    const expectedProviderCost = providerCost / lowerBound;
+    const conservativeUserCost = Math.max(
+      e.coldUserMicros,
+      warmUser,
+      quotedUserCost,
+    );
     if (
-      expectedProviderCost > params.providerRemainingMicros ||
-      conservativeUserCost / lowerBound > params.userRemainingMicros
+      Math.ceil(maximumProvider / lowerBound) >
+        params.providerRemainingMicros ||
+      Math.ceil(conservativeUserCost / lowerBound) > params.userRemainingMicros
     )
       continue;
-    scored.push({ modelId: live.modelId, expectedProviderCost, lowerBound });
+    scored.push({
+      modelId: live.modelId,
+      lowerProviderCost: Math.floor(provider.min / lowerBound),
+      upperProviderCost: Math.ceil(provider.max / lowerBound),
+      lowerBound,
+    });
   }
   // A switch needs comparable evidence for the baseline too. Do not blindly
   // substitute a cheap/unproven route just because another route has data.
@@ -333,15 +429,23 @@ export function rankShadowCandidate(params: {
   const qualified = scored.filter(
     (e) => e.lowerBound >= baseline.lowerBound - 0.05,
   );
-  qualified.sort(
-    (a, b) =>
-      a.expectedProviderCost - b.expectedProviderCost ||
-      b.lowerBound - a.lowerBound ||
-      (a.modelId < b.modelId ? -1 : a.modelId > b.modelId ? 1 : 0),
+  // Only recommend a unique route that wins across the measured interval.
+  // Keep a small numerical separation (not a statistical confidence claim)
+  // so floating arithmetic at large amounts cannot decide a near-tie.
+  // If plausible reuse probabilities change the winner, keep the baseline.
+  const robust = qualified.find(
+    (a) =>
+      a.modelId !== params.baselineModelId &&
+      qualified.every(
+        (b) =>
+          a === b ||
+          b.lowerProviderCost - a.upperProviderCost >
+            8 *
+              Number.EPSILON *
+              Math.max(a.upperProviderCost, b.lowerProviderCost),
+      ),
   );
-  return qualified[0].modelId === params.baselineModelId
-    ? fallback
-    : { modelId: qualified[0].modelId, reason: "evidence" };
+  return robust ? { modelId: robust.modelId, reason: "evidence" } : fallback;
 }
 
 const FAMILY_CRITERIA = {
