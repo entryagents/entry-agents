@@ -93,7 +93,8 @@ describe("durable workspace admission UI", () => {
       }),
     );
     expect(html).toContain("Retry request");
-    expect(html).toContain("Queue position: 2");
+    expect(html).toContain("Workspace queue");
+    expect(html).toContain("Position 2");
     expect(html).not.toContain("Upgrade");
   });
 

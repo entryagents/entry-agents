@@ -300,6 +300,50 @@ test.skipIf(!port)(
       const [mixedEvents] =
         await observer`select count(*)::int events,sum(cost_micros)::int micros from billing_usage_events where user_id='mixed'`;
       expect(mixedEvents).toEqual({ events: 2, micros: 24000 });
+      // A lost acknowledgement may only be replayed as success if the
+      // canonical journal/debit still proves the exact atomic publication.
+      const [mixedHold] =
+        await observer`select id from credit_operation_holds where owner='mixed'`;
+      const reference = "shared-hold:" + mixedHold.id;
+      const verifyMixedReplay = () =>
+        settleStagedCredit(scope("mixed"), receipt("receipt-mixed", 16000));
+      expect((await verifyMixedReplay()).outcome).toBe("duplicate");
+      await observer`update billing_usage_events set cost_micros=15999 where user_id='mixed' and reference=${reference}`;
+      const mismatched = await Promise.all(
+        Array.from({ length: 20 }, () => verifyMixedReplay()),
+      );
+      expect(mismatched.every((r) => r.outcome === "conflict")).toBe(true);
+      const [afterTamper] =
+        await observer`select credit_balance_cents balance,billing_accrued_micros carry from users where id='mixed'`;
+      expect(afterTamper).toEqual({ balance: 1, carry: 4000 });
+      await observer`update billing_usage_events set cost_micros=16000 where user_id='mixed' and reference=${reference}`;
+      const [savedJournal] =
+        await observer`select * from billing_usage_events where user_id='mixed' and reference=${reference}`;
+      await observer`delete from billing_usage_events where id=${savedJournal.id}`;
+      expect((await verifyMixedReplay()).outcome).toBe("conflict");
+      const [noRepair] =
+        await observer`select count(*)::int as n from billing_usage_events where user_id='mixed' and reference=${reference}`;
+      expect(noRepair.n).toBe(0);
+      await observer`insert into billing_usage_events(id,user_id,reference,cost_micros,model_id,created_at)
+        values(${savedJournal.id},${savedJournal.user_id},${savedJournal.reference},${savedJournal.cost_micros},${savedJournal.model_id},${savedJournal.created_at})`;
+      await observer`update credit_transactions set model_id='different-model' where user_id='mixed' and billing_reference=${reference}`;
+      expect((await verifyMixedReplay()).outcome).toBe("conflict");
+      await observer`update credit_transactions set model_id='fixture' where user_id='mixed' and billing_reference=${reference}`;
+      expect((await verifyMixedReplay()).outcome).toBe("duplicate");
+      const [savedDebit] =
+        await observer`select * from credit_transactions where user_id='mixed' and billing_reference=${reference}`;
+      await observer`insert into credit_transactions(id,user_id,type,amount_cents,balance_after_cents,description,model_id,billing_reference)
+        values('synthetic-duplicate-mixed',${savedDebit.user_id},${savedDebit.type},${savedDebit.amount_cents},${savedDebit.balance_after_cents},${savedDebit.description},${savedDebit.model_id},${savedDebit.billing_reference})`;
+      expect((await verifyMixedReplay()).outcome).toBe("conflict");
+      await observer`delete from credit_transactions where id='synthetic-duplicate-mixed'`;
+      await observer`delete from credit_transactions where id=${savedDebit.id}`;
+      expect((await verifyMixedReplay()).outcome).toBe("conflict");
+      const [missing] =
+        await observer`select credit_balance_cents balance,billing_accrued_micros carry,(select count(*)::int from credit_transactions where user_id='mixed' and billing_reference=${reference}) debits from users where id='mixed'`;
+      expect(missing).toEqual({ balance: 1, carry: 4000, debits: 0 });
+      await observer`insert into credit_transactions(id,user_id,type,amount_cents,balance_after_cents,description,model_id,billing_reference,created_at)
+        values(${savedDebit.id},${savedDebit.user_id},${savedDebit.type},${savedDebit.amount_cents},${savedDebit.balance_after_cents},${savedDebit.description},${savedDebit.model_id},${savedDebit.billing_reference},${savedDebit.created_at})`;
+      expect((await verifyMixedReplay()).outcome).toBe("duplicate");
       // Original plan expiry never moves held cost to a different purchased lot.
       await reserveStagedCredit(scope("expiry"), 10000);
       await transitionStagedCredit(scope("expiry"), "dispatch");

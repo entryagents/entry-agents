@@ -1721,13 +1721,29 @@ function upsertAssistantDataPart(
 async function sendDataPart(
   writable: Writable,
   part: WebAgentCommitDataPart | WebAgentPrDataPart,
-) {
+): Promise<boolean> {
   "use step";
-  const writer = writable.getWriter();
+  // This is a live-view receipt, not authority for an already executed
+  // Git mutation. A failed/ambiguous sink write must not fail the model
+  // turn, replay the step, or erase the structured DB result.
+  let writer: WritableStreamDefaultWriter<UIMessageChunk> | undefined;
   try {
-    await writer.write(part);
+    const activeWriter = writable.getWriter();
+    writer = activeWriter;
+    return (
+      (await waitWithinDeadline(async () => {
+        await activeWriter.write(part);
+        return true;
+      }, 5_000)) === true
+    );
+  } catch {
+    return false;
   } finally {
-    writer.releaseLock();
+    try {
+      writer?.releaseLock();
+    } catch {
+      // Lock release cannot establish that the marker was delivered.
+    }
   }
 }
 
@@ -5439,6 +5455,9 @@ export async function runAgentWorkflow(options: Options) {
     const repoOwner = runtime?.repoOwner;
     const repoName = runtime?.repoName;
     let didUpdateGitData = false;
+    let gitPresentationAvailable = true;
+    const interruptedGitNotice =
+      "Automatic action did not start because the live update was interrupted.";
 
     let autoCommitResult: Awaited<ReturnType<typeof runAutoCommitStep>> | null =
       null;
@@ -5469,15 +5488,30 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse,
           pendingCommitPart,
         );
-        await sendDataPart(writable, pendingCommitPart);
-        autoCommitResult = await runAutoCommitStep({
-          userId: options.userId,
-          sessionId: options.sessionId,
-          sessionTitle: runtime?.sessionTitle ?? "",
-          repoOwner,
-          repoName,
-          sandboxState,
-        });
+        gitPresentationAvailable = await sendDataPart(
+          writable,
+          pendingCommitPart,
+        );
+        // Preserve existing effect boundary: an unacknowledged pending
+        // marker must never newly authorize a Git mutation. Record the
+        // action as not attempted while keeping the completed model output.
+        if (gitPresentationAvailable) {
+          autoCommitResult = await runAutoCommitStep({
+            userId: options.userId,
+            sessionId: options.sessionId,
+            sessionTitle: runtime?.sessionTitle ?? "",
+            repoOwner,
+            repoName,
+            sandboxState,
+          });
+          shouldRefreshCachedDiff = true;
+        } else {
+          autoCommitResult = {
+            committed: false,
+            pushed: false,
+            error: interruptedGitNotice,
+          };
+        }
 
         const resolvedCommitPart: WebAgentCommitDataPart = {
           type: "data-commit",
@@ -5488,9 +5522,13 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse,
           resolvedCommitPart,
         );
-        await sendDataPart(writable, resolvedCommitPart);
+        if (gitPresentationAvailable) {
+          gitPresentationAvailable = await sendDataPart(
+            writable,
+            resolvedCommitPart,
+          );
+        }
         didUpdateGitData = true;
-        shouldRefreshCachedDiff = true;
       } else {
         autoCommitResult = {
           committed: false,
@@ -5500,6 +5538,7 @@ export async function runAgentWorkflow(options: Options) {
     }
 
     const canAutoCreatePr =
+      gitPresentationAvailable &&
       autoCommitResult != null &&
       !autoCommitResult.error &&
       (autoCommitResult.pushed || !autoCommitResult.committed);
@@ -5519,15 +5558,22 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse,
           pendingPrPart,
         );
-        await sendDataPart(writable, pendingPrPart);
-        const autoPrResult = await runAutoCreatePrStep({
-          userId: options.userId,
-          sessionId: options.sessionId,
-          sessionTitle: runtime?.sessionTitle ?? "",
-          repoOwner,
-          repoName,
-          sandboxState,
-        });
+        gitPresentationAvailable = await sendDataPart(writable, pendingPrPart);
+        const autoPrResult = gitPresentationAvailable
+          ? await runAutoCreatePrStep({
+              userId: options.userId,
+              sessionId: options.sessionId,
+              sessionTitle: runtime?.sessionTitle ?? "",
+              repoOwner,
+              repoName,
+              sandboxState,
+            })
+          : {
+              created: false,
+              syncedExisting: false,
+              skipped: true,
+              skipReason: interruptedGitNotice,
+            };
 
         const resolvedPrPart: WebAgentPrDataPart = {
           type: "data-pr",
@@ -5538,25 +5584,30 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse,
           resolvedPrPart,
         );
-        await sendDataPart(writable, resolvedPrPart);
+        if (gitPresentationAvailable) {
+          shouldRefreshCachedDiff = true;
+          await sendDataPart(writable, resolvedPrPart);
+        }
         didUpdateGitData = true;
-        shouldRefreshCachedDiff = true;
       } else {
         const skippedPrPart: WebAgentPrDataPart = {
           type: "data-pr",
           id: prPartId,
           data: {
             status: "skipped",
-            skipReason:
-              autoCommitResult?.error ??
-              "Auto-commit did not leave origin in sync with HEAD",
+            skipReason: !gitPresentationAvailable
+              ? interruptedGitNotice
+              : (autoCommitResult?.error ??
+                "Auto-commit did not leave origin in sync with HEAD"),
           },
         };
         pendingAssistantResponse = upsertAssistantDataPart(
           pendingAssistantResponse,
           skippedPrPart,
         );
-        await sendDataPart(writable, skippedPrPart);
+        if (gitPresentationAvailable) {
+          await sendDataPart(writable, skippedPrPart);
+        }
         didUpdateGitData = true;
       }
     }

@@ -529,20 +529,74 @@ export async function settleStagedCreditTx(
   const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
   const row = await readHold(tx, scope);
   if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
+  const reference =
+    mainStepScopeFamily(scope) ??
+    imageScopeReference(scope) ??
+    `shared-hold:${row.id}`;
   if (row.state === "settled" || row.state === "blocked") {
-    return row.receiptKey === receipt.key &&
-      row.receiptDigest === receipt.digest &&
-      row.billedMicros === receipt.billedMicros
-      ? {
-          outcome:
-            row.state === "settled"
-              ? ("duplicate" as const)
-              : ("blocked" as const),
-          chargedCents: row.chargedCents,
-          balanceAfter: row.balanceAfter,
-          reason: row.blockedReason,
-        }
-      : { outcome: "conflict" as const };
+    if (
+      row.receiptKey !== receipt.key ||
+      row.receiptDigest !== receipt.digest ||
+      row.billedMicros !== receipt.billedMicros
+    )
+      return { outcome: "conflict" as const };
+    if (row.state === "settled") {
+      // A terminal hold alone is not proof of the atomic financial
+      // publication. Verify the canonical owner journal and debit on
+      // readback; never repair a missing record by charging again.
+      const [journal] = await tx
+        .select({
+          cost: billingUsageEvents.costMicros,
+          model: billingUsageEvents.modelId,
+        })
+        .from(billingUsageEvents)
+        .where(
+          and(
+            eq(billingUsageEvents.userId, scope.owner),
+            eq(billingUsageEvents.reference, reference),
+          ),
+        )
+        .limit(1);
+      if (
+        !journal ||
+        journal.cost !== receipt.billedMicros ||
+        journal.model !== scope.model ||
+        row.chargedCents === null ||
+        row.balanceAfter === null
+      )
+        return { outcome: "conflict" as const };
+      const debits = await tx
+        .select({
+          cents: creditTransactions.amountCents,
+          balance: creditTransactions.balanceAfterCents,
+          model: creditTransactions.modelId,
+        })
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.userId, scope.owner),
+            eq(creditTransactions.billingReference, reference),
+            eq(creditTransactions.type, "usage_debit"),
+          ),
+        )
+        .limit(2);
+      if (
+        (row.chargedCents === 0 && debits.length !== 0) ||
+        (row.chargedCents > 0 &&
+          (debits.length !== 1 ||
+            debits[0]?.cents !== -row.chargedCents ||
+            debits[0]?.balance !== row.balanceAfter ||
+            debits[0]?.model !== scope.model))
+      )
+        return { outcome: "conflict" as const };
+    }
+    return {
+      outcome:
+        row.state === "settled" ? ("duplicate" as const) : ("blocked" as const),
+      chargedCents: row.chargedCents,
+      balanceAfter: row.balanceAfter,
+      reason: row.blockedReason,
+    };
   }
   if (row.state !== "dispatched" && row.state !== "unknown")
     return { outcome: "not_permitted" as const };
@@ -615,10 +669,6 @@ export async function settleStagedCreditTx(
   }
   // A verified known-zero receipt incurs no liability and may release its
   // hold even after expiry. Missing/unknown receipts never enter this path.
-  const reference =
-    mainStepScopeFamily(scope) ??
-    imageScopeReference(scope) ??
-    `shared-hold:${row.id}`;
   const [inserted] = await tx
     .insert(billingUsageEvents)
     .values({

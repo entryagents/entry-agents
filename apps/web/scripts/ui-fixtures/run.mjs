@@ -1123,7 +1123,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
     const notice = "#fixture-composer-notices [data-chat-notice]";
     const check = notice + " button[aria-busy]";
     assert.ok(!(await text()).includes("Starting workspace"));
-    assert.ok(!(await text()).includes("Queue position:"));
+    assert.ok(!(await text()).includes("Position 2"));
     assert.ok(!(await text()).includes("Retry request"));
     assert.equal(
       (await text()).includes("Cancel"),
@@ -1203,7 +1203,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
         false,
       );
     } else if (state.startsWith("waiting-error")) {
-      await bodyContains(page, "Queue position: 2");
+      await bodyContains(page, "Position 2");
       await bodyContains(page, "Retry request");
       await page.wait(
         `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).every(button=>!button.disabled)`,
@@ -1228,7 +1228,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       0,
     );
   } else if (state === "waiting") {
-    await bodyContains(page, "Queue position: 2");
+    await bodyContains(page, "Position 2");
     await clickNoticeAction("Cancel");
     await clickNoticeAction("Retry request");
     equal(
@@ -1534,7 +1534,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
     ),
   );
   const geometry = await page.evaluate(
-    `(()=>{const host=document.querySelector('#chat-notices-fixture').getBoundingClientRect(),notices=[...document.querySelectorAll('[data-chat-notice]')];return {overflow:document.documentElement.scrollWidth>innerWidth,contained:notices.every(e=>{let b=e.getBoundingClientRect();return b.left>=host.left&&b.right<=host.right&&e.scrollWidth<=e.clientWidth+2}),neutral:notices.every(e=>!/(text|bg|border)-(red|destructive)/.test(e.outerHTML)),actions:notices.flatMap(e=>[...e.querySelectorAll('button,a')].map(x=>{const b=x.getBoundingClientRect();return {width:b.width,height:b.height}}))}})()`,
+    `(()=>{const host=document.querySelector('#chat-notices-fixture').getBoundingClientRect(),notices=[...document.querySelectorAll('[data-chat-notice]')];return {overflow:document.documentElement.scrollWidth>innerWidth,contained:notices.every(e=>{let b=e.getBoundingClientRect();return b.left>=host.left&&b.right<=host.right&&e.scrollWidth<=e.clientWidth+2}),neutral:notices.every(e=>!/(text|bg|border)-(red|destructive)/.test(e.outerHTML)),actions:notices.flatMap(e=>[...e.querySelectorAll('button,a')].map(x=>{const b=x.getBoundingClientRect();return {width:b.width,height:b.height}})),composerNoticeBoxes:[...document.querySelectorAll('#fixture-composer-notices [data-chat-notice]')].map(e=>{const r=e.getBoundingClientRect();return {width:r.width,height:r.height,text:e.innerText,actionRows:[...e.querySelectorAll('button')].map(b=>Math.round(b.getBoundingClientRect().top-r.top))}})}})()`,
   );
   assert.ok(
     !geometry.overflow && geometry.contained && geometry.neutral,
@@ -1544,6 +1544,20 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
     geometry.actions.every((a) => a.width >= 24 && a.height >= 32),
     JSON.stringify(geometry.actions),
   );
+  if (state === "waiting" || state.startsWith("waiting-error")) {
+    equal(geometry.composerNoticeBoxes.length, 1);
+    assert.ok(
+      geometry.composerNoticeBoxes[0].text.includes(
+        "Workspace queue Position 2",
+      ),
+      "Queue label and position have a semantic text separator",
+    );
+    assert.ok(
+      geometry.composerNoticeBoxes[0].height <= 54,
+      "Settled workspace queue and actions fit a compact row: " +
+        JSON.stringify(geometry.composerNoticeBoxes),
+    );
+  }
   await capture(page, name);
   return geometry;
 }
