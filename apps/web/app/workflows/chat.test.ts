@@ -6891,10 +6891,13 @@ describe("runAgentWorkflow", () => {
         await running;
       }
       const calls = meteredDebits.mock.calls;
+      const usage = spies.recordWorkflowUsage.mock.calls.at(-1) as
+        | unknown[]
+        | undefined;
       if (transient) {
         expect(agentStreamAttempts).toBe(2);
         expect(calls).toHaveLength(5);
-        expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+        expect(usage?.[5]).toMatchObject({
           status: "completed",
         });
         return;
@@ -6929,7 +6932,7 @@ describe("runAgentWorkflow", () => {
           "wrun_test-123",
         );
         expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
-        expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+        expect(usage?.[5]).toMatchObject({
           status: "aborted",
         });
         // Stop remains the primary outcome; secondary diagnostic is bounded
@@ -6961,7 +6964,7 @@ describe("runAgentWorkflow", () => {
               ]),
             }),
       });
-      expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+      expect(usage?.[5]).toMatchObject({
         status: "failed",
       });
       expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
