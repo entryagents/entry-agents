@@ -389,6 +389,53 @@ export function findNextCronRunAt(
   return null;
 }
 
+/** Compare only the fields that determine the schedule, not JSON key order or
+ * the form's explicit representation of existing defaults. */
+export function sameAutomationSchedule(
+  left: {
+    scheduleType: ScheduleType;
+    scheduleConfig: ScheduleConfig;
+    timezone: string;
+  },
+  right: {
+    scheduleType: ScheduleType;
+    scheduleConfig: ScheduleConfig;
+    timezone: string;
+  },
+): boolean {
+  if (
+    left.scheduleType !== right.scheduleType ||
+    left.timezone !== right.timezone
+  )
+    return false;
+  const a = left.scheduleConfig;
+  const b = right.scheduleConfig;
+  switch (left.scheduleType) {
+    case "interval":
+      return (a.intervalMinutes ?? 60) === (b.intervalMinutes ?? 60);
+    case "daily":
+      return (
+        (a.hour ?? 9) === (b.hour ?? 9) && (a.minute ?? 0) === (b.minute ?? 0)
+      );
+    case "weekly": {
+      const days = (config: ScheduleConfig) =>
+        [...new Set(config.daysOfWeek?.length ? config.daysOfWeek : [1])]
+          .sort((x, y) => x - y)
+          .join(",");
+      return (
+        (a.hour ?? 9) === (b.hour ?? 9) &&
+        (a.minute ?? 0) === (b.minute ?? 0) &&
+        days(a) === days(b)
+      );
+    }
+    case "cron": {
+      const expression = (config: ScheduleConfig) =>
+        (config.cronExpression ?? "0 9 * * *").trim().replace(/\s+/g, " ");
+      return expression(a) === expression(b);
+    }
+  }
+}
+
 export function computeNextRunAt(
   scheduleType: ScheduleType,
   config: ScheduleConfig,

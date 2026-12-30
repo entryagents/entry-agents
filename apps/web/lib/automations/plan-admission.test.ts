@@ -1,4 +1,4 @@
-import { beforeEach, expect, mock, test } from "bun:test";
+import { beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ManagedFeatureAccess } from "@/lib/billing/managed-feature-access";
 
 mock.module("server-only", () => ({}));
@@ -22,10 +22,16 @@ let canonicalReviewRepo: {
 let savedReviewConfig: Record<string, unknown> | null;
 let workflowReads: number;
 let downgradeBeforeFire: boolean;
+let replaceBeforeFire: boolean;
+let changeBeforeEdit: boolean;
+let lastEdit: Record<string, unknown> | undefined;
+let pauseOnSleep: boolean;
 
 mock.module("@/lib/billing/managed-feature-access-server", () => ({
   getUserManagedFeatureAccess: async () => {
     workflowReads++;
+    if (replaceBeforeFire && workflowReads > 1)
+      automation.schedulerRunId = "other";
     if (downgradeBeforeFire && workflowReads > 1) {
       return {
         allowed: false,
@@ -44,12 +50,45 @@ mock.module("@/lib/db/automations", () => ({
     writes++;
     return { ...data, id: "auto1" };
   },
-  getAutomationById: async () => automation,
+  getAutomationById: async () => ({ ...automation }),
   listAutomationsByUserId: async () => [automation],
   listRecentAutomationRunsByUser: async () => [],
   listAutomationRuns: async () => [],
   deleteInactiveAutomation: async () => false,
   updateAutomation: async (_id: string, patch: Record<string, unknown>) => {
+    writes++;
+    lastEdit = patch;
+    if (changeBeforeEdit) automation.nextRunAt = new Date(999999999999);
+    Object.assign(automation, patch);
+    return automation;
+  },
+  updateAutomationBySchedulerRevision: async (
+    expected: Record<string, unknown>,
+    patch: Record<string, unknown>,
+  ) => {
+    if (changeBeforeEdit) automation.nextRunAt = new Date(999999999999);
+    if (
+      automation.status !== expected.status ||
+      automation.schedulerRunId !== expected.schedulerRunId ||
+      automation.nextRunAt !== expected.nextRunAt
+    )
+      return undefined;
+    writes++;
+    lastEdit = patch;
+    Object.assign(automation, patch);
+    return automation;
+  },
+  compareAndSetAutomationScheduler: async (
+    _id: string,
+    expected: Record<string, unknown>,
+    patch: Record<string, unknown>,
+  ) => {
+    if (
+      automation.status !== "active" ||
+      automation.schedulerRunId !== expected.schedulerRunId ||
+      automation.nextRunAt !== expected.nextRunAt
+    )
+      return undefined;
     writes++;
     Object.assign(automation, patch);
     return automation;
@@ -102,11 +141,16 @@ mock.module("workflow/api", () => ({
     engineStarts++;
     return { runId: "scheduler" };
   },
-  getRun: () => ({ cancel: async () => {} }),
+  getRun: () => ({
+    status: Promise.resolve("cancelled"),
+    cancel: async () => {},
+  }),
 }));
 mock.module("workflow", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "scheduler" }),
-  sleep: async () => {},
+  sleep: async () => {
+    if (pauseOnSleep) automation.status = "paused";
+  },
 }));
 
 const { POST: create, GET: list } = await import("@/app/api/automations/route");
@@ -161,6 +205,10 @@ beforeEach(() => {
   savedReviewConfig = null;
   workflowReads = 0;
   downgradeBeforeFire = false;
+  replaceBeforeFire = false;
+  changeBeforeEdit = false;
+  lastEdit = undefined;
+  pauseOnSleep = false;
 });
 
 test("free owner can view but cannot create, resume, edit active schedule, or run now", async () => {
@@ -341,4 +389,144 @@ test("another payer's unresolved case alias holds paid writes without exposing t
     new Request("https://fixture.invalid?owner=fixture&repo=project"),
   );
   expect(await res.json()).toMatchObject({ caseAlias: false });
+});
+
+test("stale owner after due-state read cannot advance or trigger", async () => {
+  access = { allowed: true };
+  replaceBeforeFire = true;
+  const due = automation.nextRunAt;
+  await automationSchedulerWorkflow({ automationId: "auto1" });
+  expect(automation.schedulerRunId).toBe("other");
+  expect(automation.nextRunAt).toBe(due);
+  expect(launches).toBe(0);
+});
+
+test("exact nominated workflow adopts before dispatch and mismatched nomination cannot fire", async () => {
+  access = { allowed: true };
+  automation.schedulerRunId = "pending-scheduler:fixture";
+  await automationSchedulerWorkflow({
+    automationId: "auto1",
+    launchClaim: "pending-scheduler:other",
+  });
+  expect(launches).toBe(0);
+  expect(automation.schedulerRunId).toBe("pending-scheduler:fixture");
+  await automationSchedulerWorkflow({
+    automationId: "auto1",
+    launchClaim: "pending-scheduler:fixture",
+  });
+  expect(automation.schedulerRunId).toBe("scheduler");
+  expect(launches).toBe(1);
+});
+
+test("normal create with no prior claim starts one scheduler", async () => {
+  access = { allowed: true };
+  automation.schedulerRunId = null;
+  const response = await create(request("POST", payload));
+  expect(response.status).toBe(201);
+  expect((await response.json()).schedulerPending).toBe(false);
+  expect(automation.schedulerRunId).toBe("scheduler");
+  expect(engineStarts).toBe(1);
+});
+
+test("normal active schedule edit and paused resume each start one owned scheduler", async () => {
+  access = { allowed: true };
+  const edited = await patch(
+    request("PATCH", { scheduleConfig: { hour: 9, minute: 30 } }),
+    ctx,
+  );
+  expect(edited.status).toBe(200);
+  expect((await edited.json()).schedulerPending).toBe(false);
+  expect(engineStarts).toBe(1);
+  automation.status = "paused";
+  const resumed = await patch(request("PATCH", { status: "active" }), ctx);
+  expect(resumed.status).toBe(200);
+  expect((await resumed.json()).schedulerPending).toBe(false);
+  expect(engineStarts).toBe(2);
+});
+
+test("paused ambiguous claim is retained and its resume reports pending", async () => {
+  access = { allowed: true };
+  const claim = "pending-scheduler:fixture";
+  automation.schedulerRunId = claim;
+  const paused = await patch(request("PATCH", { status: "paused" }), ctx);
+  expect(paused.status).toBe(200);
+  expect(automation.schedulerRunId).toBe(claim);
+  const resumed = await patch(request("PATCH", { status: "active" }), ctx);
+  expect(resumed.status).toBe(200);
+  expect((await resumed.json()).schedulerPending).toBe(true);
+  expect(automation.schedulerRunId).toBe(claim);
+  expect(engineStarts).toBe(0);
+});
+
+test("plain rename never writes a stale nextRunAt; deliberate schedule edit conflicts", async () => {
+  access = { allowed: true };
+  changeBeforeEdit = true;
+  const renamed = await patch(request("PATCH", { name: "renamed" }), ctx);
+  expect(renamed.status).toBe(200);
+  expect(lastEdit).not.toHaveProperty("nextRunAt");
+  expect((automation.nextRunAt as Date).getTime()).toBe(999999999999);
+  automation.nextRunAt = new Date(800000000000);
+  const edited = await patch(
+    request("PATCH", { scheduleConfig: { hour: 12, minute: 0 } }),
+    ctx,
+  );
+  expect(edited.status).toBe(409);
+  expect(engineStarts).toBe(0);
+});
+
+test("frozen clock 500ms before cron due does not advance or trigger; exact due contenders fire once", async () => {
+  access = { allowed: true };
+  automation.scheduleType = "cron";
+  automation.scheduleConfig = { cronExpression: "* * * * *" };
+  const due = new Date("2026-12-30T12:00:00.000Z");
+  automation.nextRunAt = due;
+  try {
+    setSystemTime(new Date(due.getTime() - 500));
+    pauseOnSleep = true;
+    await automationSchedulerWorkflow({ automationId: "auto1" });
+    expect(automation.nextRunAt).toBe(due);
+    expect(launches).toBe(0);
+    automation.status = "active";
+    pauseOnSleep = false;
+    setSystemTime(due);
+    await Promise.all([
+      automationSchedulerWorkflow({ automationId: "auto1" }),
+      automationSchedulerWorkflow({ automationId: "auto1" }),
+    ]);
+    expect(launches).toBe(1);
+    expect((automation.nextRunAt as Date).getTime()).toBeGreaterThan(
+      due.getTime(),
+    );
+    automation.status = "active";
+    pauseOnSleep = true;
+    await automationSchedulerWorkflow({ automationId: "auto1" });
+    expect(launches).toBe(1);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("unchanged complete hub save preserves the same schedule and due-time owner", async () => {
+  access = { allowed: true };
+  const due = automation.nextRunAt;
+  const response = await patch(
+    request("PATCH", {
+      ...payload,
+      name: "Updated name",
+      prompt: "Updated prompt",
+      scheduleConfig: { minute: 0, hour: 8 },
+      executionMode: "sandbox_free",
+      modelId: null,
+      reasoningEffort: null,
+      notifyEmailOn: "always",
+    }),
+    ctx,
+  );
+  expect(response.status).toBe(200);
+  expect((await response.json()).schedulerPending).toBeUndefined();
+  expect(lastEdit).not.toHaveProperty("nextRunAt");
+  expect(lastEdit).not.toHaveProperty("scheduleConfig");
+  expect(automation.nextRunAt).toBe(due);
+  expect(automation.schedulerRunId).toBe("scheduler");
+  expect(engineStarts).toBe(0);
 });

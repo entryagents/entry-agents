@@ -56,6 +56,11 @@ import { isValidTimezone } from "@/lib/automations/schedule";
 import type { ConnectedRepoItem } from "@/lib/github/repo-overview";
 import { createLatestRefresh } from "./automation-hub-refresh";
 import { useAutomationHubRefresh } from "./use-automation-hub-refresh";
+import {
+  rememberSchedulerOutcome,
+  reconcileSchedulerOutcomes,
+  scheduleNeedsRecovery,
+} from "./automation-scheduler-status";
 
 export interface AutomationScheduleConfig {
   intervalMinutes?: number;
@@ -271,6 +276,9 @@ export function AutomationsHubClient({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false);
+  const [pendingSchedulerClaims, setPendingSchedulerClaims] = useState<
+    ReadonlyMap<string, string | null>
+  >(() => new Map());
   const [deleteTarget, setDeleteTarget] = useState<SerializedAutomation | null>(
     null,
   );
@@ -373,6 +381,9 @@ export function AutomationsHubClient({
       if (!isCurrent()) return;
       if (json.access) setAccess(json.access);
       setAutomations(json.automations ?? []);
+      setPendingSchedulerClaims((prior) =>
+        reconcileSchedulerOutcomes(prior, json.automations ?? []),
+      );
       setRuns(json.recentRuns ?? []);
       setRefreshError(false);
     } catch {
@@ -450,6 +461,24 @@ export function AutomationsHubClient({
         (access.allowed || editedAutomation.status !== "active"),
       )
     : access.allowed;
+  const observeSchedulerSave = useCallback(
+    (result: {
+      automation?: SerializedAutomation;
+      schedulerPending?: boolean;
+    }) => {
+      const automation = result.automation;
+      if (!automation?.id) return;
+      setAutomations((prior) =>
+        prior.some((item) => item.id === automation.id)
+          ? prior.map((item) => (item.id === automation.id ? automation : item))
+          : [automation, ...prior],
+      );
+      setPendingSchedulerClaims((prior) =>
+        rememberSchedulerOutcome(prior, automation, result.schedulerPending),
+      );
+    },
+    [],
+  );
   const handleSave = useCallback(async () => {
     if (!saveAllowed || saving) return;
     setSaving(true);
@@ -505,10 +534,15 @@ export function AutomationsHubClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        automation?: SerializedAutomation;
+        schedulerPending?: boolean;
+      };
       if (!res.ok) {
         throw new Error(json.error ?? `Failed to save (HTTP ${res.status})`);
       }
+      observeSchedulerSave(json);
       setDialogOpen(false);
       await reload();
     } catch (err) {
@@ -518,7 +552,7 @@ export function AutomationsHubClient({
     } finally {
       setSaving(false);
     }
-  }, [editingId, form, reload, saveAllowed, saving]);
+  }, [editingId, form, observeSchedulerSave, reload, saveAllowed, saving]);
 
   const handleTogglePause = useCallback(
     async (a: SerializedAutomation) => {
@@ -531,7 +565,13 @@ export function AutomationsHubClient({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: nextStatus }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          automation?: SerializedAutomation;
+          schedulerPending?: boolean;
+        };
+        if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+        observeSchedulerSave(json);
         await reload();
       } catch (err) {
         setErrorBanner(
@@ -541,7 +581,7 @@ export function AutomationsHubClient({
         setBusyId(null);
       }
     },
-    [reload],
+    [observeSchedulerSave, reload],
   );
 
   const handleRunNow = useCallback(
@@ -809,6 +849,10 @@ export function AutomationsHubClient({
                       run.automationId === a.id &&
                       (run.status === "queued" || run.status === "running"),
                   );
+                  const needsRecovery = scheduleNeedsRecovery(
+                    a,
+                    pendingSchedulerClaims,
+                  );
                   const actions = automationRowActions({
                     allowed: access.allowed,
                     status: a.status,
@@ -825,7 +869,21 @@ export function AutomationsHubClient({
                           <h2 className="max-w-full min-w-0 break-words text-sm font-medium text-foreground">
                             {a.name}
                           </h2>
-                          <ManagedRunStatus status={a.status} />
+                          {needsRecovery ? (
+                            <span
+                              role="status"
+                              title="Schedule saved, but its runner is unconfirmed. Scheduled runs may not start."
+                              className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                              />
+                              Schedule needs recovery
+                            </span>
+                          ) : (
+                            <ManagedRunStatus status={a.status} />
+                          )}
                         </div>
                         {a.description ? (
                           <p className="line-clamp-2 break-words text-xs text-muted-foreground">
@@ -840,7 +898,9 @@ export function AutomationsHubClient({
                             />
                             {formatScheduleLabel(a)}
                           </span>
-                          {a.status === "active" && a.nextRunAt ? (
+                          {a.status === "active" &&
+                          !needsRecovery &&
+                          a.nextRunAt ? (
                             <span className="tabular-nums">
                               Next {formatRelative(a.nextRunAt)}
                             </span>

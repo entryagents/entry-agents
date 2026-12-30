@@ -20,13 +20,44 @@ const run = mock((_id: string) => ({
   },
   cancel,
 }));
-const cancel = mock(async () => {});
-const start = mock(async () => ({ runId: "new" }));
-const write = mock(async () => current);
+let cancelTerminal = true;
+const cancel = mock(async () => {
+  if (cancelTerminal) status = "cancelled";
+});
+let startMode: "ack" | "lost" | "early" | "replaced" = "ack";
+const start = mock(
+  async (_workflow: unknown, args: { launchClaim: string }[]) => {
+    if (startMode === "early") {
+      expect(current?.schedulerRunId).toBe(args[0]?.launchClaim);
+      current = { ...current, schedulerRunId: "new" };
+    }
+    if (startMode === "replaced")
+      current = { ...current, schedulerRunId: "other" };
+    if (startMode === "lost")
+      throw new Error("ambiguous start acknowledgement");
+    return { runId: "new" };
+  },
+);
+const write = mock(
+  async (
+    _id: string,
+    expected: Record<string, unknown>,
+    patch: Record<string, unknown>,
+  ) => {
+    if (
+      !current ||
+      current.status !== "active" ||
+      current.schedulerRunId !== expected.schedulerRunId
+    )
+      return undefined;
+    current = { ...current, ...patch };
+    return current;
+  },
+);
 mock.module("workflow/api", () => ({ getRun: run, start }));
 mock.module("@/lib/db/automations", () => ({
   getAutomationById: read,
-  updateAutomation: write,
+  compareAndSetAutomationScheduler: write,
 }));
 mock.module("@/lib/billing/managed-feature-access-server", () => ({
   getUserManagedFeatureAccess: async () => ({ allowed: true }),
@@ -43,6 +74,8 @@ beforeEach(() => {
   status = "running";
   statusError = null;
   changed = undefined;
+  startMode = "ack";
+  cancelTerminal = true;
   for (const m of [read, run, cancel, start, write]) m.mockClear();
 });
 const cases: [string, SchedulerRecoveryState][] = [
@@ -94,5 +127,66 @@ test("intentional initial start without existing claim is unchanged", async () =
   current = { ...owner, schedulerRunId: null };
   expect(await ensureAutomationSchedulerRunning("auto1")).toBe("new");
   expect(start).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledTimes(2);
+});
+
+test("concurrent explicit restarts nominate only one new scheduler", async () => {
+  const results = await Promise.all([
+    ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+    ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ]);
+  expect(results.filter((id) => id === "new")).toHaveLength(1);
+  expect(results.filter((id) => id === null)).toHaveLength(1);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(cancel.mock.calls.length).toBeGreaterThanOrEqual(1);
+  expect(current?.schedulerRunId).toBe("new");
+});
+
+test("unknown start acknowledgement retains pending claim without repeated start", async () => {
+  startMode = "lost";
+  await expect(
+    ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).rejects.toThrow("ambiguous");
+  const claim = current?.schedulerRunId;
+  expect(
+    typeof claim === "string" && claim.startsWith("pending-scheduler:"),
+  ).toBe(true);
+  expect(
+    await ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).toBeNull();
+  expect(await observeAutomationSchedulerForRecovery("auto1")).toBe("unknown");
+  expect(current?.schedulerRunId).toBe(claim);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+test("worker can adopt nomination before caller receives ACK", async () => {
+  startMode = "early";
+  expect(
+    await ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).toBe("new");
   expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("late ACK cannot displace an unrelated current owner", async () => {
+  startMode = "replaced";
+  expect(
+    await ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).toBeNull();
+  expect(current?.schedulerRunId).toBe("other");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("explicit restart holds unknown or still-live prior scheduler without overwrite", async () => {
+  cancelTerminal = false;
+  expect(
+    await ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).toBeNull();
+  expect(current?.schedulerRunId).toBe("legacy");
+  expect(start).not.toHaveBeenCalled();
+  statusError = new Error("unknown prior");
+  expect(
+    await ensureAutomationSchedulerRunning("auto1", { forceRestart: true }),
+  ).toBeNull();
+  expect(current?.schedulerRunId).toBe("legacy");
+  expect(write).not.toHaveBeenCalled();
 });

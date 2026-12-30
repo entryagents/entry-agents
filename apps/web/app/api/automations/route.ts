@@ -6,6 +6,7 @@ import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-co
 import { computeNextRunAt, validateSchedule } from "@/lib/automations/schedule";
 import {
   createAutomation,
+  getAutomationById,
   listAutomationsByUserId,
   listRecentAutomationRunsByUser,
 } from "@/lib/db/automations";
@@ -104,9 +105,16 @@ export async function POST(req: Request) {
     nextRunAt,
   });
 
-  await ensureAutomationSchedulerRunning(automation.id).catch((err) => {
+  const schedulerRunId = await ensureAutomationSchedulerRunning(
+    automation.id,
+  ).catch((err) => {
     console.warn("[api/automations] Scheduler kick warning:", err);
+    return null;
   });
 
-  return Response.json({ automation }, { status: 201 });
+  const current = await getAutomationById(automation.id).catch(() => undefined);
+  return Response.json(
+    { automation: current ?? automation, schedulerPending: !schedulerRunId },
+    { status: 201 },
+  );
 }
