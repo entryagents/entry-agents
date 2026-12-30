@@ -5142,7 +5142,7 @@ export async function runAgentWorkflow(options: Options) {
     };
     const usageVerificationNotice =
       explicitStopCause === "usage_unverified"
-        ? "The model did not report complete usage. Saved progress is available; the recorded cost is a lower bound."
+        ? "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound."
         : undefined;
     const isManagedAutomatedRun = Boolean(
       options.automationRunId || options.prReviewRunId,
@@ -5252,6 +5252,7 @@ export async function runAgentWorkflow(options: Options) {
         metadata: {
           ...pendingAssistantResponse.metadata,
           turnError: usageVerificationNotice,
+          usageCostUnverified: true,
         },
       };
     }
@@ -5936,7 +5937,7 @@ export async function runAgentWorkflow(options: Options) {
                       errorMessage:
                         setupBlockedReason ??
                         (terminalStopCause === "usage_unverified"
-                          ? "The model did not report complete usage; verification required."
+                          ? "The model’s complete usage cost could not be verified."
                           : undefined) ??
                         managedMissingTerminalNotice ??
                         (invalidReviewSubmission
@@ -6412,6 +6413,8 @@ const runAgentStep = async (
     WebAgentUIMessage["parts"][number]
   >();
   let requiredUsageUnverified = false;
+  const validRequiredUsage = (tokens: number | undefined) =>
+    typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens >= 0;
   let lastStepUsage: LanguageModelUsage | undefined;
   let lastStepCost: number | undefined;
   let stepFinishReasons: WebAgentStepFinishMetadata[] = [];
@@ -8129,6 +8132,9 @@ const runAgentStep = async (
               ...(lastStepUsage ? { lastStepUsage } : {}),
               ...(totalMessageCost !== undefined ? { totalMessageCost } : {}),
               ...(lastStepCost !== undefined ? { lastStepCost } : {}),
+              ...(requiredUsageUnverified
+                ? { usageCostUnverified: true as const }
+                : {}),
               ...(liveStepBreakdown.length > 0
                 ? { stepBreakdown: liveStepBreakdown }
                 : {}),
@@ -8346,10 +8352,6 @@ const runAgentStep = async (
                 streamPart.providerMetadata,
               );
               lastStepUsage = enrichedStepUsage;
-              const validRequiredUsage = (tokens: number | undefined) =>
-                typeof tokens === "number" &&
-                Number.isSafeInteger(tokens) &&
-                tokens >= 0;
               if (
                 streamPart.finishReason !== "error" &&
                 (!validRequiredUsage(enrichedStepUsage?.inputTokens) ||
@@ -8401,6 +8403,17 @@ const runAgentStep = async (
                 enrichedStepUsage,
                 modelCostCatalog,
               );
+              if (
+                streamPart.finishReason !== "error" &&
+                stepCost === undefined
+              ) {
+                requiredUsageUnverified = true;
+                console.warn("[workflow] Model usage cost unverified", {
+                  workflowRunId,
+                  stepNumber,
+                  modelId,
+                });
+              }
               if (stepCost !== undefined) {
                 const residualCostUsd = Math.max(
                   0,
@@ -8461,6 +8474,12 @@ const runAgentStep = async (
                   rawFinishReason: streamPart.rawFinishReason,
                   usage: enrichedStepUsage,
                   cost: stepCost,
+                  ...(streamPart.finishReason !== "error" &&
+                  (stepCost === undefined ||
+                    !validRequiredUsage(enrichedStepUsage?.inputTokens) ||
+                    !validRequiredUsage(enrichedStepUsage?.outputTokens))
+                    ? { usageCostUnverified: true as const }
+                    : {}),
                   toolCallNames:
                     liveStepToolCalls.length > 0
                       ? [...liveStepToolCalls]
@@ -8500,6 +8519,9 @@ const runAgentStep = async (
                 lastStepCost,
                 totalMessageCost,
                 stepBreakdown: liveStepBreakdown,
+                ...(requiredUsageUnverified
+                  ? { usageCostUnverified: true as const }
+                  : {}),
                 tps: liveTurnSpeed.decodeTokPerSec,
                 ...(liveTurnSpeed.firstStepTtftMs !== null
                   ? { ttftMs: liveTurnSpeed.firstStepTtftMs }
@@ -8966,13 +8988,37 @@ const runAgentStep = async (
       };
     }
 
-    const stepsCost = steps.reduce<number | undefined>((sum, step) => {
-      const cost = estimateStepCost(
+    const resolvedStepCost = (step: (typeof steps)[number]) => {
+      const live = liveStepBreakdown.find(
+        (b) =>
+          b.stepNumber === existingStepBreakdown.length + step.stepNumber + 1,
+      );
+      if (live?.usageCostUnverified) return live.cost;
+      return estimateStepCost(
         step.providerMetadata,
         modelId,
         step.usage,
         modelCostCatalog,
       );
+    };
+    const stepsCost = steps.reduce<number | undefined>((sum, step) => {
+      const cost = resolvedStepCost(step);
+      // Resolved SDK receipts are also authoritative observations when a
+      // finish-step UI part was not delivered. Apply the same stop fence.
+      if (
+        step.finishReason !== "error" &&
+        !requiredUsageUnverified &&
+        (cost === undefined ||
+          !validRequiredUsage(step.usage?.inputTokens) ||
+          !validRequiredUsage(step.usage?.outputTokens))
+      ) {
+        requiredUsageUnverified = true;
+        console.warn("[workflow] Resolved model usage cost unverified", {
+          workflowRunId,
+          stepNumber,
+          modelId,
+        });
+      }
       if (cost === undefined) {
         return sum;
       }
@@ -9009,12 +9055,14 @@ const runAgentStep = async (
         rawFinishReason: step.rawFinishReason,
         usage: step.usage,
         ...(gatewayRouteEvidence ? { gatewayRouteEvidence } : {}),
-        cost: estimateStepCost(
-          step.providerMetadata,
-          modelId,
-          step.usage,
-          modelCostCatalog,
-        ),
+        cost: resolvedStepCost(step),
+        ...(liveStep?.usageCostUnverified ||
+        (step.finishReason !== "error" &&
+          (resolvedStepCost(step) === undefined ||
+            !validRequiredUsage(step.usage?.inputTokens) ||
+            !validRequiredUsage(step.usage?.outputTokens)))
+          ? { usageCostUnverified: true as const }
+          : {}),
         toolCallNames: step.toolCallNames ?? liveStep?.toolCallNames,
         ...(liveStep?.tps !== undefined ? { tps: liveStep.tps } : {}),
         ...(liveStep?.ttftMs !== undefined ? { ttftMs: liveStep.ttftMs } : {}),
@@ -9036,6 +9084,9 @@ const runAgentStep = async (
       metadata: {
         ...responseMessage.metadata,
         stepBreakdown,
+        ...(requiredUsageUnverified
+          ? { usageCostUnverified: true as const }
+          : {}),
         ...(finalTurnSpeed.decodeTokPerSec !== null
           ? { tps: finalTurnSpeed.decodeTokPerSec }
           : finalTurnSpeed.firstStepTtftMs !== null
@@ -9476,6 +9527,9 @@ const runAgentStep = async (
             ...(lastStepUsage ? { lastStepUsage } : {}),
             ...(totalMessageCost !== undefined ? { totalMessageCost } : {}),
             ...(lastStepCost !== undefined ? { lastStepCost } : {}),
+            ...(requiredUsageUnverified
+              ? { usageCostUnverified: true as const }
+              : {}),
           },
         };
         if (stepSecretRedactor?.hasSecrets()) {

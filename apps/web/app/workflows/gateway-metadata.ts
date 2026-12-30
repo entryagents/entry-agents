@@ -84,7 +84,14 @@ export function estimateStepCost(
     | undefined,
   catalog: CatalogCostEntry[],
 ): number | undefined {
-  if (!usage) {
+  const validTokens = (tokens: number | undefined) =>
+    tokens === undefined || (Number.isSafeInteger(tokens) && tokens >= 0);
+  if (
+    !usage ||
+    (usage.inputTokens === undefined && usage.outputTokens === undefined) ||
+    !validTokens(usage.inputTokens) ||
+    !validTokens(usage.outputTokens)
+  ) {
     return undefined;
   }
 
@@ -95,12 +102,38 @@ export function estimateStepCost(
   if (!model?.cost) {
     return undefined;
   }
+  // An invalid configured token rate is not a free model or a verified
+  // lower bound. Reject invalid base/context-tier rates before arithmetic.
+  const validRates = (rates: object) =>
+    Object.entries(rates).every(
+      ([key, value]) =>
+        !/^(input|output|cache_read|cache_write(?:_5m|_1h|_30m|_12h)?)$/.test(
+          key,
+        ) ||
+        value === undefined ||
+        (typeof value === "number" && Number.isFinite(value) && value >= 0),
+    );
+  if (
+    !validRates(model.cost) ||
+    Object.entries(model.cost).some(
+      ([key, value]) =>
+        /^context_over_\d+k$/i.test(key) &&
+        value !== undefined &&
+        (!value || typeof value !== "object" || !validRates(value)),
+    )
+  )
+    return undefined;
 
   const cachedInputTokens =
     usage.inputTokenDetails?.cacheReadTokens ?? usage.cachedInputTokens ?? 0;
   const cacheWriteInputTokens = usage.inputTokenDetails?.cacheWriteTokens ?? 0;
 
-  return estimateModelUsageCost(
+  if (!validTokens(cachedInputTokens) || !validTokens(cacheWriteInputTokens))
+    return undefined;
+
+  // A single missing total retains the existing known-token lower bound;
+  // both missing totals never manufacture a reported zero.
+  const estimate = estimateModelUsageCost(
     {
       inputTokens: usage.inputTokens ?? 0,
       cachedInputTokens,
@@ -114,4 +147,9 @@ export function estimateStepCost(
     },
     model.cost,
   );
+  return typeof estimate === "number" &&
+    Number.isFinite(estimate) &&
+    estimate >= 0
+    ? estimate
+    : undefined;
 }

@@ -1034,7 +1034,18 @@ beforeEach(() => {
   agentFinishReason = "stop";
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
-  mockModelCostCatalog = [];
+  // Unrelated workflow fixtures use explicitly zero-rated synthetic models.
+  // Tests of absent/invalid pricing override this catalog.
+  mockModelCostCatalog = [
+    "gpt-4",
+    "openai/gpt-5.4",
+    "anthropic/claude-opus-4.6",
+  ].map((id) => ({
+    id,
+    name: "Synthetic fixture",
+    modelType: "language",
+    cost: { input: 0, output: 0 },
+  }));
   mockAvailableLanguageModels = defaultMockAvailableLanguageModels;
   agentResponseMessages = [
     { role: "assistant", content: [{ type: "text", text: "Hello!" }] },
@@ -2071,6 +2082,9 @@ describe("runAgentWorkflow", () => {
       ["missing-input", undefined, 5, 0.00001],
       ["missing-output", 10000, undefined, 0.01],
       ["missing-both", undefined, undefined, 0],
+      ["known-zero", 0, 0, 0],
+      ["unpriced", 10000, 5, 0],
+      ["invalid-price", 10000, 5, 0],
     ] as const
   ).forEach(([name, input, output, cost]) => {
     test(`required normalized usage ${name}`, async () => {
@@ -2079,7 +2093,12 @@ describe("runAgentWorkflow", () => {
           id: "gpt-4",
           name: "Synthetic",
           modelType: "language",
-          cost: { input: 1, output: 2 },
+          cost:
+            name === "unpriced"
+              ? undefined
+              : name === "invalid-price"
+                ? { input: -1, output: 2 }
+                : { input: 1, output: 2 },
         },
       ];
       let providerCalls = 0;
@@ -2138,7 +2157,49 @@ describe("runAgentWorkflow", () => {
           text: "Visible verified result",
         }),
       );
-      if (input === undefined || output === undefined) {
+      if (
+        name === "missing-both" ||
+        name === "unpriced" ||
+        name === "invalid-price"
+      ) {
+        expect(final.metadata?.usageCostUnverified).toBe(true);
+        expect(final.metadata?.stepBreakdown?.at(-1)?.usageCostUnverified).toBe(
+          true,
+        );
+        expect(spies.persistAssistantMessageInternal).toHaveBeenCalledWith(
+          "chat-1",
+          expect.objectContaining({
+            metadata: expect.objectContaining({ usageCostUnverified: true }),
+          }),
+          "wrun_test-123",
+        );
+        expect(
+          writtenChunks.some(
+            (chunk) =>
+              chunk.type === "message-metadata" &&
+              (
+                chunk.messageMetadata as
+                  | { usageCostUnverified?: boolean }
+                  | undefined
+              )?.usageCostUnverified === true,
+          ),
+        ).toBe(true);
+        expect(final.metadata?.stepBreakdown?.at(-1)?.cost).toBeUndefined();
+        expect(final.metadata?.lastStepCost).toBeUndefined();
+        expect(final.metadata?.totalMessageCost).toBeUndefined();
+        expect(meteredDebits).not.toHaveBeenCalled();
+      }
+      if (name === "known-zero") {
+        expect(final.metadata?.usageCostUnverified).toBeUndefined();
+        expect(final.metadata?.stepBreakdown?.at(-1)?.cost).toBe(0);
+        expect(final.metadata?.lastStepCost).toBe(0);
+      }
+      if (
+        input === undefined ||
+        output === undefined ||
+        name === "unpriced" ||
+        name === "invalid-price"
+      ) {
         const notice = final.metadata?.turnError;
         expect(notice).toContain("lower bound");
         expect(spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3]).toBe(
@@ -2173,140 +2234,162 @@ describe("runAgentWorkflow", () => {
     });
   });
 
-  (["interactive", "review", "automation"] as const).forEach((kind) => {
-    test(`required usage tool checkpoint ${kind}`, async () => {
-      mockModelCostCatalog = [
-        {
-          id: "gpt-4",
-          name: "Synthetic",
-          modelType: "language",
-          cost: { input: 1, output: 2 },
-        },
-      ];
-      let providerCalls = 0;
-      let toolCalls = 0;
-      const input = undefined;
-      const output = 5;
-      const cost = 0.00001;
-      const model = new MockLanguageModelV3({
-        modelId: "gpt-4",
-        doStream: async () => {
-          providerCalls++;
-          return {
-            stream: simulateReadableStream({
-              initialDelayInMs: null,
-              chunkDelayInMs: null,
-              chunks: [
-                { type: "stream-start", warnings: [] },
-                { type: "text-start", id: "result" },
-                {
-                  type: "text-delta",
-                  id: "result",
-                  delta: "Visible verified result",
-                },
-                { type: "text-end", id: "result" },
-                {
-                  type: "tool-call",
-                  toolCallId: "required-fixture-call",
-                  toolName: "fixture_tool",
-                  input: "{}",
-                },
-                {
-                  type: "finish",
-                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
-                  usage: {
-                    inputTokens: {
-                      total: input,
-                      noCache: input,
-                      cacheRead: 0,
-                      cacheWrite: undefined,
-                    },
-                    outputTokens: { total: output, text: output, reasoning: 0 },
+  (["interactive", "review", "automation"] as const)
+    .flatMap((kind) =>
+      (["missing-input", "unpriced", "invalid-price"] as const).map(
+        (condition) => ({ kind, condition }),
+      ),
+    )
+    .forEach(({ kind, condition }) => {
+      test(`required usage tool checkpoint ${kind} ${condition}`, async () => {
+        mockModelCostCatalog = [
+          {
+            id: "gpt-4",
+            name: "Synthetic",
+            modelType: "language",
+            cost:
+              condition === "unpriced"
+                ? undefined
+                : condition === "invalid-price"
+                  ? { input: -1, output: 2 }
+                  : { input: 1, output: 2 },
+          },
+        ];
+        let providerCalls = 0;
+        let toolCalls = 0;
+        const input = condition === "missing-input" ? undefined : 10000;
+        const output = 5;
+        const cost = condition === "missing-input" ? 0.00001 : 0;
+        const model = new MockLanguageModelV3({
+          modelId: "gpt-4",
+          doStream: async () => {
+            providerCalls++;
+            return {
+              stream: simulateReadableStream({
+                initialDelayInMs: null,
+                chunkDelayInMs: null,
+                chunks: [
+                  { type: "stream-start", warnings: [] },
+                  { type: "text-start", id: "result" },
+                  {
+                    type: "text-delta",
+                    id: "result",
+                    delta: "Visible verified result",
                   },
-                },
-              ],
-            }),
-          };
-        },
-      });
-      sdkStreamFixture = () =>
-        realAiModule.streamText({
-          model,
-          prompt: "Synthetic required usage",
-          stopWhen: realAiModule.stepCountIs(1),
-          tools: {
-            fixture_tool: realAiModule.tool({
-              inputSchema: z.object({}),
-              execute: async () => {
-                toolCalls++;
-                return { ok: true };
-              },
-            }),
+                  { type: "text-end", id: "result" },
+                  {
+                    type: "tool-call",
+                    toolCallId: "required-fixture-call",
+                    toolName: "fixture_tool",
+                    input: "{}",
+                  },
+                  {
+                    type: "finish",
+                    finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                    usage: {
+                      inputTokens: {
+                        total: input,
+                        noCache: input,
+                        cacheRead: 0,
+                        cacheWrite: undefined,
+                      },
+                      outputTokens: {
+                        total: output,
+                        text: output,
+                        reasoning: 0,
+                      },
+                    },
+                  },
+                ],
+              }),
+            };
           },
         });
-      await runAgentWorkflow(
-        makeOptions(
-          kind === "review"
-            ? { prReviewRunId: "review-test", unattended: true, maxSteps: 10 }
-            : kind === "automation"
-              ? {
-                  automationRunId: "run-test",
-                  automationId: "auto-test",
-                  unattended: true,
-                  maxSteps: 10,
-                }
-              : { maxSteps: 10 },
-        ),
-      );
-      expect(toolCalls).toBe(1);
-      expect(providerCalls).toBe(1);
-      expect(
-        meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
-      ).toBeCloseTo(cost, 8);
-      const final = spies.persistFinalAssistantMessage.mock.calls.at(
-        -1,
-      )?.[1] as WebAgentUIMessage;
-      expect(final.parts).toContainEqual(
-        expect.objectContaining({
-          type: "text",
-          text: "Visible verified result",
-        }),
-      );
-      if (input === undefined || output === undefined) {
-        const notice = final.metadata?.turnError;
-        expect(notice).toContain("lower bound");
-        expect(spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3]).toBe(
-          "failed",
+        sdkStreamFixture = () =>
+          realAiModule.streamText({
+            model,
+            prompt: "Synthetic required usage",
+            stopWhen: realAiModule.stepCountIs(1),
+            tools: {
+              fixture_tool: realAiModule.tool({
+                inputSchema: z.object({}),
+                execute: async () => {
+                  toolCalls++;
+                  return { ok: true };
+                },
+              }),
+            },
+          });
+        await runAgentWorkflow(
+          makeOptions(
+            kind === "review"
+              ? { prReviewRunId: "review-test", unattended: true, maxSteps: 10 }
+              : kind === "automation"
+                ? {
+                    automationRunId: "run-test",
+                    automationId: "auto-test",
+                    unattended: true,
+                    maxSteps: 10,
+                  }
+                : { maxSteps: 10 },
+          ),
         );
-        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
-          "session-1",
-          "failed",
-          expect.objectContaining({ finishReason: "usage_unverified" }),
-          notice,
-        );
-        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
-        expect(usage.at(-1)?.[5]).toMatchObject({
-          status: "failed",
-          errorMessage: notice,
-        });
-        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
-        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
-      } else expect(final.metadata?.turnError).toBeUndefined();
-      expect(final.parts).toContainEqual(
-        expect.objectContaining({
-          type: "tool-fixture_tool",
-          state: "output-available",
-        }),
-      );
-      if (kind !== "interactive")
-        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+        expect(toolCalls).toBe(1);
+        expect(providerCalls).toBe(1);
+        expect(
+          meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
+        ).toBeCloseTo(cost, 8);
+        const final = spies.persistFinalAssistantMessage.mock.calls.at(
+          -1,
+        )?.[1] as WebAgentUIMessage;
+        expect(final.parts).toContainEqual(
           expect.objectContaining({
-            workflowStatus: "failed",
-            assistantText: "",
+            type: "text",
+            text: "Visible verified result",
           }),
         );
+        if (condition !== "missing-input") {
+          expect(final.metadata?.stepBreakdown?.at(-1)?.cost).toBeUndefined();
+          expect(final.metadata?.totalMessageCost).toBeUndefined();
+          expect(meteredDebits).not.toHaveBeenCalled();
+        }
+        {
+          const notice = final.metadata?.turnError;
+          expect(notice).toContain("lower bound");
+          expect(
+            spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3],
+          ).toBe("failed");
+          expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+            "session-1",
+            "failed",
+            expect.objectContaining({ finishReason: "usage_unverified" }),
+            notice,
+          );
+          const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+          expect(usage.at(-1)?.[5]).toMatchObject({
+            status: "failed",
+            errorMessage: notice,
+          });
+          expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+          expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+        }
+        expect(final.parts).toContainEqual(
+          expect.objectContaining({
+            type: "tool-fixture_tool",
+            state: "output-available",
+          }),
+        );
+        if (kind !== "interactive")
+          expect(
+            spies.finalizeAutomationOrPrReviewRunStep,
+          ).toHaveBeenCalledWith(
+            expect.objectContaining({
+              workflowStatus: "failed",
+              assistantText: "",
+            }),
+          );
+      });
     });
-  });
 
   test("runtime session control reads omit unused cached diff without changing live permission or provider/tool work", async () => {
     sessionReadProbe = [];
@@ -6388,29 +6471,41 @@ describe("runAgentWorkflow", () => {
     );
   });
 
-  test("omits cost metadata when provider does not report gateway cost", async () => {
-    agentStreamParts = [
-      {
-        type: "finish-step",
-        finishReason: "stop",
-        rawFinishReason: "provider_stop",
-        usage: agentTotalUsage,
-      },
-    ];
+  [true, false].forEach((withFinishPart) => {
+    test(`omits cost metadata and stops when model pricing is unavailable (finish part ${withFinishPart})`, async () => {
+      mockModelCostCatalog = [];
+      if (withFinishPart)
+        agentStreamParts = [
+          {
+            type: "finish-step",
+            finishReason: "stop",
+            rawFinishReason: "provider_stop",
+            usage: agentTotalUsage,
+          },
+        ];
 
-    await runAgentWorkflow(makeOptions());
+      await runAgentWorkflow(makeOptions());
 
-    const persistCalls = spies.persistAssistantMessageInternal.mock
-      .calls as unknown[][];
-    const persistedMessage = persistCalls.at(-1)?.[1] as {
-      metadata?: {
-        lastStepCost?: number;
-        totalMessageCost?: number;
+      const persistCalls = spies.persistAssistantMessageInternal.mock
+        .calls as unknown[][];
+      const persistedMessage = persistCalls.at(-1)?.[1] as {
+        metadata?: {
+          lastStepCost?: number;
+          totalMessageCost?: number;
+        };
       };
-    };
 
-    expect(persistedMessage.metadata?.lastStepCost).toBeUndefined();
-    expect(persistedMessage.metadata?.totalMessageCost).toBeUndefined();
+      expect(persistedMessage.metadata?.lastStepCost).toBeUndefined();
+      expect(persistedMessage.metadata?.totalMessageCost).toBeUndefined();
+      expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+        "session-1",
+        "failed",
+        expect.objectContaining({ finishReason: "usage_unverified" }),
+        expect.any(String),
+      );
+      expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    });
   });
 
   test("refreshes lifecycle activity before clearing the active stream", async () => {

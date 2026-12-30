@@ -78,11 +78,21 @@ export function mergePreservingLocalWork(
         localCost >= 0
           ? localCost
           : undefined;
-      const preferredTotalCost =
-        validServerCost !== undefined &&
-        (validLocalCost === undefined || validServerCost >= validLocalCost)
-          ? validServerCost
-          : validLocalCost;
+      // The unresolved flag and recorded lower bound are one observation.
+      // Do not take a larger stale/local estimate for an unresolved receipt.
+      const serverCostUnverified =
+        serverMsg.metadata?.usageCostUnverified === true;
+      const localCostUnverified =
+        localMsg.metadata?.usageCostUnverified === true;
+      const preferredTotalCost = serverCostUnverified
+        ? validServerCost
+        : localCostUnverified
+          ? validLocalCost
+          : validServerCost !== undefined &&
+              (validLocalCost === undefined ||
+                validServerCost >= validLocalCost)
+            ? validServerCost
+            : validLocalCost;
 
       const serverSteps = serverMsg.metadata?.stepBreakdown;
       const localSteps = localMsg.metadata?.stepBreakdown;
@@ -135,6 +145,9 @@ export function mergePreservingLocalWork(
               modelId:
                 serverMsg.metadata?.modelId ?? localMsg.metadata?.modelId,
               totalMessageCost: preferredTotalCost,
+              ...(serverCostUnverified || localCostUnverified
+                ? { usageCostUnverified: true as const }
+                : {}),
               totalMessageUsage: preferredTotalUsage,
               lastStepUsage:
                 serverMsg.metadata?.lastStepUsage ??
