@@ -88,3 +88,34 @@ function readToolParts(
     ? content.filter((part) => readObjectField(part, "type") === contentType)
     : undefined;
 }
+
+/** Opaque versioned observations from the operator-managed Gateway only.
+ * They identify the committed route, not vendor checkpoint, cache reuse,
+ * task quality or successful billing. Never retain the response header map. */
+export type GatewayRouteEvidence = {
+  routeIdentity: string;
+  revision: string;
+  tariffIdentity: string;
+};
+
+export function readManagedGatewayRouteEvidence(
+  headers: Record<string, string> | undefined,
+  managedGateway: boolean,
+): GatewayRouteEvidence | undefined {
+  if (!managedGateway || !headers) return undefined;
+  const routeIdentity = headers["x-gateway-route-identity"];
+  const revision = headers["x-gateway-route-revision"];
+  const tariffIdentity = headers["x-gateway-tariff-identity"];
+  const valid = (value: unknown, prefix: string): value is string =>
+    typeof value === "string" &&
+    value.length === prefix.length + 64 &&
+    value.startsWith(prefix) &&
+    /^[a-f0-9]{64}$/.test(value.slice(prefix.length));
+  if (
+    !valid(routeIdentity, "gre1_route_") ||
+    !valid(revision, "gre1_rev_") ||
+    !valid(tariffIdentity, "gre1_tariff_")
+  )
+    return undefined;
+  return { routeIdentity, revision, tariffIdentity };
+}
