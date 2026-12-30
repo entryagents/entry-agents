@@ -6682,6 +6682,311 @@ describe("runAgentWorkflow", () => {
     expect(persisted.metadata?.totalMessageCost).toBeCloseTo(0.005, 10);
   });
 
+  test.each([
+    "normal",
+    "recoverable",
+    "transient",
+    "managed",
+    "subagent",
+    "sibling",
+    "cancelled",
+    "sibling-stop",
+    "sibling-superseded",
+    "sibling-owner-lost",
+  ] as const)("unconfirmed debit containment: %s", async (scenario) => {
+    testModelDealsConfig.deals = [
+      {
+        modelId: "gpt-4",
+        label: "Fixture model",
+        category: "frontier",
+        byPlan: {},
+        defaultRule: {
+          enabled: true,
+          stretchMultiplier: 1,
+          creditValueMultiplier: 0.5,
+        },
+      },
+    ];
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Fixture",
+        modelType: "language",
+        cost: { input: 100, output: 300 },
+      },
+    ];
+    const recoverable = scenario === "recoverable";
+    const transient = scenario === "transient";
+    const managed = scenario === "managed";
+    const lateStop = scenario === "sibling-stop";
+    const superseded = scenario === "sibling-superseded";
+    const ownerLost = scenario === "sibling-owner-lost";
+    const sibling =
+      scenario === "sibling" || lateStop || superseded || ownerLost;
+    const cancelled = scenario === "cancelled";
+    const shouldAbort = cancelled || lateStop || superseded;
+    const subagent = scenario === "subagent" || sibling;
+    if (recoverable) {
+      agentFinishReason = "stop";
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+      agentAssistantParts = [];
+      agentResponseMessages = [];
+    } else {
+      agentFinishReason = "tool-calls";
+      agentStreamParts = [
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          rawFinishReason: "provider_tool_use",
+          usage: agentTotalUsage,
+        },
+      ];
+      agentAssistantParts = [{ type: "text", text: "Saved work." }];
+      agentResponseMessages = [{ role: "assistant", content: "Saved work." }];
+    }
+    agentResponse = { messages: agentResponseMessages };
+    const { compactAndCheckpointStep } = await import("./chat-compaction");
+    const compaction = compactAndCheckpointStep as unknown as ReturnType<
+      typeof mock
+    >;
+    let compactionsAtDispatch = 0;
+    onAgentAttempt = (attempt) => {
+      if (attempt === 1) {
+        compactionsAtDispatch = compaction.mock.calls.length;
+        if (cancelled) {
+          runStatus = "cancelled";
+          testChatRecord.status = "cancelled";
+        }
+        if (subagent) {
+          const guard = agentStreamOptions.at(-1)?.billingGuard as {
+            noteSubagentStepUsage(
+              modelId: string,
+              usage: typeof agentTotalUsage,
+              stepId: string,
+            ): void;
+          };
+          guard.noteSubagentStepUsage(
+            "gpt-4",
+            agentTotalUsage,
+            "fixture-task:1",
+          );
+        }
+        return;
+      }
+      if (attempt !== 2) return;
+      agentFinishReason = "stop";
+      agentRawFinishReason = "stop";
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: "Synthetic follow-up" },
+      ];
+      agentResponseMessages = [
+        { role: "assistant", content: "Synthetic follow-up" },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "next" },
+        { type: "text-delta", id: "next", delta: "Synthetic follow-up" },
+        { type: "text-end", id: "next" },
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+    };
+    const normalDebit = meteredDebits.getMockImplementation()!;
+    let debitInvocations = 0;
+    let releaseSibling!: () => void;
+    let markSiblingStarted!: () => void;
+    const siblingGate = new Promise<void>((resolve) => {
+      releaseSibling = resolve;
+    });
+    const siblingStarted = new Promise<void>((resolve) => {
+      markSiblingStarted = resolve;
+    });
+    const perReference = new Map<string, number>();
+    const originalError = console.error;
+    const settlementDiagnostics: unknown[][] = [];
+    if (shouldAbort) {
+      console.error = (...args: unknown[]) => {
+        if (
+          String(args[0]).startsWith("[chat-workflow] Settlement unconfirmed")
+        )
+          settlementDiagnostics.push(args);
+        else originalError(...args);
+      };
+    }
+    try {
+      meteredDebits.mockImplementation(async (_owner, _usd, opts) => {
+        debitInvocations++;
+        const count = (perReference.get(opts.billingReference) ?? 0) + 1;
+        perReference.set(opts.billingReference, count);
+        if (
+          sibling &&
+          count === 4 &&
+          opts.billingReference.includes(":subagent-step:")
+        ) {
+          markSiblingStarted();
+          await siblingGate;
+          return { debitedCents: 0 };
+        }
+        // On the transient route, all three per-step attempts fail,
+        // but the existing post-step flush succeeds.
+        if (!transient || debitInvocations <= 3)
+          throw new Error("Synthetic durable debit unavailable");
+        return { debitedCents: 0 };
+      });
+      const running = runAgentWorkflow(
+        makeOptions({
+          maxSteps: 2,
+          autoCommitEnabled: !transient,
+          autoCreatePrEnabled: !transient,
+          ...(managed
+            ? {
+                unattended: true,
+                automationRunId: "automation-fixture-run",
+                automationId: "automation-fixture",
+              }
+            : {}),
+        }),
+      );
+      if (sibling) {
+        try {
+          await Promise.race([
+            siblingStarted,
+            running.then(() => {
+              throw new Error("Workflow ended before sibling flush began");
+            }),
+          ]);
+          expect(
+            await Promise.race([
+              running.then(() => "finished"),
+              new Promise<string>((resolve) =>
+                setTimeout(() => resolve("pending"), 25),
+              ),
+            ]),
+          ).toBe("pending");
+          expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
+          expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+          expect(monitorReleaseSpy).not.toHaveBeenCalled();
+          // The model has returned and the failed sibling is known; this
+          // control change arrives while the other debit is still pending.
+          if (lateStop) {
+            runStatus = "cancelled";
+            testChatRecord.status = "cancelled";
+          }
+          if (superseded) testChatRecord.activeStreamId = "wrun_successor";
+          if (ownerLost) {
+            testChatRecord.activeStreamId = null;
+            // Model the final DB owner CAS rejecting an absent ownership
+            // record even when the read-only control probe can't confirm Stop.
+            spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
+          }
+        } finally {
+          releaseSibling();
+          await running;
+        }
+      } else {
+        await running;
+      }
+      const calls = meteredDebits.mock.calls;
+      if (transient) {
+        expect(agentStreamAttempts).toBe(2);
+        expect(calls).toHaveLength(5);
+        expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+          status: "completed",
+        });
+        return;
+      }
+      expect(agentStreamAttempts).toBe(1);
+      expect(calls).toHaveLength(subagent ? 8 : 4);
+      expect(
+        calls.every(
+          (c) => c[0] === "user-1" && c[2].modelCreditQuote === "0.5",
+        ),
+      ).toBe(true);
+      expect(new Set(calls.map((c) => c[2].billingReference)).size).toBe(
+        subagent ? 2 : 1,
+      );
+      expect(sleepCalls).toHaveLength(0);
+      expect(compaction.mock.calls.length).toBe(compactionsAtDispatch);
+      expect(spies.continueAgentWorkflowSegmentStep).not.toHaveBeenCalled();
+      expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+      if (ownerLost) {
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+        expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+        return;
+      }
+      if (shouldAbort) {
+        expect(spies.finalizeAbortedChatStep).toHaveBeenCalledWith(
+          "chat-1",
+          "wrun_test-123",
+        );
+        expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
+        expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+          status: "aborted",
+        });
+        // Stop remains the primary outcome; secondary diagnostic is bounded
+        // to count/chat ID and excludes receipt payloads or raw exceptions.
+        expect(settlementDiagnostics).toEqual([
+          [
+            `[chat-workflow] Settlement unconfirmed in batch of ${sibling ? 2 : 1} deferred debit(s) in chat chat-1`,
+          ],
+        ]);
+        return;
+      }
+      // Cleanup and saved-work backup remain deliberately permitted.
+      expect(spies.backupSessionWorkspaceStep).toHaveBeenCalled();
+      expect(spies.kickSandboxLifecycleStep).toHaveBeenCalled();
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(-1);
+      expect(final?.[3]).toBe("failed");
+      expect(final?.[1]).toMatchObject({
+        metadata: expect.objectContaining({
+          turnError:
+            "Billing could not be confirmed. This run stopped; saved progress is available.",
+          totalMessageCost: subagent ? 0.005 : 0.0025,
+          totalMessageUsage: expect.objectContaining({ inputTokens: 10 }),
+        }),
+        ...(recoverable
+          ? {}
+          : {
+              parts: expect.arrayContaining([
+                { type: "text", text: "Saved work." },
+              ]),
+            }),
+      });
+      expect(spies.recordWorkflowUsage.mock.calls.at(-1)?.[5]).toMatchObject({
+        status: "failed",
+      });
+      expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+        expect.any(String),
+        "failed",
+        expect.objectContaining({ finishReason: "settlement_unconfirmed" }),
+        "Billing could not be confirmed. This run stopped; saved progress is available.",
+      );
+      if (managed) {
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+            errorMessage:
+              "Billing could not be confirmed. This run stopped; saved progress is available.",
+          }),
+        );
+      }
+    } finally {
+      releaseSibling();
+      console.error = originalError;
+      meteredDebits.mockImplementation(normalDebit);
+    }
+  });
+
   test("preserves previously accumulated catalog cost when resuming an assistant message", async () => {
     const existingTotalMessageCost = 0.0025;
     const resumedStepCost = 0.001;
