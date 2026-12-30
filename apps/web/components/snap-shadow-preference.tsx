@@ -120,8 +120,8 @@ export function SnapShadowPreference() {
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
           Shares task hints and coarse usage bands with Snap. No raw chat,
-          customer charge, model routing change or training. Request and result
-          expire after 30 days.
+          customer charge or model routing change. Separate consent controls
+          ATLAS export. Request and result expire after 30 days.
         </p>
         {data.enabled && !data.previewAvailable && (
           <p className="text-xs text-muted-foreground">

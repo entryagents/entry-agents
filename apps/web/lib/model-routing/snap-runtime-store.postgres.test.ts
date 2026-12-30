@@ -99,7 +99,7 @@ test.skipIf(!port || port > 65535)(
       sql = postgres({ ...opts, database });
       for (const file of (await readdir(migrations))
         .filter(
-          (n) => /^[0-9]{4}_.*[.]sql$/.test(n) && Number(n.slice(0, 4)) <= 113,
+          (n) => /^[0-9]{4}_.*[.]sql$/.test(n) && Number(n.slice(0, 4)) <= 114,
         )
         .sort()) {
         for (const statement of (
@@ -120,6 +120,11 @@ test.skipIf(!port || port > 65535)(
         settleSnapRuntimeDispatch,
         pruneExpiredSnapPilotData,
       } = await import("./snap-runtime-store");
+      const {
+        getOwnSnapTrainingStatus,
+        setOwnSnapTrainingConsent,
+        exportOwnSnapTrainingPage,
+      } = await import("./snap-training-store");
       const { runSnapRuntimeShadow } = await import("./snap-runtime-service");
       const client = sql;
       for (const id of ["owner", "other"]) {
@@ -244,16 +249,20 @@ test.skipIf(!port || port > 65535)(
       });
       expect(posts).toBe(0);
       process.env.ENTRY_SNAP_RUNTIME_CAP_MICROS = "64000";
+      expect(await setOwnSnapTrainingConsent("owner", true)).toBe(true);
       const failed = await turn("preflight");
       await runSnapRuntimeShadow(failed, state, {
         fetchImpl: fake("bad-preflight"),
       });
       const [preflight] =
-        await client`select status,accounted_micros from snap_runtime_dispatches where user_message_id=${failed.userMessageId}`;
+        await client`select status,accounted_micros,training_eligible,training_revision from snap_runtime_dispatches where user_message_id=${failed.userMessageId}`;
       expect(preflight).toEqual({
         status: "preflight_failed",
         accounted_micros: 0,
+        training_eligible: false,
+        training_revision: null,
       });
+      expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
       const success = await turn("success");
       await Promise.all(
         Array.from({ length: 20 }, () =>
@@ -278,6 +287,17 @@ test.skipIf(!port || port > 65535)(
       expect(JSON.stringify(paid)).not.toContain("secret@example.invalid");
       await runSnapRuntimeShadow(success, state, { fetchImpl: fake("ok") });
       expect(posts).toBe(1);
+      expect(await exportOwnSnapTrainingPage("owner", 0)).toBeNull();
+      expect(await getOwnSnapTrainingStatus("other")).toBeNull();
+      expect(await setOwnSnapTrainingConsent("other", true)).toBe(false);
+      expect(await setOwnSnapTrainingConsent("owner", true)).toBe(true);
+      expect(await getOwnSnapTrainingStatus("owner")).toEqual({
+        enabled: true,
+        available: true,
+      });
+      expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
+        [],
+      );
       const low = await turn("low");
       await runSnapRuntimeShadow(low, state, {
         fetchImpl: fake("low", "receipt-native-fixture-low"),
@@ -288,6 +308,51 @@ test.skipIf(!port || port > 65535)(
       expect(rejected?.accounted_micros).toBe(4);
       expect(rejected?.result.labels).toBeNull();
       expect(rejected?.result.answers.family.confidence).toBe(0.4);
+      const exported = await exportOwnSnapTrainingPage("owner", 0);
+      expect(exported?.records).toHaveLength(1);
+      expect(exported?.records[0]?.request).toEqual(buildSnapRequest(state));
+      expect(exported?.records[0]?.decision.answers?.family.confidence).toBe(
+        0.4,
+      );
+      expect(exported?.records[0]?.decision.labels).toBeNull();
+      expect(exported?.records[0]?.evidence.outcome).toBe("not_verified");
+      for (const forbidden of [
+        "owner-input-low",
+        "owner-chat",
+        "receipt-native-fixture-low",
+        "fixture-provider-untrusted-raw-output",
+        "secret@example.invalid",
+        "operationId",
+        "requestId",
+      ])
+        expect(JSON.stringify(exported)).not.toContain(forbidden);
+      expect(await exportOwnSnapTrainingPage("other", 0)).toBeNull();
+      expect(await exportOwnSnapTrainingPage("owner", 10)).toBeNull();
+      expect((await exportOwnSnapTrainingPage("owner", 1))?.records).toEqual(
+        [],
+      );
+      await client`update snap_runtime_dispatches set expires_at=now()-interval '1 second' where user_message_id=${low.userMessageId}`;
+      expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
+        [],
+      );
+      expect(await pruneExpiredSnapPilotData()).toBe(1);
+      expect(
+        (
+          await client`select request_body,result,training_eligible,training_revision from snap_runtime_dispatches where user_message_id=${low.userMessageId}`
+        )[0],
+      ).toEqual({
+        request_body: null,
+        result: null,
+        training_eligible: false,
+        training_revision: null,
+      });
+      expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
+      expect(await exportOwnSnapTrainingPage("owner", 0)).toBeNull();
+      expect(await getSnapPilotConsent("owner")).toBe(true);
+      expect(await setOwnSnapTrainingConsent("owner", true)).toBe(true);
+      expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
+        [],
+      );
       const lost = await turn("lost");
       await runSnapRuntimeShadow(lost, state, {
         fetchImpl: fake("lost"),
@@ -328,6 +393,32 @@ test.skipIf(!port || port > 65535)(
       // Simulated caller disappears after transaction commit; no subsequent POST.
       await runSnapRuntimeShadow(abandoned, state, { fetchImpl: fake("ok") });
       expect(posts).toBe(4);
+      expect((await exportOwnSnapTrainingPage("owner", 0))?.records).toEqual(
+        [],
+      );
+      expect(await setOwnSnapTrainingConsent("owner", false)).toBe(true);
+      // Revocation between dispatch and settlement is durable and settlement cannot re-enable it.
+      expect(
+        await settleSnapRuntimeDispatch(
+          permit!,
+          nativeReceipt("receipt-post-revocation-fixture"),
+        ),
+      ).toBe(true);
+      expect(
+        (
+          await client`select training_eligible,training_revision from snap_runtime_dispatches where operation_id=${permit!.operationId}`
+        )[0],
+      ).toEqual({ training_eligible: false, training_revision: null });
+      // Restore full reservation behavior for the original budget exhaustion test: the verified
+      // receipt refunded the reserve, so consume that same amount as a new unknown fixture.
+      const newUnknown = await turn("after-revoke-unknown");
+      const reserve = await claimSnapRuntimeDispatch(
+        newUnknown,
+        state,
+        true,
+        getSnapPilotConfig()!,
+      );
+      expect(reserve?.status).toBe("dispatching");
       const exhausted = await turn("exhausted");
       const getsBefore = gets;
       await runSnapRuntimeShadow(exhausted, state, { fetchImpl: fake("ok") });
@@ -342,8 +433,8 @@ test.skipIf(!port || port > 65535)(
         await client`select cap_micros,accounted_micros,dispatch_count from snap_sponsor_budgets`;
       expect(budget).toEqual({
         cap_micros: 64000,
-        accounted_micros: 48008,
-        dispatch_count: 6,
+        accounted_micros: 48012,
+        dispatch_count: 7,
       });
       expect(
         (
@@ -369,7 +460,7 @@ test.skipIf(!port || port > 65535)(
       expect(
         (await client`select accounted_micros from snap_sponsor_budgets`)[0]
           ?.accounted_micros,
-      ).toBe(48008);
+      ).toBe(48012);
       // User input removal, chat removal and account removal never refund
       // sponsor spend. Linked owner/turn/consent data is cascaded away.
       expect(
@@ -392,7 +483,7 @@ test.skipIf(!port || port > 65535)(
       expect(
         (await client`select accounted_micros from snap_sponsor_budgets`)[0]
           ?.accounted_micros,
-      ).toBe(48008);
+      ).toBe(48012);
     } finally {
       for (const name of names) {
         if (prior[name] === undefined) delete process.env[name];

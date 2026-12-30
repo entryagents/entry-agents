@@ -1776,14 +1776,24 @@ export const autoDecisionObservations = pgTable(
 
 // Admin-owned, explicit operational pilot consent. This is NOT consent
 // to model training and cannot be enabled by the routing workflow itself.
-export const snapPilotConsents = pgTable("snap_pilot_consents", {
-  userId: text("user_id")
-    .primaryKey()
-    .references(() => users.id, { onDelete: "cascade" }),
-  revision: text("revision").notNull(),
-  enabled: boolean("enabled").notNull().default(false),
-  updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+export const snapPilotConsents = pgTable(
+  "snap_pilot_consents",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    revision: text("revision").notNull(),
+    enabled: boolean("enabled").notNull().default(false),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    trainingRevision: text("training_revision"),
+  },
+  (t) => [
+    check(
+      "snap_pilot_training_consent_revision",
+      sql`${t.trainingRevision} IS NULL OR ${t.trainingRevision} = 'atlas-own-native-decisions-v1'`,
+    ),
+  ],
+);
 
 export const snapSponsorBudgets = pgTable(
   "snap_sponsor_budgets",
@@ -1847,6 +1857,7 @@ export const snapRuntimeDispatches = pgTable(
       ],
     }).notNull(),
     trainingEligible: boolean("training_eligible").notNull().default(false),
+    trainingRevision: text("training_revision"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     expiresAt: timestamp("expires_at")
       .notNull()
@@ -1864,7 +1875,10 @@ export const snapRuntimeDispatches = pgTable(
       "snap_dispatch_request_bound",
       sql`octet_length(${t.requestBody}) <= 8192`,
     ),
-    check("snap_dispatch_training_disabled", sql`NOT ${t.trainingEligible}`),
+    check(
+      "snap_dispatch_training_revision",
+      sql`(NOT ${t.trainingEligible} AND ${t.trainingRevision} IS NULL) OR (${t.trainingEligible} AND ${t.trainingRevision} IS NOT NULL AND ${t.trainingRevision} = 'atlas-own-native-decisions-v1' AND ${t.status} != 'preflight_failed')`,
+    ),
     check(
       "snap_dispatch_sponsor_bounds",
       sql`${t.accountedMicros} BETWEEN 0 AND 16000`,

@@ -12,7 +12,7 @@ import {
 } from "@/lib/model-routing/snap-runtime-config";
 
 const disclosure =
-  "Optional admin-only Snap shadow pilot. Sends only task-length category, fixed task hints, balance band and coarse usage-window percentages to the managed decision Gateway. No raw prompt, customer charge, route change or training use. Operational request/result retained up to 30 days plus scheduled cleanup. Revocation prevents future dispatches, not already authorized in-flight requests.";
+  "Optional admin-only Snap shadow pilot. Sends only task-length category, fixed task hints, balance band and coarse usage-window percentages to the managed decision Gateway. No raw prompt, customer charge, route change. Separate training consent is required for any export. Operational request/result retained up to 30 days plus scheduled cleanup. Revocation prevents future dispatches, not already authorized in-flight requests.";
 const responseHeaders = { "Cache-Control": "no-store" };
 
 export async function GET() {

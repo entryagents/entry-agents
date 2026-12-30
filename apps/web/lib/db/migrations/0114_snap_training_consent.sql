@@ -1,0 +1,5 @@
+ALTER TABLE "snap_runtime_dispatches" DROP CONSTRAINT "snap_dispatch_training_disabled";--> statement-breakpoint
+ALTER TABLE "snap_pilot_consents" ADD COLUMN "training_revision" text;--> statement-breakpoint
+ALTER TABLE "snap_runtime_dispatches" ADD COLUMN "training_revision" text;--> statement-breakpoint
+ALTER TABLE "snap_pilot_consents" ADD CONSTRAINT "snap_pilot_training_consent_revision" CHECK ("snap_pilot_consents"."training_revision" IS NULL OR "snap_pilot_consents"."training_revision" = 'atlas-own-native-decisions-v1');--> statement-breakpoint
+ALTER TABLE "snap_runtime_dispatches" ADD CONSTRAINT "snap_dispatch_training_revision" CHECK ((NOT "snap_runtime_dispatches"."training_eligible" AND "snap_runtime_dispatches"."training_revision" IS NULL) OR ("snap_runtime_dispatches"."training_eligible" AND "snap_runtime_dispatches"."training_revision" IS NOT NULL AND "snap_runtime_dispatches"."training_revision" = 'atlas-own-native-decisions-v1' AND "snap_runtime_dispatches"."status" != 'preflight_failed'));

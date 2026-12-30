@@ -14,6 +14,7 @@ import {
 import { buildSnapRequest, type ShadowState } from "./snap-decision";
 import {
   SNAP_PILOT_CONSENT,
+  SNAP_TRAINING_CONSENT,
   SNAP_PILOT_BUDGET_ID,
   SNAP_PILOT_MAX_ATTEMPTS,
   SNAP_PILOT_RESERVE_MICROS,
@@ -228,6 +229,7 @@ export async function claimSnapRuntimeDispatch(
       .select({
         enabled: snapPilotConsents.enabled,
         revision: snapPilotConsents.revision,
+        trainingRevision: snapPilotConsents.trainingRevision,
       })
       .from(snapPilotConsents)
       .where(eq(snapPilotConsents.userId, turn.userId))
@@ -295,6 +297,14 @@ export async function claimSnapRuntimeDispatch(
         consentRevision: SNAP_PILOT_CONSENT,
         requestBody,
         status,
+        trainingEligible:
+          preflightVerified &&
+          consent.trainingRevision === SNAP_TRAINING_CONSENT,
+        trainingRevision:
+          preflightVerified &&
+          consent.trainingRevision === SNAP_TRAINING_CONSENT
+            ? SNAP_TRAINING_CONSENT
+            : null,
         accountedMicros: amount,
         fallbackReason: preflightVerified
           ? "dispatch_unconfirmed"
@@ -386,7 +396,7 @@ export async function markSnapRuntimeUnknown(claim: SnapClaim): Promise<void> {
 export async function pruneExpiredSnapPilotData(): Promise<number> {
   const rows = await db.execute<{ count: number }>(sql`
     WITH changed AS (
-      UPDATE snap_runtime_dispatches SET request_body=NULL,result=NULL
+      UPDATE snap_runtime_dispatches SET request_body=NULL,result=NULL,training_eligible=false,training_revision=NULL
       WHERE operation_id IN (
         SELECT operation_id FROM snap_runtime_dispatches
         WHERE expires_at<=now() AND (request_body IS NOT NULL OR result IS NOT NULL)
