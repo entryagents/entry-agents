@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
+import { observeAutomationSchedulerForRecovery } from "@/lib/automations/scheduler-control";
 import {
   getAdminAutomationsTelemetry,
   listOverdueActiveAutomationIds,
@@ -84,15 +84,15 @@ export async function POST(req: Request) {
     }
 
     const overdueIds = await listOverdueActiveAutomationIds(25);
-    let kicked = 0;
+    let held = 0;
     for (const automationId of overdueIds) {
-      const runId = await ensureAutomationSchedulerRunning(automationId, {
-        forceRestart: true,
-      }).catch(() => null);
-      if (runId) kicked++;
+      const state = await observeAutomationSchedulerForRecovery(
+        automationId,
+      ).catch(() => "unknown" as const);
+      if (state !== "inactive") held++;
     }
 
-    return NextResponse.json({ reconciled: kicked });
+    return NextResponse.json({ reconciled: 0, held });
   } catch (error) {
     console.error(
       "[admin/telemetry/automations] Failed to reconcile schedulers:",

@@ -39,11 +39,15 @@ mock.module("@/lib/db/admin-activity", () => ({ getAdminModelAlerts: alerts }));
 mock.module("@/lib/telegram-alerts", () => ({
   checkAndNotifyTelegramAlerts: async () => {},
 }));
+const overdue = mock(async () => [{ id: "legacy-scheduler" }]);
+const observe = mock(async (_id: string) => "unknown");
+const schedulerStart = mock(async () => "unexpected");
 mock.module("@/lib/db/automations", () => ({
-  listOverdueActiveAutomations: async () => [],
+  listOverdueActiveAutomations: overdue,
 }));
 mock.module("@/lib/automations/scheduler-control", () => ({
-  ensureAutomationSchedulerRunning: async () => null,
+  observeAutomationSchedulerForRecovery: observe,
+  ensureAutomationSchedulerRunning: schedulerStart,
 }));
 mock.module("@/lib/automations/runner", () => ({
   reconcileDeferredAutomaticReviews: async () => 0,
@@ -64,6 +68,9 @@ describe("authenticated archived-reference reconciliation", () => {
       legacySchedule,
       pruneAuto,
       pruneSnap,
+      overdue,
+      observe,
+      schedulerStart,
     ])
       spy.mockClear();
   });
@@ -92,6 +99,10 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(receiptSchedule).toHaveBeenCalledTimes(1);
     expect(legacySchedule).toHaveBeenCalledTimes(1);
     expect(result.legacyReferenceSettlementsScheduled).toBe(1);
+    expect(result.overdueAutomationsRekicked).toBe(0);
+    expect(result.overdueAutomationsHeld).toBe(1);
+    expect(observe).toHaveBeenCalledWith("legacy-scheduler");
+    expect(schedulerStart).not.toHaveBeenCalled();
     expect(result.expiredAutoDecisionsDeleted).toBe(3);
     expect(result.expiredSnapPilotPayloadsCleared).toBe(4);
     expect(pruneSnap).toHaveBeenCalledTimes(1);
@@ -110,6 +121,16 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(kick).toHaveBeenCalledTimes(1);
   });
 
+  test("scheduler listing failure does not falsely report zero held", async () => {
+    overdue.mockImplementationOnce(async () => {
+      throw new Error("Unavailable");
+    });
+    const result = await (await GET(request())).json();
+    expect(result.overdueAutomationsHeld).toBeNull();
+    expect(result.overdueAutomationsRekicked).toBe(0);
+    expect(schedulerStart).not.toHaveBeenCalled();
+  });
+
   test("unauthorized or missing secret never sees count or starts workflow", async () => {
     expect((await GET(request(false))).status).toBe(401);
     delete process.env.CRON_SECRET;
@@ -122,5 +143,8 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(reap).not.toHaveBeenCalled();
     expect(receiptSchedule).not.toHaveBeenCalled();
     expect(legacySchedule).not.toHaveBeenCalled();
+    expect(overdue).not.toHaveBeenCalled();
+    expect(observe).not.toHaveBeenCalled();
+    expect(schedulerStart).not.toHaveBeenCalled();
   });
 });

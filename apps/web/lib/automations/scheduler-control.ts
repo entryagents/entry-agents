@@ -54,3 +54,46 @@ export async function ensureAutomationSchedulerRunning(
   await updateAutomation(automationId, { schedulerRunId: run.runId });
   return run.runId;
 }
+
+/** The periodic recovery sweep cannot prove a missing World record means no
+ * dispatch exists. Observe only until durable scheduler start ownership is
+ * available; even a terminal prior run is not an atomic replacement permit. */
+export type SchedulerRecoveryState =
+  | "inactive"
+  | "missing-claim"
+  | "live"
+  | "terminal"
+  | "unknown";
+
+export async function observeAutomationSchedulerForRecovery(
+  automationId: string,
+): Promise<SchedulerRecoveryState> {
+  const { getAutomationById } = await import("@/lib/db/automations");
+  const prior = await getAutomationById(automationId);
+  if (!prior || prior.status !== "active") return "inactive";
+  if (!prior.schedulerRunId) return "missing-claim";
+  let state: SchedulerRecoveryState;
+  try {
+    const status = await getRun(prior.schedulerRunId).status;
+    state =
+      status === "pending" || status === "running"
+        ? "live"
+        : status === "completed" ||
+            status === "failed" ||
+            status === "cancelled"
+          ? "terminal"
+          : "unknown";
+  } catch {
+    // Missing, expired or unavailable in this World is not proof of death.
+    return "unknown";
+  }
+  const current = await getAutomationById(automationId);
+  if (
+    !current ||
+    current.status !== "active" ||
+    current.userId !== prior.userId ||
+    current.schedulerRunId !== prior.schedulerRunId
+  )
+    return "unknown";
+  return state;
+}
