@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { GitHubReconnectGate } from "@/components/github-reconnect-gate";
@@ -16,6 +16,17 @@ function OtherPageAuth() {
 function AccountsStatus() {
   const { reconnectRequired } = useGitHubConnectionStatus();
   return <div id="accounts-consumer">{String(reconnectRequired)}</div>;
+}
+
+function IdentityProbe() {
+  const { session } = useSession();
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    Object.assign(window, {
+      fixtureRefreshIdentity: () => mutate("/api/auth/info"),
+    });
+  }, [mutate]);
+  return <div id="viewer" data-id={session?.user?.id ?? ""} />;
 }
 
 function Fixture() {
@@ -65,6 +76,9 @@ function Fixture() {
           </button>
           {pathname === "/pricing" && <OtherPageAuth />}
           {pathname === "/settings/accounts" && <AccountsStatus />}
+          {new URLSearchParams(location.search).has("identityProbe") && (
+            <IdentityProbe />
+          )}
           <GitHubReconnectGate />
         </SWRConfig>
       </PathnameContext.Provider>

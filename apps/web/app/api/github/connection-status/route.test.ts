@@ -83,12 +83,21 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "not_connected",
       reason: null,
       hasInstallations: false,
       syncedInstallationsCount: 0,
     });
+  });
+
+  test("response identity follows the server-authenticated account", async () => {
+    authSession = { user: { id: "user-2" } };
+    const { GET } = await routeModulePromise;
+    const response = await GET();
+    expect((await response.json()).userId).toBe("user-2");
   });
 
   test("requires reconnect when no usable token is available", async () => {
@@ -98,7 +107,9 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "reconnect_required",
       reason: "token_unavailable",
       hasInstallations: true,
@@ -113,7 +124,9 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "reconnect_required",
       reason: "installations_missing",
       hasInstallations: false,
@@ -128,7 +141,9 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "connected",
       reason: null,
       hasInstallations: true,
@@ -144,7 +159,9 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "connected",
       reason: null,
       hasInstallations: false,
@@ -160,7 +177,9 @@ describe("GET /api/github/connection-status", () => {
     const response = await GET();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({
+      userId: "user-1",
       status: "reconnect_required",
       reason: "sync_auth_failed",
       hasInstallations: true,
