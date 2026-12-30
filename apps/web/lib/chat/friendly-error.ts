@@ -42,6 +42,9 @@ export function toSafeChatError(message: string): Error {
   return new Error(`${SAFE_CHAT_ERROR_PREFIX}${message}`);
 }
 
+export const CONTINUATION_CHECKPOINT_UNCONFIRMED =
+  "Continuation assistant checkpoint was not confirmed.";
+
 export const STREAM_METADATA_UNCONFIRMED =
   "Agent step metadata was not confirmed after the UI stream ended.";
 
@@ -628,7 +631,8 @@ function hasLostDurableStepOutcome(error: unknown): boolean {
     if (
       typeof message === "string" &&
       (message.trim() === CATEGORY_MESSAGES.durable_step_lost ||
-        message.trim() === STREAM_METADATA_UNCONFIRMED)
+        message.trim() === STREAM_METADATA_UNCONFIRMED ||
+        message.trim() === CONTINUATION_CHECKPOINT_UNCONFIRMED)
     ) {
       return true;
     }

@@ -1755,14 +1755,130 @@ function stopSnapshotParts(data: NewChatMessage): unknown[] {
       : [];
 }
 
+export type ContinuationCheckpointScope = {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+  workflowRunId: string;
+  assistantId: string;
+};
+
+type ChatMessageTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function checkpointMatchesScope(
+  data: NewChatMessage,
+  scope: ContinuationCheckpointScope,
+): boolean {
+  return (
+    data.role === "assistant" &&
+    data.chatId === scope.chatId &&
+    data.id === scope.assistantId &&
+    isRecord(data.parts) &&
+    data.parts.id === scope.assistantId &&
+    data.parts.role === "assistant" &&
+    Array.isArray(data.parts.parts)
+  );
+}
+
+// Session lock precedes the chat ownership lock, as in continuity settlement.
+async function lockContinuationCheckpointOwner(
+  tx: ChatMessageTx,
+  scope: ContinuationCheckpointScope,
+): Promise<boolean> {
+  const [session] = await tx
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(
+      and(eq(sessions.id, scope.sessionId), eq(sessions.userId, scope.userId)),
+    )
+    .for("share");
+  if (!session) return false;
+  const [chat] = await tx
+    .select({
+      sessionId: chats.sessionId,
+      status: chats.status,
+      activeStreamId: chats.activeStreamId,
+      activeAssistantIdentity: chats.activeAssistantIdentity,
+    })
+    .from(chats)
+    .where(eq(chats.id, scope.chatId))
+    .for("update");
+  return Boolean(
+    chat &&
+    chat.sessionId === scope.sessionId &&
+    chat.status !== "cancelled" &&
+    chat.activeStreamId === scope.workflowRunId &&
+    chat.activeAssistantIdentity?.workflowRunId === scope.workflowRunId &&
+    chat.activeAssistantIdentity.assistantMessageId === scope.assistantId,
+  );
+}
+
+/** Independently read the exact committed JSONB checkpoint under current
+ * owner/run/assistant scope. Only a matching row qualifies, even if the write
+ * acknowledgement was lost. Compare on the DB, not a full message download.
+ * Existing metadata is intentionally merged by the ordinary upsert; require
+ * every supplied top-level metadata field exactly, preserving older extras. */
+export async function confirmContinuationCheckpointScoped(
+  data: NewChatMessage,
+  scope: ContinuationCheckpointScope,
+): Promise<"confirmed" | "ownership_lost" | "unconfirmed"> {
+  if (!checkpointMatchesScope(data, scope)) return "unconfirmed";
+  return db.transaction(async (tx) => {
+    if (!(await lockContinuationCheckpointOwner(tx, scope)))
+      return "ownership_lost";
+    const expectedMetadata = JSON.stringify(data.metadata ?? null);
+    const metadataMatches =
+      data.metadata == null
+        ? sql`coalesce(${chatMessages.metadata}, 'null'::jsonb) = 'null'::jsonb`
+        : sql`(coalesce(${chatMessages.metadata}, '{}'::jsonb) || ${expectedMetadata}::jsonb) = coalesce(${chatMessages.metadata}, '{}'::jsonb)`;
+    const [row] = await tx
+      .select({ id: chatMessages.id })
+      .from(chatMessages)
+      .where(
+        and(
+          eq(chatMessages.id, scope.assistantId),
+          eq(chatMessages.chatId, scope.chatId),
+          eq(chatMessages.role, "assistant"),
+          sql`${chatMessages.parts} = ${JSON.stringify(data.parts)}::jsonb`,
+          metadataMatches,
+        ),
+      )
+      .limit(1);
+    return row ? "confirmed" : "unconfirmed";
+  });
+}
+
+// Match the actual JSONB wire representation, including undefined fields
+// and Date serialization, not a JavaScript structured clone.
+function checkpointJsonbValue(value: unknown): unknown {
+  const encoded = JSON.stringify(value);
+  return encoded === undefined ? null : JSON.parse(encoded);
+}
+
 export async function upsertChatMessageScoped(
   data: NewChatMessage,
-  opts?: { workflowRunId?: string; preserveCheckpointProgress?: boolean },
+  opts?: {
+    workflowRunId?: string;
+    preserveCheckpointProgress?: boolean;
+    continuationScope?: ContinuationCheckpointScope;
+  },
 ): Promise<UpsertChatMessageScopedResult> {
+  if (
+    opts?.continuationScope &&
+    !checkpointMatchesScope(data, opts.continuationScope)
+  )
+    return { status: "conflict" };
   return db.transaction(async (tx) => {
     // A delayed checkpoint from a stopped/superseded workflow must never
     // overwrite the newer segment's same assistant message.
-    if (
+    if (opts?.continuationScope) {
+      if (
+        opts.workflowRunId !== opts.continuationScope.workflowRunId ||
+        opts.preserveCheckpointProgress ||
+        !(await lockContinuationCheckpointOwner(tx, opts.continuationScope))
+      )
+        return { status: "conflict" };
+    } else if (
       data.role === "assistant" ||
       opts?.workflowRunId ||
       opts?.preserveCheckpointProgress
@@ -1821,6 +1937,13 @@ export async function upsertChatMessageScoped(
           .update(chats)
           .set({
             assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+            ...(opts?.continuationScope
+              ? {
+                  lastAssistantMessageAt: new Date(),
+                  updatedAt: new Date(),
+                  runStatusUpdatedAt: new Date(),
+                }
+              : {}),
           })
           .where(eq(chats.id, data.chatId))
           .returning({ id: chats.id });
@@ -1851,6 +1974,15 @@ export async function upsertChatMessageScoped(
         : { parts: data.parts, metadata: data.metadata };
 
     if (
+      opts?.continuationScope &&
+      !isDeepStrictEqual(
+        checkpointJsonbValue(merged.parts),
+        checkpointJsonbValue(data.parts),
+      )
+    )
+      return { status: "conflict" };
+
+    if (
       data.role === "assistant" &&
       isDeepStrictEqual(existing.parts, merged.parts) &&
       isDeepStrictEqual(existing.metadata ?? null, merged.metadata ?? null)
@@ -1876,6 +2008,9 @@ export async function upsertChatMessageScoped(
           .update(chats)
           .set({
             assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+            ...(opts?.continuationScope
+              ? { updatedAt: new Date(), runStatusUpdatedAt: new Date() }
+              : {}),
           })
           .where(eq(chats.id, data.chatId))
           .returning({ id: chats.id });

@@ -95,6 +95,8 @@ const spies = {
     Promise.resolve({
       continued: false as boolean,
       nextRunId: undefined as string | undefined,
+      checkpointUnconfirmed: undefined as true | undefined,
+      ownershipLost: undefined as true | undefined,
     }),
   ),
   loadContinuationMessagesStep: mock(() => Promise.resolve([])),
@@ -1223,6 +1225,110 @@ mock.module("@/lib/model-routing/snap-runtime-service", () => ({
 }));
 
 describe("runAgentWorkflow", () => {
+  test.each(["unconfirmed", "ownership_lost"] as const)(
+    "continuation checkpoint %s stops model/tool execution without unauthorized finalization",
+    async (kind) => {
+      spies.continueAgentWorkflowSegmentStep.mockImplementationOnce(
+        async () => ({
+          continued: false,
+          nextRunId: undefined,
+          checkpointUnconfirmed: kind === "unconfirmed" ? true : undefined,
+          ownershipLost: kind === "ownership_lost" ? true : undefined,
+        }),
+      );
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Local fixture",
+          modelType: "language",
+          cost: { input: 1, output: 2 },
+        },
+      ];
+      let calls = 0,
+        effects = 0;
+      const model = new MockLanguageModelV3({
+        modelId: "gpt-4",
+        doStream: async () => {
+          const n = ++calls;
+          return {
+            stream: simulateReadableStream({
+              initialDelayInMs: null,
+              chunkDelayInMs: null,
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                {
+                  type: "tool-call",
+                  toolCallId: "fixture-" + n,
+                  toolName: "fixture_tool",
+                  input: JSON.stringify({ n }),
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage: {
+                    inputTokens: {
+                      total: 10,
+                      noCache: 10,
+                      cacheRead: 0,
+                      cacheWrite: undefined,
+                    },
+                    outputTokens: { total: 5, text: 5, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic fixture",
+          stopWhen: realAiModule.stepCountIs(1),
+          tools: {
+            fixture_tool: realAiModule.tool({
+              inputSchema: z.object({ n: z.number() }),
+              execute: async () => {
+                effects++;
+                return { ok: true };
+              },
+            }),
+          },
+        });
+      const running = runAgentWorkflow(
+        makeOptions({ maxSteps: 5, segmentMaxSteps: 1 }),
+      );
+      if (kind === "unconfirmed") {
+        await expect(running).rejects.toThrow(
+          "The run was interrupted before its last step could be confirmed.",
+        );
+        expect(
+          spies.persistUnconfirmedAssistantFailureStep,
+        ).toHaveBeenCalledTimes(1);
+      } else {
+        await running;
+        expect(
+          spies.persistUnconfirmedAssistantFailureStep,
+        ).not.toHaveBeenCalled();
+        expect(spies.clearActiveStream).not.toHaveBeenCalled();
+        expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+        expect(spies.notifyChatFailedStep).not.toHaveBeenCalled();
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+        expect(spies.runPostTurnPluginsStep).not.toHaveBeenCalled();
+        expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledTimes(1);
+        expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledWith(
+          "user-1",
+          "wrun_test-123",
+        );
+      }
+      expect(calls).toBe(1);
+      expect(effects).toBe(1);
+      expect(spies.continueAgentWorkflowSegmentStep).toHaveBeenCalledTimes(1);
+      expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
+    },
+  );
   test.each([
     "off",
     "admitted",

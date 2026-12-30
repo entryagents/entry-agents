@@ -2054,19 +2054,75 @@ export async function continueAgentWorkflowSegmentStep(params: {
   billedTurnSpendMicros?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
   continuationModelProjection?: ContinuationModelProjection;
-}): Promise<{ continued: boolean; nextRunId?: string }> {
+}): Promise<{
+  continued: boolean;
+  nextRunId?: string;
+  checkpointUnconfirmed?: true;
+  ownershipLost?: true;
+}> {
   "use step";
 
-  const { compareAndSetChatActiveStreamId, getChatById } =
-    await import("@/lib/db/sessions");
+  const {
+    compareAndSetChatActiveStreamId,
+    getChatById,
+    upsertChatMessageScoped,
+    confirmContinuationCheckpointScoped,
+  } = await import("@/lib/db/sessions");
 
-  // 1. Persist latest in-progress assistant message before handoff.
-  await persistAssistantMessageInternal(
-    params.chatId,
-    params.pendingAssistantResponse,
-    params.currentWorkflowRunId,
+  // 1. Persist and independently confirm the exact committed checkpoint.
+  // Ordinary mid-step callers remain best effort, but this boundary advances
+  // the model step cursor and must not transfer ownership on an ambiguous write.
+  const scope = {
+    chatId: params.chatId,
+    sessionId: params.sessionId,
+    userId: params.userId,
+    workflowRunId: params.currentWorkflowRunId,
+    assistantId: params.assistantId,
+  };
+  const sanitized = sanitizeMessageForDatabase(
+    dedupeMessageParts(params.pendingAssistantResponse),
   );
-
+  const data = {
+    id: sanitized.id,
+    chatId: params.chatId,
+    role: "assistant" as const,
+    parts: sanitized,
+    metadata: sanitized.metadata
+      ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+      : undefined,
+  };
+  try {
+    await upsertChatMessageScoped(data, {
+      workflowRunId: params.currentWorkflowRunId,
+      continuationScope: scope,
+    });
+  } catch {
+    // A write exception may be a committed transaction with a lost ack.
+    // No blind write retry and no successor start until exact readback.
+  }
+  const confirmation = await confirmContinuationCheckpointScoped(
+    data,
+    scope,
+  ).catch(() => "unconfirmed" as const);
+  if (confirmation === "ownership_lost") {
+    // Keep the established stopped/superseded result. If this run still owns
+    // the stream but its expected assistant or tenant scope did not match,
+    // stop this run without mutating that assistant or tenant.
+    try {
+      const latest = await getChatById(params.chatId);
+      if (
+        !latest ||
+        latest.status === "cancelled" ||
+        latest.activeStreamId !== params.currentWorkflowRunId
+      )
+        return { continued: false };
+    } catch {
+      // Unconfirmed read cannot authorize continued inference or a stale finalization.
+    }
+    return { continued: false, ownershipLost: true };
+  }
+  if (confirmation !== "confirmed")
+    return { continued: false, checkpointUnconfirmed: true };
   // 2. Verify chat was not cancelled and still belongs to this workflow run.
   const chat = await getChatById(params.chatId);
   if (
@@ -2076,6 +2132,8 @@ export async function continueAgentWorkflowSegmentStep(params: {
   ) {
     return { continued: false };
   }
+  if (chat.sessionId !== params.sessionId)
+    return { continued: false, ownershipLost: true };
 
   // 3. Release this segment's billing turn lease BEFORE starting the next segment
   //    so segment 2's claimUserBillingTurn can never be blocked by segment 1.
