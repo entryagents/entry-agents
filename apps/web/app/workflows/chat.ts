@@ -216,6 +216,7 @@ import {
   formatActionableToolStreamError,
   toFriendlyChatErrorText,
   toSafeChatError,
+  CONTINUATION_CHECKPOINT_UNCONFIRMED,
 } from "@/lib/chat/friendly-error";
 import {
   sanitizeSelectedModelIdForSession,
@@ -3878,6 +3879,22 @@ export async function runAgentWorkflow(options: Options) {
               finishReason: "segment_handoff",
             }),
           });
+          if (handoff.ownershipLost) {
+            lostStreamOwnership = true;
+            workflowStatus = "aborted";
+            skipSandboxLifecycle = true;
+            await releaseUserBillingTurnStep(
+              options.userId,
+              workflowRunId,
+            ).catch(() => {});
+            await sendFinish(writable)
+              .then(() => closeStream(writable))
+              .catch(() => {});
+            streamClosed = true;
+            return;
+          }
+          if (handoff.checkpointUnconfirmed)
+            throw new Error(CONTINUATION_CHECKPOINT_UNCONFIRMED);
           if (handoff.continued) {
             continuedToNextSegment = true;
             if (handoff.nextRunId) {
@@ -4954,6 +4971,21 @@ export async function runAgentWorkflow(options: Options) {
             finishReason: "segment_handoff",
           }),
         });
+        if (handoff.ownershipLost) {
+          lostStreamOwnership = true;
+          workflowStatus = "aborted";
+          skipSandboxLifecycle = true;
+          await releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
+            () => {},
+          );
+          await sendFinish(writable)
+            .then(() => closeStream(writable))
+            .catch(() => {});
+          streamClosed = true;
+          return;
+        }
+        if (handoff.checkpointUnconfirmed)
+          throw new Error(CONTINUATION_CHECKPOINT_UNCONFIRMED);
         if (handoff.continued) {
           continuedToNextSegment = true;
           if (handoff.nextRunId) {

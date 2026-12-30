@@ -5,12 +5,14 @@ mock.module("server-only", () => ({}));
 
 type ChatRow = {
   id: string;
+  sessionId: string;
   status: string;
   activeStreamId: string | null;
 };
 
 let chatRow: ChatRow = {
   id: "chat-1",
+  sessionId: "sess-1",
   status: "running",
   activeStreamId: "wrun_seg_1",
 };
@@ -22,6 +24,8 @@ let simulateSegment2WinsRaceBeforeCas = false;
 let simulateHijackBeforeCas = false;
 let simulateCasResponseLost = false;
 let simulateCancelBeforeCas = false;
+let checkpointFailure: "error" | "conflict" | "lost_ack" | null = null;
+let simulateReadOnlyFailure = false;
 
 const realDbSessions = await import("@/lib/db/sessions");
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
@@ -30,7 +34,25 @@ mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatById: mock(async () => ({ ...chatRow })),
   getChatMessages: mock(async () => []),
-  upsertChatMessageScoped: mock(async () => ({ status: "updated" })),
+  upsertChatMessageScoped: mock(async () => {
+    if (checkpointFailure === "error" || checkpointFailure === "lost_ack")
+      throw new Error("fixture checkpoint write lost");
+    return {
+      status: checkpointFailure === "conflict" ? "conflict" : "updated",
+    };
+  }),
+  confirmContinuationCheckpointScoped: mock(async () => {
+    if (simulateReadOnlyFailure)
+      throw new Error("fixture readback unavailable");
+    if (
+      chatRow.status === "cancelled" ||
+      chatRow.activeStreamId === "wrun_unrelated"
+    )
+      return "ownership_lost";
+    return checkpointFailure === "error" || checkpointFailure === "conflict"
+      ? "unconfirmed"
+      : "confirmed";
+  }),
   updateChatAssistantActivity: mock(async () => undefined),
   touchChatRunHeartbeat: mock(async () => undefined),
   setChatRunStatus: mock(async (_chatId: string, status: string) => {
@@ -128,6 +150,7 @@ describe("Vercel Workflow background segment chaining", () => {
   beforeEach(() => {
     chatRow = {
       id: "chat-1",
+      sessionId: "sess-1",
       status: "running",
       activeStreamId: "wrun_seg_1",
     };
@@ -138,6 +161,8 @@ describe("Vercel Workflow background segment chaining", () => {
     simulateHijackBeforeCas = false;
     simulateCasResponseLost = false;
     simulateCancelBeforeCas = false;
+    checkpointFailure = null;
+    simulateReadOnlyFailure = false;
   });
 
   test("claimActiveStream atomically promotes activeStreamId when segment 2 starts before segment 1 CAS", async () => {
@@ -187,6 +212,63 @@ describe("Vercel Workflow background segment chaining", () => {
     expect(chatRow.activeStreamId).toBe("wrun_unrelated");
   });
 
+  test.each(["error", "conflict"] as const)(
+    "unconfirmed checkpoint blocks successor on %s",
+    async (failure) => {
+      checkpointFailure = failure;
+      const result = await continueAgentWorkflowSegmentStep({
+        chatId: "chat-1",
+        sessionId: "sess-1",
+        userId: "user-1",
+        requestUrl: "https://entry.app/api/chat",
+        authSession: null,
+        currentWorkflowRunId: "wrun_seg_1",
+        assistantId: "asst-1",
+        pendingAssistantResponse: makePendingAssistant(),
+        turnStartedAt: 1_700_000_000_000,
+        nextStepOffset: 50,
+      });
+      expect(result).toEqual({ continued: false, checkpointUnconfirmed: true });
+      expect(callOrder).toEqual([]);
+      expect(startedPayloads).toEqual([]);
+      expect(chatRow.activeStreamId).toBe("wrun_seg_1");
+    },
+  );
+
+  test("lost checkpoint write ack can hand off once on independently confirmed exact row", async () => {
+    checkpointFailure = "lost_ack";
+    const result = await continueAgentWorkflowSegmentStep({
+      chatId: "chat-1",
+      sessionId: "sess-1",
+      userId: "user-1",
+      requestUrl: "https://entry.app/api/chat",
+      authSession: null,
+      currentWorkflowRunId: "wrun_seg_1",
+      assistantId: "asst-1",
+      pendingAssistantResponse: makePendingAssistant(),
+      turnStartedAt: 1_700_000_000_000,
+      nextStepOffset: 50,
+    });
+    expect(result).toEqual({ continued: true, nextRunId: "wrun_seg_2" });
+    expect(startedPayloads).toHaveLength(1);
+  });
+  test("a successful checkpoint write cannot hand off on readback failure", async () => {
+    simulateReadOnlyFailure = true;
+    const result = await continueAgentWorkflowSegmentStep({
+      chatId: "chat-1",
+      sessionId: "sess-1",
+      userId: "user-1",
+      requestUrl: "https://entry.app/api/chat",
+      authSession: null,
+      currentWorkflowRunId: "wrun_seg_1",
+      assistantId: "asst-1",
+      pendingAssistantResponse: makePendingAssistant(),
+      turnStartedAt: 1_700_000_000_000,
+      nextStepOffset: 50,
+    });
+    expect(result).toEqual({ continued: false, checkpointUnconfirmed: true });
+    expect(callOrder).toEqual([]);
+  });
   test("continueAgentWorkflowSegmentStep releases billing lease BEFORE starting segment 2 and hands off cleanly", async () => {
     const res = await continueAgentWorkflowSegmentStep({
       chatId: "chat-1",
@@ -329,7 +411,12 @@ describe("Vercel Workflow background segment chaining", () => {
 });
 
 test("lost CAS response after successful swap must not cancel successor", async () => {
-  chatRow = { id: "chat-1", status: "running", activeStreamId: "wrun_seg_1" };
+  chatRow = {
+    id: "chat-1",
+    sessionId: "sess-1",
+    status: "running",
+    activeStreamId: "wrun_seg_1",
+  };
   cancelledRunIds.length = 0;
   simulateCasResponseLost = true;
   simulateHijackBeforeCas = false;
@@ -350,7 +437,12 @@ test("lost CAS response after successful swap must not cancel successor", async 
   expect(cancelledRunIds).toEqual([]);
 });
 test("cancelled chat cannot be promoted to successor during handoff", async () => {
-  chatRow = { id: "chat-1", status: "running", activeStreamId: "wrun_seg_1" };
+  chatRow = {
+    id: "chat-1",
+    sessionId: "sess-1",
+    status: "running",
+    activeStreamId: "wrun_seg_1",
+  };
   cancelledRunIds.length = 0;
   simulateCancelBeforeCas = true;
   const result = await continueAgentWorkflowSegmentStep({
