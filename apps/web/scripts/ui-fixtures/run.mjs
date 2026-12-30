@@ -3859,8 +3859,11 @@ async function publicCheck(page, viewport, theme, state, name) {
       "Sign-in choices must fit",
     );
   } else if (state.startsWith("onboard")) {
-    await bodyContains(page, "Entry Account");
-    await bodyContains(page, "Connect GitHub (optional)");
+    await bodyContains(page, "Set up Entry");
+    await bodyContains(page, "Step 1 of 2");
+    await bodyContains(page, "Account");
+    await bodyContains(page, "GitHub");
+    await bodyContains(page, "Optional");
     assert.ok(
       await page.evaluate(
         "!document.getElementById('onboarding-step-1').textContent.includes('separate, optional step')",
@@ -3871,7 +3874,7 @@ async function publicCheck(page, viewport, theme, state, name) {
     const hidden =
       state === "onboard-install" ? "Install GitHub App" : "Connect GitHub";
     const hiddenFocus = await page.evaluate(
-      `(()=>{const e=[...document.querySelectorAll('button,a')].find(e=>e.innerText.trim()===${JSON.stringify(hidden)}&&e.closest('[class~="grid-rows-[0fr]"]'));if(!e)return false;e.focus();return document.activeElement===e})()`,
+      `(()=>{const panel=document.getElementById('onboarding-step-2');if(!panel?.hidden||!panel.inert)return true;const e=[...panel.querySelectorAll('button,a')].find(e=>e.textContent.trim()===${JSON.stringify(hidden)});if(!e)return true;e.focus();return document.activeElement===e})()`,
     );
     equal(hiddenFocus, false, "Collapsed step must be unreachable by keyboard");
     const continueStep =
@@ -3885,7 +3888,7 @@ async function publicCheck(page, viewport, theme, state, name) {
     await page.wait(
       "document.activeElement.getAttribute('aria-controls')==='onboarding-step-2'",
     );
-    await delay(350);
+    await bodyContains(page, "Step 2 of 2");
     await capture(page, name + "-github");
     await bodyContains(
       page,
@@ -3894,7 +3897,7 @@ async function publicCheck(page, viewport, theme, state, name) {
         : "Clone repositories, open PRs and push code.",
     );
     const after = await page.evaluate(
-      `(()=>{const e=${continueStep};if(!e)return false;e.focus();return document.activeElement===e})()`,
+      `(()=>{const panel=document.getElementById('onboarding-step-1');if(!panel?.hidden||!panel.inert)return true;const e=${continueStep};if(!e)return true;e.focus();return document.activeElement===e})()`,
     );
     equal(
       after,

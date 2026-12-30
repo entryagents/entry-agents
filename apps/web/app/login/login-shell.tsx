@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SignInButton } from "@/components/auth/sign-in-button";
 import { EntryMark } from "@/components/entry-mark";
 import { CloudSkyBackdrop } from "@/components/landing/cloud-sky-backdrop";
+import { BetaBadge } from "@/components/landing/logo";
 
 interface LoginShellProps {
   readonly callbackUrl: string;
@@ -45,10 +46,11 @@ export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
           <div className="relative z-10 mx-auto my-auto w-full max-w-[340px] py-12">
             <Link
               href="/"
-              aria-label="Entry Agents home"
-              className="inline-flex text-(--l-fg) transition-opacity duration-150 hover:opacity-80"
+              aria-label="Entry Agents home, Beta"
+              className="inline-flex items-center gap-2 text-(--l-fg) transition-opacity duration-150 hover:opacity-80"
             >
               <EntryMark className="size-7" />
+              <BetaBadge className="text-(--l-fg-2)" />
             </Link>
 
             <h1 className="mt-6 font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.035em] text-(--l-fg)">
@@ -60,7 +62,7 @@ export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
             <p className="mt-3 text-sm text-(--l-fg-2)">
               {isPricingReturn
                 ? "After sign-in you can review your selected one-time pass before proceeding to checkout."
-                : "Choose an account to sign in. GitHub and Vercel deployment connections can be configured separately."}
+                : "Sign in or create an account. Repository and deployment connections can be configured separately."}
             </p>
             <div className="mt-8 grid gap-2.5">
               <SignInButton
