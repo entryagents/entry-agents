@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   GenerateImageAspectRatio,
   GenerateImageToolResult,
@@ -72,6 +73,16 @@ function resolveGatewayImageEndpoint(): {
   }
 }
 
+function authorityDigest(endpoint: string): string {
+  return createHash("sha256")
+    .update("entry-image-gateway-v1:" + endpoint)
+    .digest("hex");
+}
+export function getImageGatewayAuthority(): string | null {
+  const endpoint = resolveGatewayImageEndpoint();
+  return endpoint ? authorityDigest(endpoint.endpoint) : null;
+}
+
 export function isImageGenerationConfigured(): boolean {
   return resolveGatewayImageEndpoint() !== null;
 }
@@ -94,11 +105,14 @@ export async function requestGatewayImage(params: {
   quality?: string;
   operationId: string;
   signal?: AbortSignal;
+  gatewayAuthority?: string;
 }): Promise<VerifiedGatewayImage> {
   const endpoint = resolveGatewayImageEndpoint();
   const quote = quoteImagePair(params.model, params.size, params.quality);
   if (
     !endpoint ||
+    (params.gatewayAuthority !== undefined &&
+      authorityDigest(endpoint.endpoint) !== params.gatewayAuthority) ||
     !quote ||
     !/^[A-Za-z0-9_-]{16,128}$/.test(params.operationId)
   ) {
@@ -186,6 +200,83 @@ export async function requestGatewayImage(params: {
     ...(quote.quality ? { quality: quote.quality } : {}),
     ...(quote.quoteVersion ? { quoteVersion: quote.quoteVersion } : {}),
   };
+}
+
+/** Authenticated metadata only, never a second generation request. */
+export type GatewayImageRefusal = {
+  receiptId: string;
+  gatewayAuthority: string;
+  operationId: string;
+  modelId: string;
+  size: string;
+  quality: string;
+  version: string;
+  quotedCostMicros: number;
+};
+export async function lookupGatewayImageRefusal(
+  input: Omit<GatewayImageRefusal, "receiptId">,
+): Promise<GatewayImageRefusal | null> {
+  const endpoint = resolveGatewayImageEndpoint();
+  if (
+    !endpoint ||
+    authorityDigest(endpoint.endpoint) !== input.gatewayAuthority ||
+    !/^[a-f0-9]{64}$/.test(input.operationId) ||
+    !/^[a-f0-9]{64}$/.test(input.version) ||
+    !Number.isSafeInteger(input.quotedCostMicros) ||
+    input.quotedCostMicros <= 0
+  )
+    return null;
+  try {
+    const url = new URL(endpoint.endpoint);
+    url.pathname = url.pathname.replace(/generations$/, "operation-status");
+    const response = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + endpoint.apiKey,
+        "Idempotency-Key": input.operationId,
+      },
+      body: JSON.stringify({
+        model: input.modelId,
+        size: input.size,
+        quality: input.quality,
+        image_quote_version: input.version,
+        max_cost_usd: input.quotedCostMicros / 1_000_000,
+      }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const payload = (await readImagePayload(response, 4096)) as {
+      receipt?: Record<string, unknown>;
+    } | null;
+    const r = payload?.receipt;
+    const u = r?.usage as Record<string, unknown> | null;
+    if (
+      !r ||
+      typeof r.id !== "string" ||
+      !/^gwi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        r.id,
+      ) ||
+      response.headers.get("x-gateway-request-id") !== r.id ||
+      r.operation_id !== input.operationId ||
+      r.model !== input.modelId ||
+      r.size !== input.size ||
+      r.quality !== input.quality ||
+      r.image_quote_version !== input.version ||
+      r.quoted_cost_usd !== input.quotedCostMicros / 1_000_000 ||
+      r.status !== "provider_refused_before_dispatch" ||
+      u?.images !== 0 ||
+      u?.cost_usd !== 0
+    )
+      return null;
+    return { ...input, receiptId: r.id };
+  } catch {
+    return null;
+  }
 }
 
 /** A published URL is the authenticated application route, not provider,

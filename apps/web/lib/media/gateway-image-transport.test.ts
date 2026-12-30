@@ -3,6 +3,8 @@ import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   requestGatewayImage,
+  lookupGatewayImageRefusal,
+  getImageGatewayAuthority,
   buildGeneratedImageResult,
   isImageGenerationConfigured,
   resolveGatewayImageSize,
@@ -76,6 +78,8 @@ beforeEach(() => {
         body:
           typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
       });
+      if (url.endsWith("/images/operation-status"))
+        return providerResponse ?? new Response(null, { status: 409 });
       if (url === "https://gateway.fixture.invalid/v1/images/generations") {
         if (transportFailure)
           throw new Error(`Fetch failed: ${url}?token=${fakeSecret}`);
@@ -537,4 +541,114 @@ test("sparse matrix never switches deterministic aspect size to obtain a differe
     quality: "low",
     costMicros: 19920,
   });
+});
+
+test("only an exact gateway positive refusal can reconcile zero cost", async () => {
+  setGateway();
+  const input = {
+    operationId,
+    gatewayAuthority: getImageGatewayAuthority()!,
+    modelId: model.id,
+    size: "1024x1024",
+    quality: "low",
+    version: "b".repeat(64),
+    quotedCostMicros: 24720,
+  };
+  const id = "gwi_11111111-1111-4111-8111-111111111111";
+  const base = {
+    id,
+    operation_id: operationId,
+    model: model.id,
+    size: input.size,
+    quality: input.quality,
+    image_quote_version: input.version,
+    quoted_cost_usd: 0.02472,
+    status: "provider_refused_before_dispatch",
+    usage: { images: 0, cost_usd: 0 },
+  };
+  const response = (r: unknown, header = id, status = 200) =>
+    Response.json(
+      { receipt: r },
+      { status, headers: { "x-gateway-request-id": header } },
+    );
+  providerResponse = response(base);
+  expect(await lookupGatewayImageRefusal(input)).toEqual({
+    ...input,
+    receiptId: id,
+  });
+  expect(requests).toEqual([
+    {
+      url: "https://gateway.fixture.invalid/v1/images/operation-status",
+      authorization: "Bearer fixture-gateway",
+      operation: operationId,
+      body: {
+        model: model.id,
+        size: input.size,
+        quality: input.quality,
+        image_quote_version: input.version,
+        max_cost_usd: 0.02472,
+      },
+    },
+  ]);
+  for (const bad of [
+    { ...base, operation_id: "f".repeat(64) },
+    { ...base, model: "other" },
+    { ...base, size: "1536x1024" },
+    { ...base, quality: "high" },
+    { ...base, image_quote_version: "f".repeat(64) },
+    { ...base, quoted_cost_usd: 0 },
+    { ...base, status: "uncertain" },
+    { ...base, usage: { images: 0 } },
+    { ...base, usage: { images: 0, cost_usd: 0.01 } },
+    { ...base, usage: { images: 1, cost_usd: 0 } },
+  ]) {
+    providerResponse = response(bad);
+    expect(await lookupGatewayImageRefusal(input)).toBeNull();
+  }
+  const callCount = requests.length;
+  expect(
+    await lookupGatewayImageRefusal({
+      ...input,
+      gatewayAuthority: "f".repeat(64),
+    }),
+  ).toBeNull();
+  expect(requests).toHaveLength(callCount);
+  providerResponse = response(base, id, 401);
+  expect(await lookupGatewayImageRefusal(input)).toBeNull();
+  providerResponse = response(base, "different");
+  expect(await lookupGatewayImageRefusal(input)).toBeNull();
+  providerResponse = response(base, id, 409);
+  expect(await lookupGatewayImageRefusal(input)).toBeNull();
+  providerResponse = Response.json(
+    { receipt: base, padding: "x".repeat(5000) },
+    { headers: { "x-gateway-request-id": id } },
+  );
+  expect(await lookupGatewayImageRefusal(input)).toBeNull();
+});
+
+test("a changed gateway origin cannot dispatch or reconcile the prior operation", async () => {
+  setGateway();
+  const authority = getImageGatewayAuthority()!;
+  process.env.GATEWAY_BASE_URL = "https://other.fixture.invalid/v1";
+  await expect(
+    requestGatewayImage({
+      prompt: request.prompt,
+      model,
+      size: "1024x1024",
+      operationId,
+      gatewayAuthority: authority,
+    }),
+  ).rejects.toThrow("image_request_unavailable");
+  expect(
+    await lookupGatewayImageRefusal({
+      operationId,
+      modelId: model.id,
+      size: "1024x1024",
+      quality: "low",
+      version: "b".repeat(64),
+      quotedCostMicros: 24720,
+      gatewayAuthority: authority,
+    }),
+  ).toBeNull();
+  expect(requests).toHaveLength(0);
 });

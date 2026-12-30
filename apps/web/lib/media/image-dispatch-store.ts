@@ -19,6 +19,7 @@ import {
   transitionStagedCreditTx,
   type CreditHoldScope,
 } from "@/lib/billing/shared-credit-hold-authority";
+import type { GatewayImageRefusal } from "./gateway-image-transport";
 import { imageDimensions, isImageQuality } from "./image-catalog";
 import {
   isImageArtifactPointer,
@@ -58,6 +59,12 @@ export type ImageClaim = Omit<ImageDispatchIdentity, "toolCallId"> & {
   provider: string;
   priceMicros: number;
   sharedCreditScope?: CreditHoldScope;
+  refusalQuote?: {
+    size: string;
+    quality: string;
+    version: string;
+    gatewayAuthority: string;
+  };
 };
 
 /** Immutable provider request binding for the coordinated credit path.
@@ -67,6 +74,7 @@ type ImageRequestBinding = {
   size: string;
   quality?: string;
   quoteVersion?: string;
+  gatewayAuthority?: string;
 };
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -83,7 +91,9 @@ function sharedImageScope(
     !imageDimensions(binding.size) ||
     !isImageQuality(binding.quality) ||
     !binding.quoteVersion ||
-    !/^[a-f0-9]{64}$/.test(binding.quoteVersion)
+    !/^[a-f0-9]{64}$/.test(binding.quoteVersion) ||
+    (binding.gatewayAuthority !== undefined &&
+      !/^[a-f0-9]{64}$/.test(binding.gatewayAuthority))
   )
     return null;
   return {
@@ -101,6 +111,7 @@ function sharedImageScope(
       binding.quoteVersion,
       claim.priceMicros,
       hash([claim.id, binding.prompt]),
+      ...(binding.gatewayAuthority ? [binding.gatewayAuthority] : []),
     ]),
   };
 }
@@ -160,7 +171,19 @@ export async function claimImageDispatch(
   const coordinated = sharedCreditHoldAuthorityReady();
   const creditScope = coordinated ? sharedImageScope(claim, binding) : null;
   if (coordinated && !creditScope) return null;
-  if (creditScope) claim.sharedCreditScope = creditScope;
+  if (creditScope) {
+    claim.sharedCreditScope = creditScope;
+    if (
+      binding?.gatewayAuthority &&
+      /^[a-f0-9]{64}$/.test(binding.gatewayAuthority)
+    )
+      claim.refusalQuote = {
+        size: binding!.size,
+        quality: binding!.quality!,
+        version: binding!.quoteVersion!,
+        gatewayAuthority: binding.gatewayAuthority,
+      };
+  }
   const { sharedCreditScope: _hold, ...attemptValues } = claim;
   try {
     return await db.transaction(async (tx) => {
@@ -272,6 +295,194 @@ export async function claimImageDispatch(
     if (error instanceof ImageClaimPublicationError) return null;
     throw error;
   }
+}
+
+// A replay reconstructs the immutable shared hold scope from the exact
+// original request. It may only read a status; it never returns dispatch permission.
+export async function findImageRefusalClaim(
+  identity: ImageDispatchIdentity,
+  model: { id: string; provider: string; costMicros: number },
+  binding: ImageRequestBinding,
+): Promise<ImageClaim | null> {
+  if (!sharedCreditHoldAuthorityReady()) return null;
+  const { toolCallId: _, ...ownerScope } = identity;
+  const claim: ImageClaim = {
+    ...ownerScope,
+    id: imageOperationId(identity),
+    modelId: model.id,
+    provider: model.provider,
+    priceMicros: model.costMicros,
+  };
+  const scope = sharedImageScope(claim, binding);
+  if (
+    !scope ||
+    !binding.gatewayAuthority ||
+    !/^[a-f0-9]{64}$/.test(binding.gatewayAuthority)
+  )
+    return null;
+  claim.sharedCreditScope = scope;
+  claim.refusalQuote = {
+    size: binding.size,
+    quality: binding.quality!,
+    version: binding.quoteVersion!,
+    gatewayAuthority: binding.gatewayAuthority,
+  };
+  const [prior] = await db
+    .select({ id: attempts.id })
+    .from(attempts)
+    .innerJoin(
+      creditOperationHolds,
+      and(
+        eq(creditOperationHolds.owner, scope.owner),
+        eq(creditOperationHolds.attempt, scope.attempt),
+        eq(creditOperationHolds.producer, "image"),
+        eq(creditOperationHolds.model, scope.model),
+        eq(creditOperationHolds.tariff, scope.tariff),
+        eq(creditOperationHolds.maximumMicros, claim.priceMicros),
+        inArray(creditOperationHolds.state, [
+          "dispatched",
+          "unknown",
+          "settled",
+        ]),
+      ),
+    )
+    .where(
+      and(
+        eq(attempts.id, claim.id),
+        eq(attempts.userId, claim.userId),
+        eq(attempts.sessionId, claim.sessionId),
+        eq(attempts.chatId, claim.chatId),
+        eq(attempts.workflowRunId, claim.workflowRunId),
+        eq(attempts.messageId, claim.messageId),
+        eq(attempts.modelId, claim.modelId),
+        eq(attempts.provider, claim.provider),
+        eq(attempts.priceMicros, claim.priceMicros),
+        sql`${attempts.refusalQuote} = ${JSON.stringify(claim.refusalQuote)}::jsonb`,
+        inArray(attempts.status, ["claimed", "unknown", "refused"]),
+      ),
+    )
+    .limit(1);
+  return prior ? claim : null;
+}
+
+/** An authenticated, exact affirmative refusal releases only its own shared
+ * hold. No artifact or usage event is fabricated. Canonical zero journal and
+ * terminal attempt publication are atomic, with no second provider dispatch. */
+export async function settleImagePreflightRefusal(
+  claim: ImageClaim,
+  receipt: GatewayImageRefusal,
+): Promise<boolean> {
+  if (
+    !sharedCreditHoldAuthorityReady() ||
+    !matchesSharedImageScope(claim) ||
+    !claim.refusalQuote ||
+    receipt.operationId !== claim.id ||
+    receipt.modelId !== claim.modelId ||
+    receipt.quotedCostMicros !== claim.priceMicros ||
+    receipt.size !== claim.refusalQuote.size ||
+    receipt.quality !== claim.refusalQuote.quality ||
+    receipt.version !== claim.refusalQuote.version ||
+    receipt.gatewayAuthority !== claim.refusalQuote.gatewayAuthority ||
+    !/^gwi_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      receipt.receiptId,
+    )
+  )
+    return false;
+  const scope = claim.sharedCreditScope!;
+  const proof = {
+    key: hash(["entry-image-provider-receipt-v1", receipt.receiptId]),
+    digest: hash([
+      "entry-image-refused-v1",
+      claim.id,
+      scope.tariff,
+      receipt.modelId,
+      receipt.size,
+      receipt.quality,
+      receipt.version,
+      receipt.gatewayAuthority,
+      receipt.quotedCostMicros,
+      receipt.receiptId,
+    ]),
+    billedMicros: 0,
+  };
+  return db.transaction(async (tx) => {
+    await prepareLots(tx, claim.userId);
+    const [row] = await tx
+      .select()
+      .from(attempts)
+      .where(and(eq(attempts.id, claim.id), eq(attempts.userId, claim.userId)))
+      .for("update");
+    if (
+      !row ||
+      row.sessionId !== claim.sessionId ||
+      row.chatId !== claim.chatId ||
+      row.workflowRunId !== claim.workflowRunId ||
+      row.messageId !== claim.messageId ||
+      row.modelId !== claim.modelId ||
+      row.provider !== claim.provider ||
+      row.priceMicros !== claim.priceMicros ||
+      row.refusalQuote?.size !== receipt.size ||
+      row.refusalQuote.quality !== receipt.quality ||
+      row.refusalQuote.version !== receipt.version ||
+      row.refusalQuote.gatewayAuthority !== receipt.gatewayAuthority
+    )
+      return false;
+    // Match the original maximum and full immutable hold scope. Refused
+    // replay never repairs an orphan via settlement (normal lot prep may run).
+    const [hold] = await tx
+      .select()
+      .from(creditOperationHolds)
+      .where(
+        and(
+          eq(creditOperationHolds.owner, scope.owner),
+          eq(creditOperationHolds.attempt, scope.attempt),
+          eq(creditOperationHolds.producer, scope.producer),
+          eq(creditOperationHolds.model, scope.model),
+          eq(creditOperationHolds.tariff, scope.tariff),
+          eq(creditOperationHolds.maximumMicros, claim.priceMicros),
+        ),
+      )
+      .limit(1);
+    if (!hold) return false;
+    if (row.status === "refused") {
+      if (
+        row.gatewayReceiptId !== receipt.receiptId ||
+        hold.state !== "settled" ||
+        hold.receiptKey !== proof.key ||
+        hold.receiptDigest !== proof.digest ||
+        hold.billedMicros !== 0 ||
+        hold.chargedCents !== 0
+      )
+        return false;
+      const [journal] = await tx
+        .select({ id: billingUsageEvents.id })
+        .from(billingUsageEvents)
+        .where(
+          and(
+            eq(billingUsageEvents.userId, scope.owner),
+            eq(billingUsageEvents.reference, "image:" + claim.id),
+            eq(billingUsageEvents.modelId, claim.modelId),
+            eq(billingUsageEvents.costMicros, 0),
+          ),
+        )
+        .limit(1);
+      return Boolean(journal);
+    }
+    if (row.status !== "claimed" && row.status !== "unknown") return false;
+    const settled = await settleStagedCreditTx(tx, scope, proof);
+    if (settled.outcome !== "settled") return false;
+    const [updated] = await tx
+      .update(attempts)
+      .set({
+        status: "refused",
+        gatewayReceiptId: receipt.receiptId,
+        settledAt: new Date(),
+      })
+      .where(and(eq(attempts.id, claim.id), eq(attempts.userId, claim.userId)))
+      .returning({ id: attempts.id });
+    if (!updated) throw new ImageClaimPublicationError();
+    return true;
+  });
 }
 
 export async function markImageDispatchUnknown(

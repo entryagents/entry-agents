@@ -75,6 +75,8 @@ test.skipIf(!port)(
         confirmImageArtifact,
         settleImageDispatch,
         readSettledImageDispatch,
+        findImageRefusalClaim,
+        settleImagePreflightRefusal,
         imageOperationId,
       } = await import("./image-dispatch-store");
       const { isGatewayImageGenerationEnabled } =
@@ -88,6 +90,8 @@ test.skipIf(!port)(
         ["claim-rollback", 10],
         ["mixed", 3],
         ["canonical", 10],
+        ["refusal", 3],
+        ["refusal-rollback", 3],
       ] as const;
       for (const [owner, cents] of owners) {
         await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor) values(${owner},${owner},'builder_monthly',${cents},0,now())`;
@@ -112,6 +116,7 @@ test.skipIf(!port)(
       };
       const binding = {
         prompt: "Synthetic prompt",
+        gatewayAuthority: "e".repeat(64),
         size: "1024x1024",
         quality: "low",
         quoteVersion: "a".repeat(64),
@@ -482,6 +487,112 @@ test.skipIf(!port)(
         blocked_reason: "legacy_debit_present",
         journal: 1,
       });
+      // Exact affirmative proof releases the reserved capacity, not a generic
+      // failure. Reconstruct the original claim after a lost response.
+      const refused = (await claimImageDispatch(
+        identity("refusal"),
+        model,
+        true,
+        binding,
+      ))!;
+      await markImageDispatchUnknown(refused);
+      expect(
+        await claimImageDispatch(identity("refusal"), model, true, binding),
+      ).toBeNull();
+      expect(
+        await findImageRefusalClaim(identity("refusal"), model, {
+          ...binding,
+          prompt: "wrong",
+        }),
+      ).toBeNull();
+      const reconstructed = (await findImageRefusalClaim(
+        identity("refusal"),
+        model,
+        binding,
+      ))!;
+      expect(reconstructed).toEqual(refused);
+      const proof = {
+        receiptId: "gwi_11111111-1111-4111-8111-111111111111",
+        gatewayAuthority: binding.gatewayAuthority,
+        operationId: refused.id,
+        modelId: model.id,
+        size: binding.size,
+        quality: binding.quality,
+        version: binding.quoteVersion,
+        quotedCostMicros: model.costMicros,
+      };
+      for (const bad of [
+        { ...proof, quality: "high" },
+        { ...proof, gatewayAuthority: "f".repeat(64) },
+        { ...proof, quotedCostMicros: 0 },
+        { ...proof, operationId: "f".repeat(64) },
+        { ...proof, version: "f".repeat(64) },
+      ])
+        expect(await settleImagePreflightRefusal(reconstructed, bad)).toBe(
+          false,
+        );
+      const [heldBefore] =
+        await observer`select state from credit_operation_holds where owner='refusal'`;
+      expect(heldBefore.state).toBe("unknown");
+      expect(
+        await Promise.all([
+          settleImagePreflightRefusal(reconstructed, proof),
+          settleImagePreflightRefusal(reconstructed, proof),
+        ]),
+      ).toEqual([true, true]);
+      const [released] =
+        await observer`select a.status,a.artifact_key,h.state,h.billed_micros,h.charged_cents,u.credit_balance_cents,
+        (select count(*)::int from billing_usage_events where user_id='refusal' and cost_micros=0) journal,
+        (select count(*)::int from usage_events where user_id='refusal') usage
+        from image_generation_attempts a join credit_operation_holds h on h.owner=a.user_id and h.attempt=a.id join users u on u.id=a.user_id where a.id=${refused.id}`;
+      expect(released).toMatchObject({
+        status: "refused",
+        artifact_key: null,
+        state: "settled",
+        billed_micros: 0,
+        charged_cents: 0,
+        credit_balance_cents: 3,
+        journal: 1,
+        usage: 0,
+      });
+      expect(await markImageReceiptVerified(refused, proof.receiptId)).toBe(
+        false,
+      );
+      expect(
+        await claimImageDispatch(identity("refusal"), model, true, binding),
+      ).toBeNull();
+      expect(
+        await claimImageDispatch(
+          identity("refusal", "different-tool"),
+          model,
+          true,
+          binding,
+        ),
+      ).not.toBeNull();
+      const rolled = (await claimImageDispatch(
+        identity("refusal-rollback"),
+        model,
+        true,
+        binding,
+      ))!;
+      const rolledProof = {
+        ...proof,
+        operationId: rolled.id,
+        receiptId: "gwi_22222222-2222-4222-8222-222222222222",
+      };
+      await observer`alter table image_generation_attempts add constraint fixture_refusal_rollback check (user_id <> 'refusal-rollback' or status <> 'refused')`;
+      await expect(
+        settleImagePreflightRefusal(rolled, rolledProof),
+      ).rejects.toThrow();
+      const [rollbackState] =
+        await observer`select a.status,h.state,(select count(*)::int from billing_usage_events where user_id='refusal-rollback') journal from image_generation_attempts a join credit_operation_holds h on h.owner=a.user_id and h.attempt=a.id where a.id=${rolled.id}`;
+      expect(rollbackState).toMatchObject({
+        status: "claimed",
+        state: "dispatched",
+        journal: 0,
+      });
+      await observer`alter table image_generation_attempts drop constraint fixture_refusal_rollback`;
+      expect(await settleImagePreflightRefusal(rolled, rolledProof)).toBe(true);
       expect(isGatewayImageGenerationEnabled()).toBe(false);
     } finally {
       globalThis.fetch = originalFetch;

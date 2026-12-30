@@ -49,6 +49,54 @@ test.skipIf(!port)(
           if (stmt.trim()) await observer.unsafe(stmt);
         }
       }
+      // Preserve the exact 0108 migration replay test on its historical
+      // schema before intentionally evolving the table in 0116.
+      await observer`insert into users(id,username) values('legacy-fixture','legacy-fixture')`;
+      await observer`insert into image_generation_attempts(id,user_id,session_id,chat_id,workflow_run_id,message_id,model_id,provider,price_micros,status)
+        values('legacy-replay','legacy-fixture','s','c','r','m','model','provider',1,'unknown')`;
+      const migration = await readFile(
+        join(migrations, "0108_image_generation_attempts.sql"),
+        "utf8",
+      );
+      const [beforeReplay] =
+        await observer`select count(*)::int n from image_generation_attempts`;
+      await Promise.all([observer.unsafe(migration), sql.unsafe(migration)]);
+      const [afterReplay] =
+        await observer`select count(*)::int n from image_generation_attempts`;
+      expect(afterReplay).toEqual(beforeReplay);
+      await expect(
+        observer.begin(async (tx) => {
+          await tx`drop index image_attempts_owner_status_idx`;
+          await tx.unsafe(migration);
+        }),
+      ).rejects.toThrow("does not match completed shape");
+      await expect(
+        observer.begin(async (tx) => {
+          await tx`drop table image_generation_attempts`;
+          await tx`create table image_generation_attempts(id text primary key)`;
+          await tx.unsafe(migration);
+        }),
+      ).rejects.toThrow("does not match completed shape");
+      // Apply only the additive image schema migration; keep this legacy
+      // accounting fixture independent of staged producer authority changes.
+      for (const stmt of (
+        await readFile(
+          join(migrations, "0116_image_refusal_recovery.sql"),
+          "utf8",
+        )
+      ).split("--> statement-breakpoint")) {
+        if (stmt.trim()) await observer.unsafe(stmt);
+      }
+      await expect(observer.unsafe(migration)).rejects.toThrow(
+        "does not match completed shape",
+      );
+      const [retainedLegacy] =
+        await observer`select status,refusal_quote from image_generation_attempts where id='legacy-replay'`;
+      expect(retainedLegacy).toEqual({
+        status: "unknown",
+        refusal_quote: null,
+      });
+      await observer`delete from users where id='legacy-fixture'`;
       const db = drizzle(sql, { schema });
       mock.module("server-only", () => ({}));
       mock.module("@/lib/db/client", () => ({ db }));
@@ -367,37 +415,6 @@ test.skipIf(!port)(
           false,
         ),
       ).toBeNull();
-      // The legacy migration reconciler can commit DDL before acknowledging
-      // it. An exact completed replay preserves rows; partial or drifted
-      // schema is refused, not silently accepted as already applied.
-      const migration = await readFile(
-        join(migrations, "0108_image_generation_attempts.sql"),
-        "utf8",
-      );
-      const [beforeReplay] =
-        await observer`select count(*)::int n from image_generation_attempts`;
-      await Promise.all([observer.unsafe(migration), sql.unsafe(migration)]);
-      const [afterReplay] =
-        await observer`select count(*)::int n from image_generation_attempts`;
-      expect(afterReplay).toEqual(beforeReplay);
-      await observer`drop index image_attempts_owner_status_idx`;
-      let refused = "";
-      try {
-        await observer.unsafe(migration);
-      } catch (error) {
-        refused = String(error);
-      }
-      expect(refused).toContain("does not match completed shape");
-      // A partial table from an old/incorrect migration must not be adopted.
-      await observer`drop table image_generation_attempts`;
-      await observer`create table image_generation_attempts(id text primary key)`;
-      refused = "";
-      try {
-        await observer.unsafe(migration);
-      } catch (error) {
-        refused = String(error);
-      }
-      expect(refused).toContain("does not match completed shape");
     } finally {
       globalThis.fetch = originalFetch;
       await Promise.allSettled(clients.map((c) => c.end({ timeout: 2 })));
