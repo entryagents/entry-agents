@@ -24,6 +24,9 @@ mock.module("@/lib/db/automations", () => ({
   getAutomationById: async () => automation,
   listAutomationRuns: async () => [],
   updateAutomation: async () => undefined,
+  updateAutomationBySchedulerRevision: async () => {
+    throw new Error("Unexpected schedule edit in deletion fixture");
+  },
   deleteInactiveAutomation: async () => {
     deletes++;
     return deleteAllowed;
