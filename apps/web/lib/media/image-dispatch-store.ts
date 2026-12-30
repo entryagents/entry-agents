@@ -6,11 +6,20 @@ import { db } from "@/lib/db/client";
 import {
   imageGenerationAttempts as attempts,
   billingUsageEvents,
+  creditOperationHolds,
   creditTransactions,
   usageEvents,
   users,
 } from "@/lib/db/schema";
 import { prepareLots, spendFromLots } from "@/lib/billing/credit-lots";
+import {
+  reserveStagedCreditTx,
+  settleStagedCreditTx,
+  sharedCreditHoldAuthorityReady,
+  transitionStagedCreditTx,
+  type CreditHoldScope,
+} from "@/lib/billing/shared-credit-hold-authority";
+import { imageDimensions, isImageQuality } from "./image-catalog";
 import {
   isImageArtifactPointer,
   type ImageArtifactPointer,
@@ -48,7 +57,73 @@ export type ImageClaim = Omit<ImageDispatchIdentity, "toolCallId"> & {
   modelId: string;
   provider: string;
   priceMicros: number;
+  sharedCreditScope?: CreditHoldScope;
 };
+
+/** Immutable provider request binding for the coordinated credit path.
+ * Only a digest is persisted, in the hold tariff; never persist the prompt. */
+type ImageRequestBinding = {
+  prompt: string;
+  size: string;
+  quality?: string;
+  quoteVersion?: string;
+};
+const hash = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+function sharedImageScope(
+  claim: ImageClaim,
+  binding: ImageRequestBinding | undefined,
+): CreditHoldScope | null {
+  if (
+    !binding ||
+    typeof binding.prompt !== "string" ||
+    !binding.prompt.length ||
+    binding.prompt.length > 2000 ||
+    !imageDimensions(binding.size) ||
+    !isImageQuality(binding.quality) ||
+    !binding.quoteVersion ||
+    !/^[a-f0-9]{64}$/.test(binding.quoteVersion)
+  )
+    return null;
+  return {
+    owner: claim.userId,
+    attempt: claim.id,
+    producer: "image",
+    model: claim.modelId,
+    tariff: hash([
+      "entry-image-shared-v1",
+      claim.id,
+      claim.modelId,
+      claim.provider,
+      binding.size,
+      binding.quality,
+      binding.quoteVersion,
+      claim.priceMicros,
+      hash([claim.id, binding.prompt]),
+    ]),
+  };
+}
+
+function matchesSharedImageScope(claim: ImageClaim): boolean {
+  const scope = claim.sharedCreditScope;
+  return Boolean(
+    scope &&
+    scope.owner === claim.userId &&
+    scope.attempt === claim.id &&
+    scope.producer === "image" &&
+    scope.model === claim.modelId,
+  );
+}
+
+// Reserve and dispatch authorization must roll back together with the real
+// image attempt if any invariant fails inside their shared transaction.
+class ImageClaimPublicationError extends Error {
+  constructor() {
+    super("Image attempt and shared authorization were not published");
+    this.name = "ImageClaimPublicationError";
+  }
+}
 
 // Unresolved claims remain held until exact receipt or proof of no dispatch.
 // Timeouts and lost acknowledgements cannot authorize a second charge.
@@ -61,6 +136,7 @@ export async function claimImageDispatch(
     costMicros: number;
   },
   enforceCreditBlock: boolean,
+  binding?: ImageRequestBinding,
 ): Promise<ImageClaim | null> {
   if (
     !identity.toolCallId ||
@@ -78,74 +154,158 @@ export async function claimImageDispatch(
     provider: model.provider,
     priceMicros: model.costMicros,
   };
-  return db.transaction(async (tx) => {
-    // Same owner-first lock as every ledger transaction.
-    const prepared = await prepareLots(tx, identity.userId);
-    const [current] = await tx
-      .select({ admin: users.isAdmin, accrued: users.billingAccruedMicros })
-      .from(users)
-      .where(eq(users.id, identity.userId));
-    if (!current || (!enforceCreditBlock && !current.admin)) return null;
-    const [duplicate] = await tx
-      .select({ id: attempts.id })
-      .from(attempts)
-      .where(eq(attempts.id, claim.id))
-      .limit(1);
-    if (duplicate) return null;
-    // A new tool id is not permission to repeat an uncertain dispatch
-    // within the same assistant turn. Parallel calls are serialized.
-    const [uncertain] = await tx
-      .select({ id: attempts.id })
-      .from(attempts)
-      .where(
-        and(
-          eq(attempts.userId, identity.userId),
-          eq(attempts.messageId, identity.messageId),
-          eq(attempts.chatId, identity.chatId),
-          inArray(attempts.status, ["claimed", "unknown", "verified"]),
-        ),
-      )
-      .limit(1);
-    if (uncertain) return null;
-    const [pending] = await tx
-      .select({
-        sum: sql<number>`coalesce(sum(${attempts.priceMicros}),0)::double precision`,
-      })
-      .from(attempts)
-      .where(
-        and(
-          eq(attempts.userId, identity.userId),
-          inArray(attempts.status, ["claimed", "unknown", "verified"]),
-        ),
-      );
-    if (
-      enforceCreditBlock &&
-      prepared.balanceCents * 10_000 - current.accrued - (pending?.sum ?? 0) <
-        claim.priceMicros
-    )
-      return null;
-    const [inserted] = await tx
-      .insert(attempts)
-      .values({ ...claim, status: "claimed" })
-      .onConflictDoNothing()
-      .returning({ id: attempts.id });
-    return inserted ? claim : null;
-  });
+  // Hard-off in current releases. This is the existing runtime producer,
+  // not a separate image-attempt store. Never fall back if coordination is
+  // required but the exact request binding cannot be proven.
+  const coordinated = sharedCreditHoldAuthorityReady();
+  const creditScope = coordinated ? sharedImageScope(claim, binding) : null;
+  if (coordinated && !creditScope) return null;
+  if (creditScope) claim.sharedCreditScope = creditScope;
+  const { sharedCreditScope: _hold, ...attemptValues } = claim;
+  try {
+    return await db.transaction(async (tx) => {
+      // Same owner-first lock as every ledger transaction.
+      const prepared = await prepareLots(tx, identity.userId);
+      const [current] = await tx
+        .select({ admin: users.isAdmin, accrued: users.billingAccruedMicros })
+        .from(users)
+        .where(eq(users.id, identity.userId));
+      if (!current || (!enforceCreditBlock && !current.admin)) return null;
+      const [duplicate] = await tx
+        .select({ id: attempts.id })
+        .from(attempts)
+        .where(eq(attempts.id, claim.id))
+        .limit(1);
+      if (duplicate) return null;
+      // A new tool id is not permission to repeat an uncertain dispatch
+      // within the same assistant turn. Parallel calls are serialized.
+      const [uncertain] = await tx
+        .select({ id: attempts.id })
+        .from(attempts)
+        .where(
+          and(
+            eq(attempts.userId, identity.userId),
+            eq(attempts.messageId, identity.messageId),
+            eq(attempts.chatId, identity.chatId),
+            inArray(attempts.status, ["claimed", "unknown", "verified"]),
+          ),
+        )
+        .limit(1);
+      if (uncertain) return null;
+      if (creditScope) {
+        // Old unresolved effects cannot be covered by a new authority. Drain
+        // them before any coordinated dispatch. Other shared image holds are
+        // already included by reserveStagedCreditTx, never subtract twice.
+        const [legacyPending] = await tx
+          .select({ id: attempts.id })
+          .from(attempts)
+          .leftJoin(
+            creditOperationHolds,
+            and(
+              eq(creditOperationHolds.owner, attempts.userId),
+              eq(creditOperationHolds.attempt, attempts.id),
+              eq(creditOperationHolds.producer, "image"),
+              eq(creditOperationHolds.model, attempts.modelId),
+              eq(creditOperationHolds.maximumMicros, attempts.priceMicros),
+              inArray(creditOperationHolds.state, [
+                "held",
+                "dispatched",
+                "unknown",
+                "blocked",
+              ]),
+            ),
+          )
+          .where(
+            and(
+              eq(attempts.userId, identity.userId),
+              inArray(attempts.status, ["claimed", "unknown", "verified"]),
+              isNull(creditOperationHolds.id),
+            ),
+          )
+          .limit(1);
+        if (legacyPending) return null;
+        const reserved = await reserveStagedCreditTx(
+          tx,
+          creditScope,
+          claim.priceMicros,
+        );
+        if (reserved.outcome !== "reserved") return null;
+      } else {
+        const [pending] = await tx
+          .select({
+            sum: sql<number>`coalesce(sum(${attempts.priceMicros}),0)::double precision`,
+          })
+          .from(attempts)
+          .where(
+            and(
+              eq(attempts.userId, identity.userId),
+              inArray(attempts.status, ["claimed", "unknown", "verified"]),
+            ),
+          );
+        if (
+          enforceCreditBlock &&
+          prepared.balanceCents * 10_000 -
+            current.accrued -
+            (pending?.sum ?? 0) <
+            claim.priceMicros
+        )
+          return null;
+      }
+      const [inserted] = await tx
+        .insert(attempts)
+        .values({ ...attemptValues, status: "claimed" })
+        .onConflictDoNothing()
+        .returning({ id: attempts.id });
+      if (creditScope) {
+        if (!inserted) throw new ImageClaimPublicationError();
+        const authorized = await transitionStagedCreditTx(
+          tx,
+          creditScope,
+          "dispatch",
+        );
+        if (authorized.outcome !== "dispatch_once")
+          throw new ImageClaimPublicationError();
+      }
+      return inserted ? claim : null;
+    });
+  } catch (error) {
+    if (error instanceof ImageClaimPublicationError) return null;
+    throw error;
+  }
 }
 
 export async function markImageDispatchUnknown(
   claim: ImageClaim,
 ): Promise<void> {
-  await db
-    .update(attempts)
-    .set({ status: "unknown" })
-    .where(
-      and(
-        eq(attempts.id, claim.id),
-        eq(attempts.userId, claim.userId),
-        eq(attempts.status, "claimed"),
-      ),
+  const where = and(
+    eq(attempts.id, claim.id),
+    eq(attempts.userId, claim.userId),
+    eq(attempts.status, "claimed"),
+  );
+  if (!claim.sharedCreditScope) {
+    if (sharedCreditHoldAuthorityReady()) return;
+    await db.update(attempts).set({ status: "unknown" }).where(where);
+    return;
+  }
+  if (!matchesSharedImageScope(claim)) return;
+  await db.transaction(async (tx) => {
+    await prepareLots(tx, claim.userId);
+    const [row] = await tx
+      .select({ id: attempts.id })
+      .from(attempts)
+      .where(where)
+      .for("update");
+    // A verified attempt retains its financial receipt; do not turn a
+    // known payment into unknown merely because delivery failed.
+    if (!row) return;
+    const transitioned = await transitionStagedCreditTx(
+      tx,
+      claim.sharedCreditScope!,
+      "unknown",
     );
+    if (transitioned.outcome !== "unknown") return;
+    await tx.update(attempts).set({ status: "unknown" }).where(where);
+  });
 }
 
 /** Record a financial receipt independently of wallet settlement. If
@@ -382,6 +542,29 @@ export async function readSettledImageDispatch(
   return row ? { balanceCents: row.balanceCents, duplicate: true } : null;
 }
 
+function sharedImageReceipt(
+  claim: ImageClaim,
+  receiptId: string,
+  pointer: ImageArtifactPointer,
+) {
+  return {
+    key: hash(["entry-image-provider-receipt-v1", receiptId]),
+    digest: hash([
+      "entry-image-shared-receipt-v1",
+      claim.id,
+      claim.sharedCreditScope?.tariff,
+      claim.modelId,
+      claim.provider,
+      claim.priceMicros,
+      receiptId,
+      pointer.key,
+      pointer.sha256,
+      pointer.bytes,
+    ]),
+    billedMicros: claim.priceMicros,
+  };
+}
+
 /**
  * Debit the known retail tariff, record one attributed usage row, and settle
  * the image claim in one PostgreSQL transaction. It is intentionally not a
@@ -399,6 +582,11 @@ export async function settleImageDispatch(
     !Number.isSafeInteger(receiptMicros) ||
     receiptMicros <= 0 ||
     receiptMicros !== claim.priceMicros
+  )
+    return null;
+  if (
+    (claim.sharedCreditScope && !matchesSharedImageScope(claim)) ||
+    (!claim.sharedCreditScope && sharedCreditHoldAuthorityReady())
   )
     return null;
   return db.transaction(async (tx) => {
@@ -428,74 +616,115 @@ export async function settleImageDispatch(
       attempt.provider !== claim.provider
     )
       return null;
-    if (attempt.status === "settled") {
-      return attempt.gatewayReceiptId === receiptId
-        ? { balanceCents: current.balance, duplicate: true }
-        : null;
-    }
     if (
-      attempt.status !== "verified" ||
+      (attempt.status !== "verified" && attempt.status !== "settled") ||
       attempt.gatewayReceiptId !== receiptId ||
       !attempt.artifactKey ||
       !attempt.artifactSha256 ||
       attempt.artifactBytes === null ||
-      !attempt.artifactVerifiedAt ||
+      !attempt.artifactVerifiedAt
+    )
+      return null;
+    const pointer = {
+      key: attempt.artifactKey,
+      sha256: attempt.artifactSha256,
+      bytes: attempt.artifactBytes,
+    };
+    if (
       !isImageArtifactPointer(
         { userId: claim.userId, operationId: claim.id },
-        {
-          key: attempt.artifactKey,
-          sha256: attempt.artifactSha256,
-          bytes: attempt.artifactBytes,
-        },
+        pointer,
       )
     )
       return null;
-    // Never put a non-admin's account below zero on image settlement. A
-    // concurrent language charge can still consume reserved funds: until
-    // shared pre-dispatch reservations exist the runtime flag remains off.
-    if (
-      enforceCreditBlock &&
-      prepared.balanceCents * 10_000 - current.accrued < receiptMicros
-    )
-      return null;
+    if (attempt.status === "settled") {
+      if (claim.sharedCreditScope) {
+        // This is a read-only replay. Calling settlement on an inconsistent
+        // already-settled attempt could debit an orphan hold a second time.
+        const scope = claim.sharedCreditScope;
+        const receipt = sharedImageReceipt(claim, receiptId, pointer);
+        const [existing] = await tx
+          .select({ id: creditOperationHolds.id })
+          .from(creditOperationHolds)
+          .where(
+            and(
+              eq(creditOperationHolds.owner, scope.owner),
+              eq(creditOperationHolds.attempt, scope.attempt),
+              eq(creditOperationHolds.producer, scope.producer),
+              eq(creditOperationHolds.model, scope.model),
+              eq(creditOperationHolds.tariff, scope.tariff),
+              eq(creditOperationHolds.maximumMicros, claim.priceMicros),
+              eq(creditOperationHolds.state, "settled"),
+              eq(creditOperationHolds.receiptKey, receipt.key),
+              eq(creditOperationHolds.receiptDigest, receipt.digest),
+              eq(creditOperationHolds.billedMicros, receipt.billedMicros),
+            ),
+          )
+          .limit(1);
+        if (!existing) return null;
+      }
+      return { balanceCents: current.balance, duplicate: true };
+    }
     const reference = `image:${attempt.id}`;
-    const [inserted] = await tx
-      .insert(billingUsageEvents)
-      .values({
-        id: nanoid(),
-        userId: claim.userId,
-        reference,
-        costMicros: receiptMicros,
-        modelId: attempt.modelId,
-      })
-      .onConflictDoNothing({
-        target: [billingUsageEvents.userId, billingUsageEvents.reference],
-      })
-      .returning({ id: billingUsageEvents.id });
-    // An unexpected orphan ledger entry is not settlement authority.
-    if (!inserted) return null;
-    const micros = current.accrued + receiptMicros;
-    const chargedCents = Math.floor(micros / 10_000);
-    if (chargedCents > 0) await spendFromLots(tx, claim.userId, chargedCents);
-    const balanceCents = current.balance - chargedCents;
-    await tx
-      .update(users)
-      .set({
-        billingAccruedMicros: micros % 10_000,
-        creditBalanceCents: balanceCents,
-      })
-      .where(eq(users.id, claim.userId));
-    if (chargedCents > 0)
-      await tx.insert(creditTransactions).values({
-        id: nanoid(),
-        userId: claim.userId,
-        type: "usage_debit",
-        amountCents: -chargedCents,
-        balanceAfterCents: balanceCents,
-        description: `Image generation: ${attempt.modelId}`,
-        modelId: attempt.modelId,
-        billingReference: reference,
-      });
+    let balanceCents: number;
+    if (claim.sharedCreditScope) {
+      const settled = await settleStagedCreditTx(
+        tx,
+        claim.sharedCreditScope,
+        sharedImageReceipt(claim, receiptId, pointer),
+      );
+      // The receipt is retained on a blocked hold, but never publish an
+      // unpaid image. A duplicate hold beside a non-settled attempt is
+      // inconsistent: atomic publication must create both together.
+      if (settled.outcome !== "settled") return null;
+      balanceCents = settled.balanceAfter;
+    } else {
+      // Never put a non-admin's account below zero on image settlement. A
+      // concurrent language charge can still consume reserved funds: until
+      // shared pre-dispatch reservations exist the runtime flag remains off.
+      if (
+        enforceCreditBlock &&
+        prepared.balanceCents * 10_000 - current.accrued < receiptMicros
+      )
+        return null;
+      const [inserted] = await tx
+        .insert(billingUsageEvents)
+        .values({
+          id: nanoid(),
+          userId: claim.userId,
+          reference,
+          costMicros: receiptMicros,
+          modelId: attempt.modelId,
+        })
+        .onConflictDoNothing({
+          target: [billingUsageEvents.userId, billingUsageEvents.reference],
+        })
+        .returning({ id: billingUsageEvents.id });
+      // An unexpected orphan ledger entry is not settlement authority.
+      if (!inserted) return null;
+      const micros = current.accrued + receiptMicros;
+      const chargedCents = Math.floor(micros / 10_000);
+      if (chargedCents > 0) await spendFromLots(tx, claim.userId, chargedCents);
+      balanceCents = current.balance - chargedCents;
+      await tx
+        .update(users)
+        .set({
+          billingAccruedMicros: micros % 10_000,
+          creditBalanceCents: balanceCents,
+        })
+        .where(eq(users.id, claim.userId));
+      if (chargedCents > 0)
+        await tx.insert(creditTransactions).values({
+          id: nanoid(),
+          userId: claim.userId,
+          type: "usage_debit",
+          amountCents: -chargedCents,
+          balanceAfterCents: balanceCents,
+          description: `Image generation: ${attempt.modelId}`,
+          modelId: attempt.modelId,
+          billingReference: reference,
+        });
+    }
     await tx.insert(usageEvents).values({
       id: `image:${attempt.id}`,
       userId: claim.userId,

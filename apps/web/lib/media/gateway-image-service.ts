@@ -152,6 +152,12 @@ export async function createGatewayImageContext(
         { ...identity, toolCallId: params.toolCallId },
         { ...model, costMicros: quote.costMicros },
         budget.enforceCreditBlock,
+        {
+          prompt: params.prompt,
+          size: quote.size,
+          quality: quote.quality,
+          quoteVersion: quote.quoteVersion,
+        },
       );
       if (!claim) throw new Error("image_unavailable");
       try {
