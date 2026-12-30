@@ -236,7 +236,9 @@ test.skipIf(!port || port > 65535)(
       expect(await snapshot("retained")).toEqual({ ...zero, checkpoints: 1 });
       expect(retained.didCheckpoint).toBe(false);
       expect(
-        await sql`select id,summary_text from compaction_checkpoints where chat_id='retained'`,
+        Array.from(
+          await sql`select id,summary_text from compaction_checkpoints where chat_id='retained'`,
+        ),
       ).toEqual([
         { id: "existing-manual", summary_text: "Prior verified snapshot" },
       ]);
