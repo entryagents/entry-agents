@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   canShowSnapPilotAutoPreview,
+  snapPilotRevocationKey,
   shouldDeferAutoModelHealing,
 } from "./snap-pilot-ui";
 test("pilot selector requires the current admin identity, interactive context and global Auto off", () => {
@@ -63,4 +64,16 @@ test("hydrate a saved Auto only before fresh catalog/auth or while exact owned p
     { modelId: "removed-model" },
   ])
     expect(shouldDeferAutoModelHealing({ ...allowed, ...patch })).toBe(false);
+});
+
+test("local revocation is account-bound and anonymous state has no cache key", () => {
+  expect(snapPilotRevocationKey("owner")).toEqual([
+    "entry:local:snap-pilot-revocation",
+    "owner",
+  ]);
+  expect(snapPilotRevocationKey("other")).not.toEqual(
+    snapPilotRevocationKey("owner"),
+  );
+  expect(snapPilotRevocationKey(null)).toBeNull();
+  expect(snapPilotRevocationKey(undefined)).toBeNull();
 });

@@ -60,7 +60,10 @@ import { groupByProvider, type ModelOption } from "@/lib/model-options";
 import { selectLatestGatewayModelId } from "@/lib/models";
 import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
-import { canShowSnapPilotAutoPreview } from "@/lib/model-routing/snap-pilot-ui";
+import {
+  canShowSnapPilotAutoPreview,
+  snapPilotRevocationKey,
+} from "@/lib/model-routing/snap-pilot-ui";
 
 const AUTO_MODEL_ID = "auto";
 const MODEL_CREDIT_TOAST_ID = "entry-model-credit-notice";
@@ -128,6 +131,10 @@ export function ModelSelectorCompact({
     error: sessionError,
   } = useSession();
   const accountId = sessionLoading ? undefined : session?.user?.id;
+  const { data: snapPilotRevoked } = useSWR<boolean>(
+    snapPilotRevocationKey(accountId),
+    null,
+  );
   const authSnapshotAvailable = session !== null;
   const seenCreditNotices = useRef(new Map<string, string>());
   const activeCreditRate = useRef<{ key: string; fingerprint: string } | null>(
@@ -166,7 +173,9 @@ export function ModelSelectorCompact({
     interactive: allowSnapPilotPreview,
     globalAutoEnabled: autoModeEnabled,
     accountId,
-    previewAccountId: modelsApiMeta?.snapPilotPreviewAccountId,
+    previewAccountId: snapPilotRevoked
+      ? null
+      : modelsApiMeta?.snapPilotPreviewAccountId,
     admin: isAdmin,
     loading: sessionLoading,
     failed: Boolean(modelsApiError || sessionError),

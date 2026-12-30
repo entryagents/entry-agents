@@ -1,3 +1,12 @@
+/** Local SWR-only account key; no fetcher or endpoint. A confirmed
+ * revocation stays authoritative in this tab until a new explicit consent
+ * is acknowledged for that same account, even if a remote catalog is stale. */
+export function snapPilotRevocationKey(accountId?: string | null) {
+  return accountId
+    ? (["entry:local:snap-pilot-revocation", accountId] as const)
+    : null;
+}
+
 /** A stale model catalog must never expose another account's private pilot
  * or override the platform Auto switch. The server remains authoritative. */
 export function canShowSnapPilotAutoPreview(input: {

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/use-session";
 import { fetcherNoStore } from "@/lib/swr";
+import { snapPilotRevocationKey } from "@/lib/model-routing/snap-pilot-ui";
 
 const ENDPOINT = "/api/settings/snap-shadow";
 const CONSENT_REVISION = "coarse-state-shadow-v1";
@@ -71,6 +72,12 @@ export function SnapShadowPreference() {
         saved.consentRevision !== CONSENT_REVISION
       )
         throw new Error("unconfirmed");
+      // The local revocation tombstone dominates catalog data, including a
+      // new stale response that starts AFTER this acknowledgement. It is
+      // scoped to this exact account and cleared only by explicit new consent.
+      await mutateShared(snapPilotRevocationKey(accountId), !enabled, {
+        revalidate: false,
+      });
       // Acknowledged revocation must remove the private preview from the
       // existing shared catalog immediately, even when revalidation fails.
       if (!enabled) {

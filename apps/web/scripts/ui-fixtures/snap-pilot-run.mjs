@@ -48,6 +48,8 @@ try {
   ]) {
     for (const state of [
       "ready",
+      "revoke-stale",
+      "revoke-failed",
       "other",
       "normal",
       "managed",
@@ -115,6 +117,46 @@ try {
             { consent: "coarse-state-shadow-v1" },
             { consent: "disabled" },
           ]);
+        } else if (state === "revoke-stale" || state === "revoke-failed") {
+          await open();
+          assert.match(await optionText(), /Auto preview/);
+          await clickText("Revoke consent");
+          await page.wait(
+            'document.querySelector("[cmdk-item]") && ![...document.querySelectorAll("[cmdk-item]")].some(e=>e.innerText.includes("Auto preview"))',
+          );
+          await page.wait("window.fixtureRevocationCatalogSettled===true");
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          assert.ok(
+            await page.evaluate(
+              'Boolean(document.querySelector("[cmdk-item]"))',
+            ),
+            "picker must remain open",
+          );
+          assert.doesNotMatch(await optionText(), /Auto preview/);
+          assert.equal(
+            await page.evaluate(
+              'document.querySelector("[data-fixture-preview]").textContent',
+            ),
+            "none",
+          );
+          if (state === "revoke-stale") {
+            await page.evaluate(
+              'window.fixtureSwitchAccount("unrelated-account")',
+            );
+            await page.wait(
+              `!document.querySelector('[aria-label="Snap decision pilot"]')`,
+            );
+            assert.doesNotMatch(await optionText(), /Auto preview/);
+            await page.evaluate('window.fixtureSwitchAccount("pilot-owner")');
+            await page.wait(
+              'document.querySelector("main").innerText.includes("Enable pilot")',
+            );
+            assert.doesNotMatch(await optionText(), /Auto preview/);
+          }
+          await clickText("Enable pilot");
+          await page.wait(
+            '[...document.querySelectorAll("[cmdk-item]")].some(e=>e.innerText.includes("Auto preview"))',
+          );
         } else if (state === "revokable-off") {
           assert.match(
             await page.evaluate('document.querySelector("main").innerText'),

@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { buildModelOptions, type ModelOption } from "@/lib/model-options";
 import type { AvailableModel } from "@/lib/models";
 import { fetcher } from "@/lib/swr";
+import { snapPilotRevocationKey } from "@/lib/model-routing/snap-pilot-ui";
 
 /** Mirrors the shape returned by GET /api/models when the free-tier kill
  * switch is off for this (non-admin) user. `null` means either the gate
@@ -57,6 +58,12 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
     isLoading: modelsLoading,
   } = useSWR<ModelsResponse>("/api/models", fetcher);
 
+  // Subscribe even if a later catalog response supplies a revoked account's
+  // stale preview marker. This separate local key never fetches anything.
+  const { data: snapPilotRevoked } = useSWR<boolean>(
+    snapPilotRevocationKey(modelsData?.snapPilotPreviewAccountId),
+    null,
+  );
   const models = modelsData?.models ?? EMPTY_MODELS;
   const initialModelOptions = config.initialModelOptions ?? EMPTY_MODEL_OPTIONS;
   const hasCompleteFetchedData = modelsData !== undefined;
@@ -90,9 +97,10 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
     freeTierAllowedModelIds:
       modelsData?.freeTierAllowedModelIds ?? EMPTY_FREE_ALLOWED_MODELS,
     autoModeEnabled: modelsData?.autoModeEnabled ?? true,
-    snapPilotPreviewAccountId: modelsError
-      ? null
-      : (modelsData?.snapPilotPreviewAccountId ?? null),
+    snapPilotPreviewAccountId:
+      modelsError || snapPilotRevoked
+        ? null
+        : (modelsData?.snapPilotPreviewAccountId ?? null),
     loading:
       initialModelOptions.length === 0 &&
       !hasCompleteFetchedData &&
