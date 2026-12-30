@@ -1,6 +1,15 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  sql,
+} from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/lib/db/client";
 import {
@@ -674,7 +683,8 @@ export async function getOwnedSettledImageArtifact(
 /** Read-only reconciliation of a lost settlement acknowledgement from the
  * current invocation, which already holds the exact verified provider receipt
  * and authenticated R2 readback. The atomic ledger transaction must have
- * published all three records. This is not a claim or authorization to
+ * published the attempt and ledger records, including its shared hold when
+ * coordinated. This is not a claim or authorization to
  * dispatch or spend, and does not recover a new tool invocation. */
 export async function readSettledImageDispatch(
   claim: ImageClaim,
@@ -693,6 +703,26 @@ export async function readSettledImageDispatch(
     )
   )
     return null;
+  const scope = claim.sharedCreditScope;
+  if (
+    (scope && !matchesSharedImageScope(claim)) ||
+    (!scope && sharedCreditHoldAuthorityReady())
+  )
+    return null;
+  // The read-only fallback must verify the same immutable settlement as the
+  // normal coordinated replay, in the same SQL statement as the app records.
+  // Missing scope cannot reinterpret an already coordinated claim as legacy.
+  const holdQuery = db
+    .select({ id: creditOperationHolds.id })
+    .from(creditOperationHolds)
+    .where(
+      scope
+        ? settledSharedImageHoldPredicate(claim, scope, receiptId, pointer)
+        : and(
+            eq(creditOperationHolds.owner, claim.userId),
+            eq(creditOperationHolds.attempt, claim.id),
+          ),
+    );
   const reference = `image:${claim.id}`;
   const [row] = await db
     .select({ balanceCents: users.creditBalanceCents })
@@ -747,6 +777,7 @@ export async function readSettledImageDispatch(
         eq(attempts.artifactBytes, pointer.bytes),
         isNotNull(attempts.artifactVerifiedAt),
         isNotNull(attempts.settledAt),
+        scope ? exists(holdQuery) : notExists(holdQuery),
       ),
     )
     .limit(1);
@@ -774,6 +805,27 @@ function sharedImageReceipt(
     ]),
     billedMicros: claim.priceMicros,
   };
+}
+
+function settledSharedImageHoldPredicate(
+  claim: ImageClaim,
+  scope: CreditHoldScope,
+  receiptId: string,
+  pointer: ImageArtifactPointer,
+) {
+  const receipt = sharedImageReceipt(claim, receiptId, pointer);
+  return and(
+    eq(creditOperationHolds.owner, scope.owner),
+    eq(creditOperationHolds.attempt, scope.attempt),
+    eq(creditOperationHolds.producer, scope.producer),
+    eq(creditOperationHolds.model, scope.model),
+    eq(creditOperationHolds.tariff, scope.tariff),
+    eq(creditOperationHolds.maximumMicros, claim.priceMicros),
+    eq(creditOperationHolds.state, "settled"),
+    eq(creditOperationHolds.receiptKey, receipt.key),
+    eq(creditOperationHolds.receiptDigest, receipt.digest),
+    eq(creditOperationHolds.billedMicros, receipt.billedMicros),
+  );
 }
 
 /**
@@ -848,28 +900,31 @@ export async function settleImageDispatch(
       )
     )
       return null;
+    if (!claim.sharedCreditScope) {
+      // A rollback of the readiness gate does not grant legacy settlement
+      // authority for an already reserved operation. Owner lock is held.
+      const [existingHold] = await tx
+        .select({ id: creditOperationHolds.id })
+        .from(creditOperationHolds)
+        .where(
+          and(
+            eq(creditOperationHolds.owner, claim.userId),
+            eq(creditOperationHolds.attempt, claim.id),
+          ),
+        )
+        .limit(1);
+      if (existingHold) return null;
+    }
     if (attempt.status === "settled") {
       if (claim.sharedCreditScope) {
         // This is a read-only replay. Calling settlement on an inconsistent
         // already-settled attempt could debit an orphan hold a second time.
         const scope = claim.sharedCreditScope;
-        const receipt = sharedImageReceipt(claim, receiptId, pointer);
         const [existing] = await tx
           .select({ id: creditOperationHolds.id })
           .from(creditOperationHolds)
           .where(
-            and(
-              eq(creditOperationHolds.owner, scope.owner),
-              eq(creditOperationHolds.attempt, scope.attempt),
-              eq(creditOperationHolds.producer, scope.producer),
-              eq(creditOperationHolds.model, scope.model),
-              eq(creditOperationHolds.tariff, scope.tariff),
-              eq(creditOperationHolds.maximumMicros, claim.priceMicros),
-              eq(creditOperationHolds.state, "settled"),
-              eq(creditOperationHolds.receiptKey, receipt.key),
-              eq(creditOperationHolds.receiptDigest, receipt.digest),
-              eq(creditOperationHolds.billedMicros, receipt.billedMicros),
-            ),
+            settledSharedImageHoldPredicate(claim, scope, receiptId, pointer),
           )
           .limit(1);
         if (!existing) return null;
