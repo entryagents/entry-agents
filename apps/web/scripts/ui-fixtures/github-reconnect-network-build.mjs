@@ -9,6 +9,8 @@ const result = await Bun.build({
   outdir,
   target: "browser",
   minify: true,
+  splitting: true,
+  naming: { chunk: "chunk-[name]-[hash].[ext]" },
   define: { "process.env.NODE_ENV": '"production"' },
 });
 if (!result.success) throw new Error("Fixture build failed");

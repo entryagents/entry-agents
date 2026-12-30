@@ -22,6 +22,8 @@ const result = await Bun.build({
   outdir,
   target: "browser",
   minify: true,
+  splitting: true,
+  naming: { chunk: "chunk-[name]-[hash].[ext]" },
   define: {
     "process.env.NODE_ENV": '"production"',
     "process.env.NEXT_PUBLIC_APP_URL": '"http://localhost"',

@@ -9,6 +9,7 @@ export type GitHubConnectionReason =
   | "sync_auth_failed";
 
 export interface GitHubConnectionStatusResponse {
+  userId: string;
   status: GitHubConnectionStatus;
   reason: GitHubConnectionReason | null;
   hasInstallations: boolean;
