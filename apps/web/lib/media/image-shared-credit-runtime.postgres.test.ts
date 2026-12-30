@@ -206,6 +206,17 @@ test.skipIf(!port)(
       expect(await confirmImageArtifact(claim, receipt, pointer(claim))).toBe(
         true,
       );
+      coordinated = false;
+      expect(
+        await settleImageDispatch(
+          { ...claim, sharedCreditScope: undefined },
+          receipt,
+          24720,
+          true,
+        ),
+      ).toBeNull();
+      coordinated = true;
+      expect(await count()).toEqual({ attempts: 1, holds: 1, journal: 0 });
       expect(
         await settleImageDispatch(
           {
@@ -229,6 +240,72 @@ test.skipIf(!port)(
       expect(
         await readSettledImageDispatch(claim, receipt, 24720, pointer(claim)),
       ).toEqual({ balanceCents: 8, duplicate: true });
+      // An exact shared hold is required; matching app records alone cannot
+      // prove the coordinated settlement.
+      expect(
+        await readSettledImageDispatch(
+          {
+            ...claim,
+            sharedCreditScope: {
+              ...claim.sharedCreditScope!,
+              tariff: "f".repeat(64),
+            },
+          },
+          receipt,
+          24720,
+          pointer(claim),
+        ),
+      ).toBeNull();
+      const readPaid = () =>
+        readSettledImageDispatch(claim, receipt, 24720, pointer(claim));
+      const missingScope = { ...claim, sharedCreditScope: undefined };
+      expect(
+        await readSettledImageDispatch(
+          missingScope,
+          receipt,
+          24720,
+          pointer(claim),
+        ),
+      ).toBeNull();
+      coordinated = false;
+      // A flag rollback is not permission to reinterpret a settled hold as
+      // an ordinary legacy debit, nor a reason to reject the exact receipt.
+      expect(
+        await readSettledImageDispatch(
+          missingScope,
+          receipt,
+          24720,
+          pointer(claim),
+        ),
+      ).toBeNull();
+      expect(
+        await settleImageDispatch(missingScope, receipt, 24720, true),
+      ).toBeNull();
+      expect(await readPaid()).toEqual({ balanceCents: 8, duplicate: true });
+      coordinated = true;
+      const [savedHold] =
+        await observer`select id,attempt,producer,model,tariff,maximum_micros,receipt_key,receipt_digest,billed_micros,charged_cents,balance_after,settled_at from credit_operation_holds where owner='normal' and attempt=${claim.id}`;
+      const originalHoldId = savedHold.id;
+      await observer`update credit_operation_holds set tariff=${"f".repeat(64)} where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set tariff=${savedHold.tariff}, receipt_digest=${"e".repeat(64)} where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set receipt_digest=${savedHold.receipt_digest}, receipt_key=${"d".repeat(64)} where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set receipt_key=${savedHold.receipt_key}, maximum_micros=24721 where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set maximum_micros=${savedHold.maximum_micros}, billed_micros=24719 where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set billed_micros=${savedHold.billed_micros}, producer='other' where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set producer=${savedHold.producer}, model='different' where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set model=${savedHold.model}, state='blocked', charged_cents=null, balance_after=null, settled_at=null, blocked_reason='fixture' where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set state='settled', charged_cents=${savedHold.charged_cents}, balance_after=${savedHold.balance_after}, settled_at=${savedHold.settled_at}, blocked_reason=null, attempt='fixture-other-attempt' where id=${originalHoldId}`;
+      expect(await readPaid()).toBeNull();
+      await observer`update credit_operation_holds set attempt=${savedHold.attempt} where id=${originalHoldId}`;
+      expect(await readPaid()).toEqual({ balanceCents: 8, duplicate: true });
       const [settled] =
         await observer`select a.status,h.state,h.billed_micros,h.charged_cents,u.credit_balance_cents,u.billing_accrued_micros,(select count(*)::int from billing_usage_events where user_id='normal') journal,(select min(reference) from billing_usage_events where user_id='normal') reference,(select count(*)::int from usage_events where user_id='normal') usage from image_generation_attempts a join credit_operation_holds h on h.owner=a.user_id and h.attempt=a.id join users u on u.id=a.user_id where a.id=${claim.id}`;
       expect(settled).toMatchObject({

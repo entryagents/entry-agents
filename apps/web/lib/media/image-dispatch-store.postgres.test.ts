@@ -77,15 +77,18 @@ test.skipIf(!port)(
           await tx.unsafe(migration);
         }),
       ).rejects.toThrow("does not match completed shape");
-      // Apply only the additive image schema migration; keep this legacy
-      // accounting fixture independent of staged producer authority changes.
-      for (const stmt of (
-        await readFile(
-          join(migrations, "0116_image_refusal_recovery.sql"),
-          "utf8",
-        )
-      ).split("--> statement-breakpoint")) {
-        if (stmt.trim()) await observer.unsafe(stmt);
+      // Preserve historical 0108 replay above, then install the existing
+      // additive schemas needed by the current read-only receipt check. The
+      // shared producer authority stays hard-off for this legacy fixture.
+      for (const name of [
+        "0110_shared_credit_authority.sql",
+        "0116_image_refusal_recovery.sql",
+      ]) {
+        for (const stmt of (
+          await readFile(join(migrations, name), "utf8")
+        ).split("--> statement-breakpoint")) {
+          if (stmt.trim()) await observer.unsafe(stmt);
+        }
       }
       await expect(observer.unsafe(migration)).rejects.toThrow(
         "does not match completed shape",
