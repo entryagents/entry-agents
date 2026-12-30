@@ -106,6 +106,22 @@ export const compactAndCheckpointStep = async (params: {
   postTokens?: number;
 }> => {
   "use step";
+  // The pinned Workflow runtime exposes the actual run inside a step,
+  // including older serialized arguments. Missing context cannot authorize
+  // a new durable publication or a new summarization request.
+  let workflowRunId: string;
+  try {
+    const { getWorkflowMetadata } = await import("workflow");
+    workflowRunId = getWorkflowMetadata().workflowRunId;
+    if (!workflowRunId) throw new Error("Missing Workflow identity");
+  } catch {
+    return { messages: params.messages, changed: false, didCheckpoint: false };
+  }
+  const unchanged = () => ({
+    messages: params.messages,
+    changed: false,
+    didCheckpoint: false,
+  });
   const { generateText } = await import("ai");
   const {
     compactMessagesWithStats,
@@ -115,7 +131,7 @@ export const compactAndCheckpointStep = async (params: {
     SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
   } = await import("@entry-agents/agent");
   const { recordCompactionEvent } = await import("@/lib/db/compaction");
-  const { saveCompactionCheckpoint } =
+  const { publishAutomaticCompactionIfOwned } =
     await import("@/lib/db/compaction-checkpoints");
 
   const tier1 = await runWithCompactionSink(
@@ -138,13 +154,18 @@ export const compactAndCheckpointStep = async (params: {
   const persistAutoCompactionNotice = async (
     preTokens: number,
     postTokens: number,
-  ) => {
+    checkpoint?: {
+      summaryText: string;
+      compactedUpToMessageCount: number;
+      compactedUpToMessageId: string;
+      preTokens: number;
+      postTokens: number;
+    },
+  ): Promise<boolean> => {
     try {
       const { nanoid } = await import("nanoid");
       const { formatTokens } =
         await import("@entry-agents/shared/lib/tool-state");
-      const { updateChatAssistantActivity, upsertChatMessageScoped } =
-        await import("@/lib/db/sessions");
       const noticeMessage = {
         id: `compact_${nanoid()}`,
         role: "assistant" as const,
@@ -173,20 +194,19 @@ export const compactAndCheckpointStep = async (params: {
           },
         },
       };
-      await upsertChatMessageScoped({
-        id: noticeMessage.id,
+      return await publishAutomaticCompactionIfOwned({
         chatId: params.chatId,
-        role: "assistant",
-        parts: noticeMessage,
+        sessionId: params.sessionId,
+        userId: params.userId,
+        workflowRunId,
+        notice: { id: noticeMessage.id, payload: noticeMessage },
+        ...(checkpoint ? { checkpoint } : {}),
       });
-      await updateChatAssistantActivity(params.chatId, new Date()).catch(
-        () => undefined,
-      );
-    } catch (err) {
-      console.warn(
-        `[chat-workflow] Failed to persist auto-compaction notice for chat ${params.chatId}:`,
-        err,
-      );
+    } catch {
+      // Database exceptions may include summary text in their parameters.
+      // Never log raw publication errors or checkpoint payloads.
+      console.warn("[chat-workflow] Auto-compaction publication unconfirmed");
+      return false;
     }
   };
 
@@ -196,7 +216,10 @@ export const compactAndCheckpointStep = async (params: {
       : params.messages;
     if (tier1.didCompact) {
       stripDanglingToolCalls(nextTier1Messages);
-      await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens);
+      if (
+        !(await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens))
+      )
+        return unchanged();
     }
     return withoutUndefined({
       messages: nextTier1Messages,
@@ -327,7 +350,10 @@ export const compactAndCheckpointStep = async (params: {
       : params.messages;
     if (tier1.didCompact) {
       stripDanglingToolCalls(fallbackMessages);
-      await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens);
+      if (
+        !(await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens))
+      )
+        return unchanged();
     }
     return withoutUndefined({
       messages: fallbackMessages,
@@ -342,26 +368,25 @@ export const compactAndCheckpointStep = async (params: {
   // Never persist a checkpoint with an unknown boundary. Its summary can
   // still be used for the current in-memory turn; the next turn will
   // reconstruct the original history rather than trusting a zero cutoff.
-  const checkpointSaved =
+  const checkpoint =
     params.totalUiMessageCount > 0 && params.lastUiMessageId
-      ? await saveCompactionCheckpoint({
-          chatId: params.chatId,
-          sessionId: params.sessionId,
+      ? {
           summaryText,
           compactedUpToMessageCount: params.totalUiMessageCount,
           compactedUpToMessageId: params.lastUiMessageId,
           preTokens: tier1.preTokens,
           postTokens,
-        })
-          .then(() => true)
-          .catch((err) => {
-            console.warn(
-              `[chat-workflow] Failed to save compaction checkpoint for chat ${params.chatId}:`,
-              err,
-            );
-            return false;
-          })
-      : false;
+        }
+      : undefined;
+  if (
+    !(await persistAutoCompactionNotice(
+      tier1.preTokens,
+      postTokens,
+      checkpoint,
+    ))
+  )
+    return unchanged();
+  const checkpointSaved = Boolean(checkpoint);
 
   await recordCompactionEvent(
     {
@@ -379,8 +404,6 @@ export const compactAndCheckpointStep = async (params: {
       sessionId: params.sessionId,
     },
   ).catch(() => {});
-
-  await persistAutoCompactionNotice(tier1.preTokens, postTokens);
 
   return withoutUndefined({
     messages: nextMessages,

@@ -26,13 +26,43 @@ let simulateCasResponseLost = false;
 let simulateCancelBeforeCas = false;
 let checkpointFailure: "error" | "conflict" | "lost_ack" | null = null;
 let simulateReadOnlyFailure = false;
+let claimAttempts = 0;
+let claimReadbackUnavailable = false;
+let claimDbFailure = false;
+let stagedGateEnabled = false;
+let stagedAdmitted = true;
+let stagedChecks = 0;
 
 const realDbSessions = await import("@/lib/db/sessions");
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
+const realSegmentIntent = await import("@/lib/db/segment-handoff-intent");
+mock.module("@/lib/chat/segment-handoff-gate", () => ({
+  durableSegmentHandoffEnabled: () => stagedGateEnabled,
+}));
+mock.module("@/lib/db/segment-handoff-intent", () => ({
+  ...realSegmentIntent,
+  verifySegmentSuccessorAdmission: async (scope: {
+    workflowRunId: string;
+    chatId: string;
+    assistantId: string;
+  }) => {
+    stagedChecks++;
+    return stagedAdmitted &&
+      scope.workflowRunId === "wrun_seg_2" &&
+      scope.chatId === "chat-1" &&
+      scope.assistantId === "asst-1"
+      ? "admitted"
+      : "denied";
+  },
+}));
 
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
-  getChatById: mock(async () => ({ ...chatRow })),
+  getChatById: mock(async () => {
+    if (claimReadbackUnavailable)
+      throw new Error("fixture readback unavailable");
+    return { ...chatRow };
+  }),
   getChatMessages: mock(async () => []),
   upsertChatMessageScoped: mock(async () => {
     if (checkpointFailure === "error" || checkpointFailure === "lost_ack")
@@ -60,6 +90,8 @@ mock.module("@/lib/db/sessions", () => ({
   }),
   claimChatActiveStreamAndMarkRunning: mock(
     async (_chatId: string, runId: string, previousRunId?: string | null) => {
+      claimAttempts++;
+      if (claimDbFailure) throw new Error("fixture DB claim unavailable");
       if (chatRow.status === "cancelled") return false;
       if (
         chatRow.activeStreamId === null ||
@@ -163,6 +195,12 @@ describe("Vercel Workflow background segment chaining", () => {
     simulateCancelBeforeCas = false;
     checkpointFailure = null;
     simulateReadOnlyFailure = false;
+    claimAttempts = 0;
+    claimReadbackUnavailable = false;
+    claimDbFailure = false;
+    stagedGateEnabled = false;
+    stagedAdmitted = true;
+    stagedChecks = 0;
   });
 
   test("claimActiveStream atomically promotes activeStreamId when segment 2 starts before segment 1 CAS", async () => {
@@ -210,6 +248,124 @@ describe("Vercel Workflow background segment chaining", () => {
 
     expect(result).toBe("conflict");
     expect(chatRow.activeStreamId).toBe("wrun_unrelated");
+  });
+
+  test.each(["start", "data-user-message"] as const)(
+    "confirmed active owner survives %s marker rejection without repeated CAS or marker emission",
+    async (failingMarker) => {
+      const chunks: string[] = [];
+      const writable = new WritableStream({
+        write(chunk: { type: string }) {
+          chunks.push(chunk.type);
+          if (chunk.type === failingMarker)
+            throw new Error("fixture marker sink rejected");
+        },
+      });
+      const result = await claimActiveStream(
+        "chat-1",
+        "wrun_seg_2",
+        writable as Parameters<typeof claimActiveStream>[2],
+        "asst-1",
+        "wrun_seg_1",
+        { id: "fixture-user", text: "Fixture" },
+      );
+      expect(result).toBe("claimed");
+      expect(claimAttempts).toBe(1);
+      expect(chunks).toEqual(
+        failingMarker === "start" ? ["start"] : ["start", "data-user-message"],
+      );
+      expect(chatRow.activeStreamId).toBe("wrun_seg_2");
+      expect(chatRow.status).toBe("running");
+    },
+  );
+
+  test.each([
+    "cancelled",
+    "superseded",
+    "empty",
+    "readback unavailable",
+  ] as const)(
+    "marker rejection does not reacquire ownership or authorize work if %s",
+    async (condition) => {
+      const writable = new WritableStream({
+        write() {
+          if (condition === "cancelled") chatRow.status = "cancelled";
+          else if (condition === "superseded")
+            chatRow.activeStreamId = "wrun_other";
+          else if (condition === "empty") chatRow.activeStreamId = null;
+          else claimReadbackUnavailable = true;
+          throw new Error("fixture marker sink rejected");
+        },
+      });
+      const result = await claimActiveStream(
+        "chat-1",
+        "wrun_seg_2",
+        writable as Parameters<typeof claimActiveStream>[2],
+        "asst-1",
+        "wrun_seg_1",
+        null,
+      );
+      expect(result).toBe("conflict");
+      expect(claimAttempts).toBe(1);
+      if (condition === "cancelled") expect(chatRow.status).toBe("cancelled");
+      if (condition === "superseded")
+        expect(chatRow.activeStreamId).toBe("wrun_other");
+      if (condition === "empty") expect(chatRow.activeStreamId).toBeNull();
+    },
+  );
+
+  test.each([true, false])(
+    "staged owner marker rejection uses exact admission again (still admitted=%s)",
+    async (stillAdmitted) => {
+      stagedGateEnabled = true;
+      const writable = new WritableStream({
+        write() {
+          stagedAdmitted = stillAdmitted;
+          throw new Error("fixture staged marker rejected");
+        },
+      });
+      const result = await claimActiveStream(
+        "chat-1",
+        "wrun_seg_2",
+        writable as Parameters<typeof claimActiveStream>[2],
+        "asst-1",
+        "wrun_seg_1",
+        null,
+        {
+          userId: "fixture-user",
+          sessionId: "sess-1",
+          assistantId: "asst-1",
+          sourceRunId: "wrun_seg_1",
+          intentId: "fixture-intent",
+          nextStepOffset: 50,
+          launchDigest: "fixture-digest",
+        },
+      );
+      expect(result).toBe(stillAdmitted ? "claimed" : "conflict");
+      expect(stagedChecks).toBe(2);
+      expect(claimAttempts).toBe(0);
+    },
+  );
+
+  test("actual DB claim exceptions keep existing retry behavior", async () => {
+    claimDbFailure = true;
+    const chunks: string[] = [];
+    const writable = new WritableStream({
+      write(chunk: { type: string }) {
+        chunks.push(chunk.type);
+      },
+    });
+    const result = await claimActiveStream(
+      "chat-1",
+      "wrun_seg_2",
+      writable as Parameters<typeof claimActiveStream>[2],
+      "asst-1",
+      "wrun_seg_1",
+      null,
+    );
+    expect(result).toBe("error");
+    expect(claimAttempts).toBe(3);
+    expect(chunks).toEqual(["start"]);
   });
 
   test.each(["error", "conflict"] as const)(
