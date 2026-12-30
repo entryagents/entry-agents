@@ -369,7 +369,9 @@ test.skipIf(!port)(
         status: "meter_unconfirmed",
       });
       expect(
-        await observer`select credit_balance_cents from users order by id`,
+        Array.from(
+          await observer`select credit_balance_cents from users order by id`,
+        ),
       ).toEqual([{ credit_balance_cents: 100 }, { credit_balance_cents: 100 }]);
     } finally {
       globalThis.fetch = originalFetch;
