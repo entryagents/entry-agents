@@ -161,6 +161,7 @@ const usablePort = port > 0 && port <= 65535;
 for (const nextTag of [
   "0112_auto_decision_observations",
   "0117_segment_handoff_intent",
+  "0118_scheduled_occurrence_foundation",
 ]) {
   test.skipIf(!usablePort)(
     `bounded actual migration rolls back ${nextTag} on a hot old writer, then retries explicitly`,
