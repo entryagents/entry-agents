@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { classifyReviewDispatchRows } from "@/lib/github/review-config-identity";
 import { db } from "./client";
@@ -80,6 +80,62 @@ export async function updateAutomation(
       updatedAt: new Date(),
     })
     .where(eq(automations.id, id))
+    .returning();
+  return row;
+}
+
+/** Deliberate user schedule/status edits must not overwrite a newly claimed due time. */
+export async function updateAutomationBySchedulerRevision(
+  existing: AutomationRow,
+  data: Partial<Omit<NewAutomationRow, "id" | "userId" | "createdAt">>,
+): Promise<AutomationRow | undefined> {
+  const [row] = await db
+    .update(automations)
+    .set({ ...data, updatedAt: new Date() })
+    .where(
+      and(
+        eq(automations.id, existing.id),
+        eq(automations.userId, existing.userId),
+        eq(automations.status, existing.status),
+        // Postgres defaults may have sub-millisecond precision that JS Dates
+        // cannot retain. Compare the observable revision and exact schedule.
+        sql`date_trunc('milliseconds', ${automations.updatedAt}) = ${existing.updatedAt.toISOString()}::timestamp`,
+        eq(automations.scheduleType, existing.scheduleType),
+        eq(automations.scheduleConfig, existing.scheduleConfig),
+        eq(automations.timezone, existing.timezone),
+        existing.schedulerRunId === null
+          ? isNull(automations.schedulerRunId)
+          : eq(automations.schedulerRunId, existing.schedulerRunId),
+        existing.nextRunAt === null
+          ? isNull(automations.nextRunAt)
+          : eq(automations.nextRunAt, existing.nextRunAt),
+      ),
+    )
+    .returning();
+  return row;
+}
+
+/** Atomic active scheduler generation + observed due-time update. */
+export async function compareAndSetAutomationScheduler(
+  id: string,
+  expected: Pick<AutomationRow, "schedulerRunId" | "nextRunAt">,
+  patch: Partial<Pick<AutomationRow, "schedulerRunId" | "nextRunAt">>,
+): Promise<AutomationRow | undefined> {
+  const [row] = await db
+    .update(automations)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(
+      and(
+        eq(automations.id, id),
+        eq(automations.status, "active"),
+        expected.schedulerRunId === null
+          ? isNull(automations.schedulerRunId)
+          : eq(automations.schedulerRunId, expected.schedulerRunId),
+        expected.nextRunAt === null
+          ? isNull(automations.nextRunAt)
+          : eq(automations.nextRunAt, expected.nextRunAt),
+      ),
+    )
     .returning();
   return row;
 }

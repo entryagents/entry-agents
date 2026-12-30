@@ -9,7 +9,8 @@ import { automationSchedulerWorkflow } from "@/app/workflows/automation-schedule
 export async function cancelAutomationScheduler(
   schedulerRunId: string | null | undefined,
 ): Promise<void> {
-  if (!schedulerRunId) return;
+  if (!schedulerRunId || schedulerRunId.startsWith("pending-scheduler:"))
+    return;
   try {
     await getRun(schedulerRunId).cancel({
       cancelReason: "Automation paused, updated, or deleted",
@@ -23,7 +24,7 @@ export async function ensureAutomationSchedulerRunning(
   automationId: string,
   opts?: { forceRestart?: boolean },
 ): Promise<string | null> {
-  const { getAutomationById, updateAutomation } =
+  const { getAutomationById, compareAndSetAutomationScheduler } =
     await import("@/lib/db/automations");
   const automation = await getAutomationById(automationId);
   if (!automation || automation.status !== "active") {
@@ -36,23 +37,51 @@ export async function ensureAutomationSchedulerRunning(
   );
   if (!access.allowed) return null;
 
-  if (automation.schedulerRunId) {
-    if (opts?.forceRestart) {
-      await cancelAutomationScheduler(automation.schedulerRunId);
-    } else {
-      return automation.schedulerRunId;
+  const prior = automation.schedulerRunId;
+  // Missing start acknowledgement does not prove no workflow exists.
+  if (prior?.startsWith("pending-scheduler:")) return null;
+  if (prior && !opts?.forceRestart) return prior;
+  if (prior) {
+    // A cancellation request or a missing record is not terminal proof.
+    try {
+      const old = getRun(prior);
+      let state = await old.status;
+      if (state === "pending" || state === "running") {
+        await cancelAutomationScheduler(prior);
+        state = await old.status;
+      }
+      if (state !== "completed" && state !== "failed" && state !== "cancelled")
+        return null;
+    } catch {
+      return null;
     }
   }
-
+  const claim = "pending-scheduler:" + crypto.randomUUID();
+  if (
+    !(await compareAndSetAutomationScheduler(automationId, automation, {
+      schedulerRunId: claim,
+    }))
+  )
+    return null;
   const run = await startAutomationSchedulerControl(
     automationSchedulerWorkflow,
-    [{ automationId }],
-    {
-      attributes: { automationId },
-    },
+    [{ automationId, launchClaim: claim }],
+    { attributes: { automationId } },
   );
-  await updateAutomation(automationId, { schedulerRunId: run.runId });
-  return run.runId;
+  const observed = await getAutomationById(automationId);
+  if (observed?.status !== "active") return null;
+  if (observed.schedulerRunId === run.runId) return run.runId;
+  if (observed.schedulerRunId !== claim) return null;
+  if (
+    await compareAndSetAutomationScheduler(automationId, observed, {
+      schedulerRunId: run.runId,
+    })
+  )
+    return run.runId;
+  const latest = await getAutomationById(automationId);
+  return latest?.status === "active" && latest.schedulerRunId === run.runId
+    ? run.runId
+    : null;
 }
 
 /** The periodic recovery sweep cannot prove a missing World record means no
@@ -72,6 +101,7 @@ export async function observeAutomationSchedulerForRecovery(
   const prior = await getAutomationById(automationId);
   if (!prior || prior.status !== "active") return "inactive";
   if (!prior.schedulerRunId) return "missing-claim";
+  if (prior.schedulerRunId.startsWith("pending-scheduler:")) return "unknown";
   let state: SchedulerRecoveryState;
   try {
     const status = await getRun(prior.schedulerRunId).status;

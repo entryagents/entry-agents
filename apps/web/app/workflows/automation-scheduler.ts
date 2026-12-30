@@ -3,20 +3,19 @@ import { startAutomationSchedulerSuccessor } from "@/lib/release-admission/start
 
 const MAX_TICKS_PER_SCHEDULER_SEGMENT = 25;
 
-async function readAutomationStateStep(automationId: string, myRunId: string) {
+async function readAutomationStateStep(
+  automationId: string,
+  myRunId: string,
+  launchClaim?: string,
+) {
   "use step";
 
-  const { getAutomationById, updateAutomation } =
+  const { getAutomationById, compareAndSetAutomationScheduler } =
     await import("@/lib/db/automations");
   const { computeNextRunAt } = await import("@/lib/automations/schedule");
 
-  const automation = await getAutomationById(automationId);
+  let automation = await getAutomationById(automationId);
   if (!automation || automation.status !== "active") {
-    return { action: "exit" as const };
-  }
-
-  // Lease check: if a newer scheduler run owns this automation, exit cleanly
-  if (automation.schedulerRunId && automation.schedulerRunId !== myRunId) {
     return { action: "exit" as const };
   }
 
@@ -28,6 +27,31 @@ async function readAutomationStateStep(automationId: string, myRunId: string) {
   );
   if (!access.allowed) return { action: "exit" as const };
 
+  // A nominated successor can wake before start() returns.
+  if (automation.schedulerRunId !== myRunId) {
+    if (
+      !launchClaim ||
+      !launchClaim.startsWith("pending-scheduler:") ||
+      automation.schedulerRunId !== launchClaim
+    )
+      return { action: "exit" as const };
+    const adopted = await compareAndSetAutomationScheduler(
+      automationId,
+      automation,
+      { schedulerRunId: myRunId },
+    );
+    if (!adopted) {
+      const current = await getAutomationById(automationId);
+      if (
+        !current ||
+        current.status !== "active" ||
+        current.schedulerRunId !== myRunId
+      )
+        return { action: "exit" as const };
+      automation = current;
+    } else automation = adopted;
+  }
+
   const now = new Date();
   let nextRunAt = automation.nextRunAt;
   if (!nextRunAt) {
@@ -37,17 +61,17 @@ async function readAutomationStateStep(automationId: string, myRunId: string) {
       automation.timezone,
       now,
     );
-    await updateAutomation(automation.id, {
-      nextRunAt,
-      schedulerRunId: myRunId,
-    });
-  } else if (!automation.schedulerRunId) {
-    await updateAutomation(automation.id, { schedulerRunId: myRunId });
+    if (
+      !(await compareAndSetAutomationScheduler(automation.id, automation, {
+        nextRunAt,
+      }))
+    )
+      return { action: "exit" as const };
   }
 
   const delayMs = nextRunAt.getTime() - now.getTime();
   return {
-    action: delayMs <= 1000 ? ("fire" as const) : ("sleep" as const),
+    action: delayMs <= 0 ? ("fire" as const) : ("sleep" as const),
     sleepUntilIso: nextRunAt.toISOString(),
   };
 }
@@ -58,7 +82,7 @@ async function fireScheduledAutomationStep(
 ) {
   "use step";
 
-  const { getAutomationById, updateAutomation } =
+  const { getAutomationById, compareAndSetAutomationScheduler } =
     await import("@/lib/db/automations");
   const { computeNextRunAt } = await import("@/lib/automations/schedule");
   const { triggerAutomationRun } = await import("@/lib/automations/runner");
@@ -67,7 +91,7 @@ async function fireScheduledAutomationStep(
   if (!automation || automation.status !== "active") {
     return { active: false };
   }
-  if (automation.schedulerRunId && automation.schedulerRunId !== myRunId) {
+  if (automation.schedulerRunId !== myRunId) {
     return { active: false };
   }
 
@@ -79,14 +103,25 @@ async function fireScheduledAutomationStep(
   );
   if (!access.allowed) return { active: false };
 
-  // Advance nextRunAt BEFORE triggering so overlapping retries never double-fire
+  // Atomically claim this due time for the current owner; downstream trigger
+  // ambiguity still requires a separate durable receipt.
+  const now = new Date();
+  if (!automation.nextRunAt || automation.nextRunAt.getTime() > now.getTime())
+    return { active: true };
   const nextRunAt = computeNextRunAt(
     automation.scheduleType,
     automation.scheduleConfig,
     automation.timezone,
-    new Date(),
+    now,
   );
-  await updateAutomation(automation.id, { nextRunAt });
+  if (nextRunAt.getTime() <= automation.nextRunAt.getTime())
+    return { active: false };
+  if (
+    !(await compareAndSetAutomationScheduler(automation.id, automation, {
+      nextRunAt,
+    }))
+  )
+    return { active: false };
 
   await triggerAutomationRun({
     automation,
@@ -107,14 +142,14 @@ async function handoffSchedulerSegmentStep(
 ) {
   "use step";
 
-  const { getAutomationById, updateAutomation } =
+  const { getAutomationById, compareAndSetAutomationScheduler } =
     await import("@/lib/db/automations");
 
   const automation = await getAutomationById(automationId);
   if (
     !automation ||
     automation.status !== "active" ||
-    (automation.schedulerRunId && automation.schedulerRunId !== currentRunId)
+    automation.schedulerRunId !== currentRunId
   ) {
     return;
   }
@@ -127,18 +162,30 @@ async function handoffSchedulerSegmentStep(
   );
   if (!access.allowed) return;
 
+  const claim = "pending-scheduler:" + crypto.randomUUID();
+  if (
+    !(await compareAndSetAutomationScheduler(automationId, automation, {
+      schedulerRunId: claim,
+    }))
+  )
+    return;
   const nextRun = await startAutomationSchedulerSuccessor(
     automationSchedulerWorkflow,
-    [{ automationId }],
+    [{ automationId, launchClaim: claim }],
     {
       attributes: { automationId, previousSchedulerRunId: currentRunId },
     },
   );
-  await updateAutomation(automationId, { schedulerRunId: nextRun.runId });
+  const observed = await getAutomationById(automationId);
+  if (observed?.status === "active" && observed.schedulerRunId === claim)
+    await compareAndSetAutomationScheduler(automationId, observed, {
+      schedulerRunId: nextRun.runId,
+    });
 }
 
 export async function automationSchedulerWorkflow(params: {
   automationId: string;
+  launchClaim?: string;
 }) {
   "use workflow";
 
@@ -148,6 +195,7 @@ export async function automationSchedulerWorkflow(params: {
     const state = await readAutomationStateStep(
       params.automationId,
       workflowRunId,
+      params.launchClaim,
     );
     if (state.action === "exit") {
       return;
@@ -159,6 +207,7 @@ export async function automationSchedulerWorkflow(params: {
       const afterWake = await readAutomationStateStep(
         params.automationId,
         workflowRunId,
+        params.launchClaim,
       );
       if (afterWake.action === "exit") {
         return;

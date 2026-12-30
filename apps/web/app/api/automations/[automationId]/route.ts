@@ -6,12 +6,17 @@ import {
   cancelAutomationScheduler,
   ensureAutomationSchedulerRunning,
 } from "@/lib/automations/scheduler-control";
-import { computeNextRunAt, validateSchedule } from "@/lib/automations/schedule";
+import {
+  computeNextRunAt,
+  sameAutomationSchedule,
+  validateSchedule,
+} from "@/lib/automations/schedule";
 import {
   deleteInactiveAutomation,
   getAutomationById,
   listAutomationRuns,
   updateAutomation,
+  updateAutomationBySchedulerRevision,
 } from "@/lib/db/automations";
 
 export const dynamic = "force-dynamic";
@@ -81,12 +86,19 @@ export async function PATCH(req: Request, context: RouteContext) {
   const nextScheduleType = d.scheduleType ?? existing.scheduleType;
   const nextScheduleConfig = d.scheduleConfig ?? existing.scheduleConfig;
   const nextTimezone = d.timezone ?? existing.timezone;
-  const scheduleChanged =
+  const scheduleProvided =
     d.scheduleType !== undefined ||
     d.scheduleConfig !== undefined ||
     d.timezone !== undefined;
+  const scheduleChanged =
+    scheduleProvided &&
+    !sameAutomationSchedule(existing, {
+      scheduleType: nextScheduleType,
+      scheduleConfig: nextScheduleConfig,
+      timezone: nextTimezone,
+    });
 
-  if (scheduleChanged) {
+  if (scheduleProvided) {
     const check = validateSchedule(
       nextScheduleType,
       nextScheduleConfig,
@@ -108,21 +120,26 @@ export async function PATCH(req: Request, context: RouteContext) {
   const resuming = d.status === "active" && existing.status !== "active";
   const pausing = d.status === "paused" && existing.status === "active";
 
-  const nextRunAt =
+  const recomputeSchedule =
     nextStatus === "active" &&
-    (scheduleChanged || resuming || !existing.nextRunAt)
-      ? computeNextRunAt(nextScheduleType, nextScheduleConfig, nextTimezone)
-      : existing.nextRunAt;
+    (scheduleChanged || resuming || !existing.nextRunAt);
+  const nextRunAt = recomputeSchedule
+    ? computeNextRunAt(nextScheduleType, nextScheduleConfig, nextTimezone)
+    : undefined;
 
-  const updated = await updateAutomation(existing.id, {
+  const changes = {
     ...(d.name !== undefined ? { name: d.name } : {}),
     ...(d.description !== undefined ? { description: d.description } : {}),
     ...(d.prompt !== undefined ? { prompt: d.prompt } : {}),
-    ...(d.scheduleType !== undefined ? { scheduleType: d.scheduleType } : {}),
-    ...(d.scheduleConfig !== undefined
+    ...(scheduleChanged && d.scheduleType !== undefined
+      ? { scheduleType: d.scheduleType }
+      : {}),
+    ...(scheduleChanged && d.scheduleConfig !== undefined
       ? { scheduleConfig: d.scheduleConfig }
       : {}),
-    ...(d.timezone !== undefined ? { timezone: d.timezone } : {}),
+    ...(scheduleChanged && d.timezone !== undefined
+      ? { timezone: d.timezone }
+      : {}),
     ...(d.executionMode !== undefined
       ? { executionMode: d.executionMode }
       : {}),
@@ -141,19 +158,36 @@ export async function PATCH(req: Request, context: RouteContext) {
       : {}),
     ...(d.status !== undefined ? { status: d.status } : {}),
     ...(resuming ? { consecutiveFailures: 0 } : {}),
-    nextRunAt,
-  });
+    ...(recomputeSchedule ? { nextRunAt } : {}),
+  };
+  const updated =
+    scheduleChanged || d.status !== undefined || recomputeSchedule
+      ? await updateAutomationBySchedulerRevision(existing, changes)
+      : await updateAutomation(existing.id, changes);
+  if (!updated)
+    return Response.json(
+      { error: "Automation changed. Refresh and retry." },
+      { status: 409 },
+    );
 
+  let schedulerPending: boolean | undefined;
   if (pausing) {
     await cancelAutomationScheduler(existing.schedulerRunId);
-    await updateAutomation(existing.id, { schedulerRunId: null });
-  } else if (nextStatus === "active" && (scheduleChanged || resuming)) {
-    await ensureAutomationSchedulerRunning(existing.id, {
+    // Preserve the exact prior claim on cancellation ambiguity.
+  } else if (nextStatus === "active" && recomputeSchedule) {
+    const run = await ensureAutomationSchedulerRunning(existing.id, {
       forceRestart: true,
-    }).catch(() => {});
+    }).catch(() => null);
+    schedulerPending = !run;
   }
 
-  return Response.json({ automation: updated });
+  // A saved edit is not proof of a running scheduler. For launch attempts,
+  // return the actual observed claim, not the pre-restart update snapshot.
+  const current =
+    schedulerPending !== undefined
+      ? await getAutomationById(existing.id).catch(() => undefined)
+      : undefined;
+  return Response.json({ automation: current ?? updated, schedulerPending });
 }
 
 export async function DELETE(req: Request, context: RouteContext) {
