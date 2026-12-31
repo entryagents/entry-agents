@@ -137,6 +137,36 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         machineId: "chat-vm",
       });
       duringProof = undefined;
+      await insert("stale-running", "stale-running-vm");
+      await sql`update sessions set status='running',lifecycle_state='hibernated',snapshot_size_bytes=null where id='stale-running'`;
+      await sql`insert into chats(id,session_id,title,status,active_stream_id,last_settled_stream_id) values ('stale-terminal','stale-running','fixture','completed',null,'settled-run')`;
+      expect(
+        await settleLegacyDeletedReference(
+          request("stale-running", "stale-running-vm"),
+        ),
+      ).toBe(true);
+      expect(await state("stale-running")).toMatchObject({
+        sandbox_state: { type: "boxd" },
+        lifecycle_version: 4,
+        snapshot_url: "r2:fixture-archive",
+        snapshot_size_bytes: null,
+        lifecycle_state: "hibernated",
+      });
+      await insert("raced-terminal", "raced-terminal-vm");
+      await sql`update sessions set status='running',lifecycle_state='hibernated' where id='raced-terminal'`;
+      await sql`insert into chats(id,session_id,title,status,active_stream_id,last_settled_stream_id) values ('raced-terminal-chat','raced-terminal','fixture','completed',null,'settled-run')`;
+      duringProof = async () => {
+        await sql`update chats set last_settled_stream_id='different-run' where id='raced-terminal-chat'`;
+      };
+      expect(
+        await settleLegacyDeletedReference(
+          request("raced-terminal", "raced-terminal-vm"),
+        ),
+      ).toBe(false);
+      expect((await state("raced-terminal")).sandbox_state).toMatchObject({
+        machineId: "raced-terminal-vm",
+      });
+      duringProof = undefined;
       await insert("cross", "cross-vm");
       await insert("foreign", "cross-vm", "other");
       const previousCalls = confirm.mock.calls.length;

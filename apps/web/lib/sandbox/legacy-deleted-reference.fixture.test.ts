@@ -151,7 +151,15 @@ const adapter = {
         };
         return {
           for: lock,
-          orderBy: () => ({ for: lock }),
+          orderBy: () => ({
+            for: lock,
+            limit: (n: number) => ({
+              for: async () => {
+                locks.push(String(t.name));
+                return get().slice(0, n);
+              },
+            }),
+          }),
           limit: async (n: number) => get().slice(0, n),
         };
       },
@@ -362,4 +370,127 @@ test("partial guarded update rolls back all rows", async () => {
     data.sessions!.every((r) => (r.sandboxState as Row).machineId === machine),
   ).toBe(true);
   expect(deletes).toBe(0);
+});
+
+function retainedRunningHibernated() {
+  data.sessions = [
+    row("one", {
+      status: "running",
+      lifecycleState: "hibernated",
+      snapshotSizeBytes: null,
+    }),
+  ];
+  data.chats = [
+    {
+      id: "terminal",
+      sessionId: "one",
+      status: "completed",
+      activeStreamId: null,
+      lastSettledStreamId: "settled-run",
+      runStatusUpdatedAt: archivedAt,
+      assistantCheckpointRevision: 2,
+    },
+  ];
+}
+
+test("stale running aggregate with one exact hibernated reference and terminal chat may settle only positively deleted provider identity", async () => {
+  retainedRunningHibernated();
+  expect(await settleLegacyDeletedReference(scheduled)).toBe(true);
+  expect(locks).toEqual([
+    "users",
+    "sessions",
+    "chats",
+    "users",
+    "sessions",
+    "chats",
+  ]);
+  expect(proofCalls).toBe(1);
+  expect(writes).toBe(1);
+  expect(deletes).toBe(0);
+  expect(data.sessions![0]).toMatchObject({
+    status: "running",
+    lifecycleState: "hibernated",
+    lifecycleVersion: 4,
+    sandboxState: { type: "boxd", source: { repo: "fixture" } },
+    snapshotUrl: snapshot,
+    snapshotSizeBytes: null,
+    snapshotCreatedAt: archivedAt,
+  });
+});
+
+test.each([
+  "active-lifecycle",
+  "active-stream",
+  "unknown-status",
+  "idle-only",
+  "no-chat",
+  "too-many-chats",
+  "claim",
+  "missing-name",
+  "alias",
+  "negative-proof",
+  "live-provider",
+  "changed-terminal-receipt",
+  "new-active-chat",
+] as const)("retained running exception refuses %s", async (mode) => {
+  retainedRunningHibernated();
+  const session = data.sessions![0]!;
+  const chat = data.chats![0]!;
+  switch (mode) {
+    case "active-lifecycle":
+      session.lifecycleState = "active";
+      break;
+    case "active-stream":
+      chat.activeStreamId = "active-run";
+      break;
+    case "unknown-status":
+      chat.status = "unknown";
+      break;
+    case "idle-only":
+      chat.status = "idle";
+      break;
+    case "no-chat":
+      data.chats = [];
+      break;
+    case "too-many-chats":
+      data.chats = Array.from({ length: 257 }, (_, i) => ({
+        ...chat,
+        id: `chat-${i}`,
+      }));
+      break;
+    case "claim":
+      session.sandboxProvisioningRunId = "claim";
+      break;
+    case "missing-name":
+      delete (session.sandboxState as Row).machineName;
+      break;
+    case "alias":
+      data.sessions!.push(row("alias", { status: "completed" }));
+      break;
+    case "negative-proof":
+      proofPositive = false;
+      break;
+    case "live-provider":
+      machinePresent = true;
+      break;
+    case "changed-terminal-receipt":
+      afterProof = () => {
+        chat.lastSettledStreamId = "new-run";
+      };
+      break;
+    case "new-active-chat":
+      afterProof = () => {
+        data.chats!.push({
+          id: "new",
+          sessionId: "one",
+          status: "running",
+          activeStreamId: "new-run",
+        });
+      };
+      break;
+  }
+  expect(await settleLegacyDeletedReference(scheduled)).toBe(false);
+  expect(writes).toBe(0);
+  expect(deletes).toBe(0);
+  expect(data.sessions![0]!.sandboxState).toMatchObject({ machineId: machine });
 });
