@@ -66,6 +66,7 @@ try {
       "auth-error",
       "receipt-mismatch",
       "race",
+      "monthly-retry",
     ]) {
       const page = await createPage(browser, origin, v);
       try {
@@ -85,10 +86,73 @@ try {
           await page.wait(
             "window.fixtureCalls.some(c=>c.url==='/api/billing/me')",
           );
-        } else await page.wait('document.body.innerText.includes("$8.00")');
+        } else {
+          await page.wait('document.body.innerText.includes("$8.00")');
+          if (scenario === "auth-error" || scenario === "monthly-retry") {
+            await page.wait(
+              `document.querySelector('[aria-label="Monthly posted usage"]')?.innerText.includes("$1.23")`,
+            );
+          }
+        }
         const initial = await snapshot();
         let pending, recovered;
-        if (scenario === "race") {
+        if (scenario === "monthly-retry") {
+          const monthlyText = () =>
+            page.evaluate(
+              `document.querySelector('[aria-label="Monthly posted usage"]').innerText`,
+            );
+          const counts = () =>
+            page.evaluate(
+              `(()=>({monthly:window.fixtureCalls.filter(c=>c.url==="/api/billing/monthly").length, billing:window.fixtureCalls.filter(c=>c.url==="/api/billing/me").length}))()`,
+            );
+          for (const mode of ["error", "wrong-period"]) {
+            await page.evaluate(`window.fixtureSetMonthlyStatus("${mode}")`);
+            await page.evaluate("window.fixtureRevalidateMonthly()");
+            await page.wait(
+              `document.querySelector('[aria-label="Monthly posted usage"]')?.innerText.includes("Monthly usage unavailable.")`,
+            );
+            assert.ok(!(await monthlyText()).includes("$1.23"));
+            assert.ok(!(await monthlyText()).includes("$0.24"));
+            pending = await snapshot();
+            if (baseline) break;
+            const before = await counts();
+            await page.evaluate('window.fixtureSetMonthlyStatus("ready")');
+            await page.evaluate(
+              `document.querySelector('[aria-label="Retry monthly usage"]').click()`,
+            );
+            await page.wait(
+              `document.querySelector('[aria-label="Monthly posted usage"]')?.innerText.includes("$1.23")`,
+            );
+            assert.ok((await monthlyText()).includes("$0.24"));
+            const after = await counts();
+            assert.equal(after.monthly, before.monthly + 1);
+            assert.equal(after.billing, before.billing);
+            recovered = await snapshot();
+          }
+          if (!baseline) {
+            await page.evaluate('window.fixtureSetMonthlyStatus("error")');
+            await page.evaluate("window.fixtureRevalidateMonthly()");
+            await page.wait(
+              `document.querySelector('[aria-label="Retry monthly usage"]') && !document.querySelector('[aria-label="Retry monthly usage"]').disabled`,
+            );
+            const before = await counts();
+            await page.evaluate(
+              `window.fixtureSetMonthlyStatus("delay");const retry=document.querySelector('[aria-label="Retry monthly usage"]');retry.click();retry.click();`,
+            );
+            await page.wait("window.fixtureMonthlyPending()===1");
+            await page.wait(
+              `document.querySelector('[aria-label="Retry monthly usage"]')?.disabled === true`,
+            );
+            assert.equal((await counts()).monthly, before.monthly + 1);
+            assert.equal((await counts()).billing, before.billing);
+            await page.evaluate("window.fixtureReleaseMonthly()");
+            await page.wait(
+              `document.querySelector('[aria-label="Monthly posted usage"]')?.innerText.includes("$1.23")`,
+            );
+            assert.ok((await monthlyText()).includes("$0.24"));
+            recovered = await snapshot();
+          }
+        } else if (scenario === "race") {
           if (!baseline) {
             assert.ok(!initial.text.includes("$8.00"));
             await page.evaluate("window.fixtureSwitchQuoteAccount()");
@@ -175,6 +239,18 @@ try {
           await page.evaluate("window.fixtureFailAuthRefresh()");
           pending = await snapshot();
           if (!baseline) {
+            const monthlyBefore = pending.requests.filter(
+              (call) => call.url === "/api/billing/monthly",
+            ).length;
+            await page.evaluate("window.fixtureRevalidateMonthly()");
+            const after = await snapshot();
+            assert.equal(
+              after.requests.filter(
+                (call) => call.url === "/api/billing/monthly",
+              ).length,
+              monthlyBefore,
+              "No monthly fetch while account identity is unverified",
+            );
             assert.ok(
               !pending.text.includes("$8.00"),
               "Old balance visible after auth receipt failure",
@@ -188,7 +264,7 @@ try {
             recovered = await snapshot();
           }
         }
-        if (!baseline) {
+        if (!baseline && scenario !== "monthly-retry") {
           assert.ok(
             !pending.text.includes("Current plan"),
             "Unverified account may not expose plan or billing controls",

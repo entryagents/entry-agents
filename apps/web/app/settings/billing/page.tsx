@@ -67,8 +67,9 @@ export default function SettingsBillingPage() {
     mutate: refreshBilling,
     retry: retryBilling,
   } = useBillingMe();
-  const { session } = useSession();
+  const { session, error: sessionError } = useSession();
   const accountId = session?.user?.id;
+  const monthlyAccountId = sessionError ? undefined : accountId;
   const previousAccount = useRef(accountId);
   const [clock, setClock] = useState(() => Date.now());
   const now = Date.now();
@@ -95,21 +96,30 @@ export default function SettingsBillingPage() {
   useEffect(() => {
     if (expiryReceiptKey) void refreshBilling().catch(() => {});
   }, [expiryReceiptKey, refreshBilling]);
-  const { data: monthlyReport, error: monthlyError } = useSWR(
-    accountId
-      ? (["/api/billing/monthly", accountId, reportMonth] as const)
+  const {
+    data: monthlyReport,
+    error: monthlyError,
+    mutate: refreshMonthly,
+    isValidating: isMonthlyValidating,
+  } = useSWR(
+    monthlyAccountId
+      ? (["/api/billing/monthly", monthlyAccountId, reportMonth] as const)
       : null,
-    async ([url, owner]) => {
+    async ([url, owner, month]) => {
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error("Monthly usage unavailable");
       const report = (await response.json()) as Awaited<
         ReturnType<typeof getMonthlyCreditReport>
       >;
-      if (report.userId !== owner) throw new Error("Billing account changed");
+      if (!isCurrentMonthlyReceipt(report, owner, Date.parse(month))) {
+        throw new Error("Monthly usage receipt could not be verified");
+      }
       return report;
     },
     { refreshInterval: 30000 },
   );
+  // SWR validation state updates on render; guard same-task clicks immediately.
+  const monthlyRetryTickets = useRef(new Map<string, symbol>());
   const searchParams = useSearchParams();
   const requestedTopup = readTopupPickerIntent(searchParams);
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
@@ -287,10 +297,13 @@ export default function SettingsBillingPage() {
   const sandbox = billing.sandboxUsage;
   const availableMonth =
     monthlyReport &&
-    isCurrentMonthlyReceipt(monthlyReport, accountId, now) &&
+    isCurrentMonthlyReceipt(monthlyReport, monthlyAccountId, now) &&
     !monthlyError
       ? monthlyReport
       : null;
+  const monthlyUnavailable = Boolean(
+    monthlyError || (monthlyReport && !availableMonth),
+  );
   const grantRows = [
     ...(isPaidPlan || planCreditCents > 0
       ? [
@@ -534,9 +547,40 @@ export default function SettingsBillingPage() {
             </div>
           </dl>
         ) : (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {monthlyError ? "Monthly usage unavailable." : "Loading…"}
-          </p>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <p role="status" className="text-xs text-muted-foreground">
+              {monthlyUnavailable ? "Monthly usage unavailable." : "Loading…"}
+            </p>
+            {monthlyUnavailable && monthlyAccountId ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Retry monthly usage"
+                disabled={isMonthlyValidating}
+                onClick={() => {
+                  const key = JSON.stringify([monthlyAccountId, reportMonth]);
+                  if (
+                    isMonthlyValidating ||
+                    monthlyRetryTickets.current.has(key)
+                  )
+                    return;
+                  const ticket = Symbol("monthly retry");
+                  monthlyRetryTickets.current.set(key, ticket);
+                  void refreshMonthly()
+                    .catch(() => {})
+                    .finally(() => {
+                      if (monthlyRetryTickets.current.get(key) === ticket) {
+                        monthlyRetryTickets.current.delete(key);
+                      }
+                    });
+                }}
+                className="h-6 px-2 text-xs"
+              >
+                {isMonthlyValidating ? "Retrying…" : "Retry"}
+              </Button>
+            ) : null}
+          </div>
         )}
       </section>
 
