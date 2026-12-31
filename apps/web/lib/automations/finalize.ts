@@ -1,4 +1,5 @@
 import { classifyAutomationOutcome } from "./outcome";
+import { retryManagedRunLookup } from "./finalize-read";
 import {
   verifiedReviewCoverageBaseSha,
   type collectReviewCoverageEvidence,
@@ -1232,7 +1233,10 @@ export async function finalizeAutomationOrPrReviewRun(params: {
 }): Promise<void> {
   // 1. Finalize Automation Run
   if (params.automationRunId && params.automationId) {
-    const existingRun = await getAutomationRunById(params.automationRunId);
+    const automationRunId = params.automationRunId;
+    const existingRun = await retryManagedRunLookup(() =>
+      getAutomationRunById(automationRunId),
+    );
     if (
       existingRun &&
       (existingRun.status === "queued" || existingRun.status === "running")
@@ -1284,7 +1288,10 @@ export async function finalizeAutomationOrPrReviewRun(params: {
 
   // 2. Finalize PR Review / @entry-agents Bot Run
   if (params.prReviewRunId) {
-    const existingReview = await getPrReviewRunById(params.prReviewRunId);
+    const prReviewRunId = params.prReviewRunId;
+    const existingReview = await retryManagedRunLookup(() =>
+      getPrReviewRunById(prReviewRunId),
+    );
     if (
       existingReview &&
       (existingReview.status === "queued" ||
