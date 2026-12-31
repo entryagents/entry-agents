@@ -24,6 +24,10 @@ import {
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
 import { highlightSegments } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/sable-rail-helpers";
 import { FileTypeIcon } from "@/components/file-type-icons";
+import {
+  WORKSPACE_CAPACITY_FOLLOW_UP,
+  WORKSPACE_CAPACITY_TITLE,
+} from "@/components/sandbox/workspace-admission-presentation";
 import type { DiffFile } from "@/lib/diff/compute-diff";
 import { cn } from "@/lib/utils";
 
@@ -226,6 +230,8 @@ export function WorkspaceFileTree({
   files,
   filesLoading = false,
   filesError = null,
+  workspaceCapacityUnavailable = false,
+  onReturnToCapacityChat,
   hasSandbox = true,
   diffFiles = [],
   activeFilePath,
@@ -238,6 +244,8 @@ export function WorkspaceFileTree({
   files: FileSuggestion[] | null | undefined;
   filesLoading?: boolean;
   filesError?: string | null;
+  workspaceCapacityUnavailable?: boolean;
+  onReturnToCapacityChat?: () => void;
   hasSandbox?: boolean;
   diffFiles?: DiffFile[];
   activeFilePath?: string | null;
@@ -586,7 +594,27 @@ export function WorkspaceFileTree({
           </p>
         )}
         {!hasSandbox ? (
-          <p className="rail-empty">Workspace not active yet.</p>
+          workspaceCapacityUnavailable ? (
+            <div className="rail-empty">
+              <p className="rail-empty-title" role="status">
+                {WORKSPACE_CAPACITY_TITLE}
+              </p>
+              {onReturnToCapacityChat && (
+                <>
+                  <p>{WORKSPACE_CAPACITY_FOLLOW_UP}</p>
+                  <button
+                    type="button"
+                    className="sable-btn-sm"
+                    onClick={onReturnToCapacityChat}
+                  >
+                    Back to chat
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <p className="rail-empty">Workspace not active yet.</p>
+          )
         ) : filesLoading && files == null ? (
           <div role="status" className="rail-loading">
             <Loader2

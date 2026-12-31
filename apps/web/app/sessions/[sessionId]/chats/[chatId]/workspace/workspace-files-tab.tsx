@@ -42,6 +42,8 @@ interface WorkspaceFilesTabProps {
   files: FileSuggestion[] | null | undefined;
   filesLoading: boolean;
   filesError?: string | null;
+  workspaceCapacityUnavailable?: boolean;
+  onReturnToCapacityChat?: () => void;
   hasSandbox?: boolean;
   refreshFiles?: () => void;
   diffFiles?: DiffFile[];
@@ -55,6 +57,8 @@ export function WorkspaceFilesTab({
   files,
   filesLoading,
   filesError = null,
+  workspaceCapacityUnavailable = false,
+  onReturnToCapacityChat,
   hasSandbox = true,
   refreshFiles,
   diffFiles = [],
@@ -275,6 +279,8 @@ export function WorkspaceFilesTab({
               files={files}
               filesLoading={filesLoading}
               filesError={filesError}
+              workspaceCapacityUnavailable={workspaceCapacityUnavailable}
+              onReturnToCapacityChat={onReturnToCapacityChat}
               hasSandbox={hasSandbox}
               diffFiles={diffFiles}
               activeFilePath={selectedFile}

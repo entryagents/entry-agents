@@ -117,6 +117,8 @@ export type WorkspacePanelProps = GitPanelProps & {
   files: FileSuggestion[] | null;
   filesLoading?: boolean;
   filesError?: string | null;
+  workspaceCapacityUnavailable?: boolean;
+  onReturnToCapacityChat?: () => void;
   refreshFiles?: () => void;
   isWorkspaceExpanded?: boolean;
   onToggleWorkspaceExpand?: () => void;
@@ -148,6 +150,8 @@ export function WorkspacePanel({
   files,
   filesLoading = false,
   filesError = null,
+  workspaceCapacityUnavailable = false,
+  onReturnToCapacityChat,
   refreshFiles,
   messages = [],
   contextMessages,
@@ -353,6 +357,8 @@ export function WorkspacePanel({
                   files={files}
                   filesLoading={filesLoading}
                   filesError={filesError}
+                  workspaceCapacityUnavailable={workspaceCapacityUnavailable}
+                  onReturnToCapacityChat={onReturnToCapacityChat}
                   hasSandbox={gitPanelProps.hasSandbox}
                   refreshFiles={refreshFiles}
                   diffFiles={diffFiles}

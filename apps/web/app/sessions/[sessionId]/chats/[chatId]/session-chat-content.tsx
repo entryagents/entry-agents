@@ -163,9 +163,11 @@ import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
 import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
 import {
+  hasCurrentWorkspaceCapacityStop,
   resolveChatWorkspaceActivity,
   resolveChatWorkspaceAdmissionPresentation,
 } from "@/components/sandbox/workspace-admission-presentation";
+import { returnToChatFromCapacityStop } from "@/components/sandbox/workspace-capacity-return";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -3780,6 +3782,34 @@ export function SessionChatContent({
       ? "/home/boxd/workspace"
       : "/vercel/sandbox";
 
+  const workspaceCapacityUnavailable = hasCurrentWorkspaceCapacityStop({
+    latestMessage: lastMessage,
+    hasSandbox: sandboxInfo !== null,
+    isBusy:
+      contextBusy || showThinkingIndicator || effectiveStatus === "streaming",
+    hasAdmission: Boolean(sandboxAdmission.admission),
+    lifecycle: {
+      isCreatingSandbox,
+      isRestoringSnapshot,
+      isReconnectingSandbox,
+      isServerRestoring,
+      isHibernatingUi,
+      isServerMigrating,
+      isCompacting,
+      isReconnecting,
+      hasRestoreError: Boolean(restoreError),
+      hasSandboxCreateError: Boolean(sandboxCreateError),
+      hasQueuedWork: queuedMessages.length > 0,
+    },
+  });
+  const canReturnToCapacityChat =
+    workspaceCapacityUnavailable &&
+    activeView === "chat" &&
+    !raceConfig &&
+    !isArchived &&
+    !isArchivedReview &&
+    !composerGate;
+
   const workspaceElement =
     gitPanelOpen && !isArchivedReview ? (
       <WorkspacePanel
@@ -3839,6 +3869,18 @@ export function SessionChatContent({
         files={files}
         filesLoading={filesLoading}
         filesError={filesError}
+        workspaceCapacityUnavailable={workspaceCapacityUnavailable}
+        onReturnToCapacityChat={
+          canReturnToCapacityChat
+            ? () =>
+                returnToChatFromCapacityStop({
+                  viewportWidth: window.innerWidth,
+                  expanded: isWorkspaceExpanded,
+                  closeWorkspace: () => setGitPanelOpen(false),
+                  focusComposer: () => composerRef.current?.focus(),
+                })
+            : undefined
+        }
         refreshFiles={refreshFiles}
         isWorkspaceExpanded={isWorkspaceExpanded}
         onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}
