@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import type { Scope } from "@/lib/chat/continuity-eval/ingress-attempt-contract";
+import { deriveIngressReleaseWitness } from "@/lib/chat/continuity-eval/ingress-release-binding";
 import { admitQueuedPrompt } from "./queue-continuity";
 import {
   applyIngressFoundation,
@@ -1239,6 +1240,219 @@ test.skipIf(!testPort)(
           paidProof,
         ),
       ).toMatchObject({ outcome: "accepted", revision: 1 });
+
+      // The distinct release-bound reservation lives in the same exact locked
+      // attempt row. It never changes legacy reservation behavior or authorizes
+      // dispatch without the existing independently attested gate checks.
+      await observer`insert into chats(id,session_id,title,status) values ('release-bound','fixture-session','Release bound','idle')`;
+      const releaseScope = await enroll("release-bound");
+      await insertUser("release-bound", "msg-release");
+      const releaseAdmission = admission(releaseScope, 0, "release");
+      expect(
+        await applyIngressFoundation(A, releaseAdmission, paidProof),
+      ).toMatchObject({ outcome: "accepted", revision: 1 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...target(releaseScope, 1, "release"), type: "prepare" },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "prepared", revision: 2 });
+      const releaseIdentity = {
+        scope: releaseScope,
+        attemptId: releaseAdmission.attemptId,
+        commandId: releaseAdmission.commandId,
+        userMessageId: releaseAdmission.userMessageId,
+        payloadHash: releaseAdmission.payloadHash,
+        mode: releaseAdmission.mode,
+        releaseSha: "1".repeat(40),
+        deploymentId: `entry-${"1".repeat(40)}`,
+      };
+      const witness = deriveIngressReleaseWitness(releaseIdentity)!;
+      const otherRelease = deriveIngressReleaseWitness({
+        ...releaseIdentity,
+        releaseSha: "2".repeat(40),
+        deploymentId: `entry-${"2".repeat(40)}`,
+      })!;
+      const reserveRelease = {
+        ...target(releaseScope, 2, "release"),
+        type: "reserve_dispatch" as const,
+        reservationId: witness.reservationId,
+      };
+      expect(
+        await applyIngressFoundation(A, reserveRelease, paidProof),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          reserveRelease,
+          paidProof,
+          otherRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(
+        await applyIngressFoundation(A, reserveRelease, paidProof, {
+          ...witness,
+          scope: {
+            ...releaseScope,
+            ownershipEpoch: "00000000-0000-0000-0000-000000000001",
+          },
+        }),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...reserveRelease, reservationId: "legacy-reservation" },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(
+        await applyIngressFoundation(A, reserveRelease, paidProof, witness),
+      ).toMatchObject({ outcome: "dispatch_reserved", revision: 3 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...reserveRelease, expectedRevision: 3 },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "reconcile_required", revision: 3 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          {
+            ...reserveRelease,
+            expectedRevision: 3,
+            reservationId: "legacy-reservation",
+          },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 3 });
+      const unknownRelease = {
+        ...reserveRelease,
+        expectedRevision: 3,
+        type: "dispatch_unknown" as const,
+        dispatchOrdinal: 1,
+        reason: "transport_unknown" as const,
+      };
+      expect(
+        await applyIngressFoundation(
+          A,
+          unknownRelease,
+          paidProof,
+          otherRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 3 });
+      expect(
+        await applyIngressFoundation(A, unknownRelease, paidProof, witness),
+      ).toMatchObject({ outcome: "unknown_recorded", revision: 4 });
+      const observedRelease = {
+        ...owner(releaseScope, 4, "release"),
+        reservationId: witness.reservationId,
+        type: "observe_run" as const,
+      };
+      expect(
+        await applyIngressFoundation(A, observedRelease, paidProof),
+      ).toMatchObject({ outcome: "conflict", revision: 4 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          observedRelease,
+          paidProof,
+          otherRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 4 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...observedRelease, ownerAttested: false },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 4 });
+      expect(
+        await applyIngressFoundation(A, observedRelease, paidProof, witness),
+      ).toMatchObject({ outcome: "run_observed", revision: 5 });
+      const releaseGate = {
+        ...observedRelease,
+        expectedRevision: 5,
+        type: "claim_gate" as const,
+        gateId: "gate-release",
+        executorAttested: true,
+      };
+      expect(
+        await applyIngressFoundation(A, releaseGate, paidProof, otherRelease),
+      ).toMatchObject({ outcome: "conflict", revision: 5 });
+      for (const badWitness of [
+        { ...witness, attemptId: "another-attempt" },
+        { ...witness, deploymentId: "latest" },
+        { ...witness, scope: { ...releaseScope, tenantId: "fixture-other" } },
+      ]) {
+        expect(
+          await applyIngressFoundation(A, releaseGate, paidProof, badWitness),
+        ).toMatchObject({ outcome: "conflict", revision: 5 });
+      }
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...releaseGate, executorAttested: false },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 5 });
+      expect(
+        await applyIngressFoundation(A, releaseGate, paidProof, witness),
+      ).toMatchObject({ outcome: "gate_claimed", revision: 6 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...releaseGate, expectedRevision: 6 },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "gate_replayed", revision: 6 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...releaseGate, expectedRevision: 6 },
+          paidProof,
+          otherRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 6 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...releaseGate, expectedRevision: 6, runId: "different-run" },
+          paidProof,
+          witness,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 6 });
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...target(releaseScope, 6, "release"), type: "stop" },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "cancel_requested", revision: 7 });
+      const releaseTerminal = {
+        ...observedRelease,
+        expectedRevision: 7,
+        type: "terminal" as const,
+        status: "cancelled" as const,
+        terminalAttested: true,
+      };
+      expect(
+        await applyIngressFoundation(
+          A,
+          releaseTerminal,
+          paidProof,
+          otherRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 7 });
+      expect(
+        await applyIngressFoundation(A, releaseTerminal, paidProof, witness),
+      ).toMatchObject({ outcome: "terminal", revision: 8 });
     } finally {
       for (const g of gates) g.release();
       await Promise.allSettled(pending);

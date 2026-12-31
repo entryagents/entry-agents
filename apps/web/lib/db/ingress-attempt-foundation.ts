@@ -14,6 +14,11 @@ import {
 } from "@/lib/chat/continuity-eval/ingress-attempt-contract";
 import type { DrizzleClient } from "./client-impl";
 import {
+  isReleaseBoundIngressReservation,
+  matchesIngressReleaseWitness,
+  type IngressReleaseWitness,
+} from "@/lib/chat/continuity-eval/ingress-release-binding";
+import {
   type ContinuityJournalTx,
   isBoundedContinuityId,
 } from "./continuity-journal";
@@ -331,6 +336,7 @@ export async function applyIngressFoundation(
   db: Db,
   command: FoundationCommand,
   proof: EligibilityProof,
+  releaseWitness?: IngressReleaseWitness,
 ): Promise<Result> {
   // Bound every identifier used in an attempt DB lookup before SQL. The
   // authenticated owner/session/chat scope itself is supplied by the caller.
@@ -377,6 +383,36 @@ export async function applyIngressFoundation(
       ...projection,
     };
     const target = snapshot.attempts.find((a) => a.id === command.attemptId);
+    // Release-bound reservations are a distinct staged version only. Never
+    // apply an asserted release witness to an ordinary legacy reservation or
+    // allow a marked effect command to fall back when its witness is absent.
+    // User Stop is not a worker effect authorization and stays unchanged.
+    if (
+      command.type === "reserve_dispatch" ||
+      command.type === "dispatch_unknown" ||
+      command.type === "observe_run" ||
+      command.type === "claim_gate" ||
+      command.type === "terminal"
+    ) {
+      const stored =
+        target?.reservationId ??
+        (command.type === "reserve_dispatch"
+          ? command.reservationId
+          : undefined);
+      if (
+        isReleaseBoundIngressReservation(stored) ||
+        releaseWitness !== undefined
+      ) {
+        if (
+          !target ||
+          typeof stored !== "string" ||
+          command.reservationId !== stored ||
+          !isReleaseBoundIngressReservation(stored) ||
+          !matchesIngressReleaseWitness(releaseWitness, scope, target, stored)
+        )
+          return unchanged("conflict");
+      }
+    }
     let modeled: Command;
     if (command.type === "prepare") {
       // Evaluate all scope/entitlement/CAS guards before a message row lock.

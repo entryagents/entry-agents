@@ -159,3 +159,53 @@ New-release behavior performs a separate run-control read after exhausted claim 
 **Release constraint:** Workflow SDK 5.13.2 persisted histories must continue executing on their pinned prior application release. The `error` branch deliberately changes the durable step sequence; this is not a cross-release history migration or a replay-compatibility proof for an old `error` event. Preserve prior workers/artifacts and establish exact release routing/admission fencing before activating the new release. No production activation is implied by repository fixtures.
 
 **Proof and remaining limitation:** native workflow and segment fixtures include unknown/competing/cancelled ownership, same-run readback after a synthetic lost acknowledgement, and ownership loss during marker emission. The actual billing release function was exercised against disposable localhost PostgreSQL: releasing a losing-run ID cannot clear a competing winner's lease or another tenant's matching run. The official pinned SDK compiler and replay engine were also exercised with synthetic step outcomes (preflight, claim error, exact release, close and terminal error; no real model, sandbox, provider or user records). This is a new-release synthetic execution proof, not a demonstration of historical release fencing. The existing effectful preflight still starts before ownership and can upsert user messages and assistant tool-result input, rename the chat, invoke optional external prompt classification, or heal selected model metadata; staging the producer/ingress admission and synchronizing all preflight side effects remain separate. Do not interpret this change as full duplicate-start prevention or a solution for every billing lease lifecycle race.
+
+## Staged release-bound ingress reservation identity (unwired)
+
+The existing ingress foundation already stores a chat-scoped ownership epoch,
+revision, immutable attempt/command/message identity, canonical payload hash,
+one reservation, run identity, gate identity and a separate terminal receipt.
+This step adds no duplicate tables, migration, producer, SDK start, queue
+consumer, or effect executor. The new `entry-ingress-release-v1:` reservation
+namespace is distinct from legacy values and cannot be interpreted as an ordinary
+unmarked reservation. Its bounded deterministic digest binds tenant/session/chat,
+DB ownership epoch, attempt/command/message IDs, payload hash, mode, exact
+nonzero release SHA and matching self-host `entry-<SHA>` deployment ID. The
+digest is an integrity/equality check, not a bearer credential or provenance
+receipt. It does not hash or duplicate raw prompt content.
+
+Under the existing locked `applyIngressFoundation` transaction, a marked reserve,
+uncertain dispatch, observe-run, claim-gate, and terminal operation must present
+a matching explicit versioned witness for the exact attempt and reservation.
+Missing, mismatched, stale release/epoch, or legacy/marked mixed witness is
+rejected without advancing the revision. Existing unmarked reservation semantics
+remain unchanged. A user Stop still operates on the exact scoped attempt via
+existing rules, without requiring a worker release witness. Existing provenance,
+owner-attested, executor-attested, state/revision and eligibility checks remain
+mandatory; release binding adds an equality fence rather than providing these
+certificates. The fixture passes a synthetic asserted witness; it does not prove
+that an actual running Workflow belongs to that release.
+
+Live inventory: `app/api/chat/route.ts` persists input and starts through
+`startChatIngress`; `app/api/sessions/route.ts` and `app/api/sessions/[sessionId]/chats/route.ts`
+start initial and child chats; `app/workflows/chat-post-finish.ts` starts queued
+turns and continuation successors. These aliases in `lib/release-admission/start.ts`
+are compatibility-only SDK exports, not admission or release-route fences.
+`app/api/chat/[chatId]/queue/route.ts` calls `admitQueuedPrompt` without the
+staged `ingressFence` marker. `app/api/chat/[chatId]/stop/route.ts` uses legacy
+chat state, SDK cancellation and exact stream release, not the attempt adapter.
+`lib/workflow-postgres-startup.ts` checks the configured deployment ID against
+the release SHA on managed self-host workers, but that is not itself a
+run-specific attestation or independent proof of an old worker's exclusion.
+
+**Activation dependency:** a trusted producer must persist the exact attempt /
+reservation before a verified SDK dispatch, explicitly target the bound release,
+and resolve ambiguous dispatch using real supported World semantics. The worker
+must independently attest its actual deployment and run metadata (the workflow
+context's `getWorkflowMetadata()` does not itself supply a deployment ID), match
+the stored reservation/epoch and satisfy existing app gate/provenance checks
+atomically. The route, queue, Stop, transcript writes and old/new release admission
+must be coordinated; never derive authority merely from a supplied witness or
+bare run ID. SDK 5.13.2 persisted histories stay on their exact pinned prior
+release. The foundation is dormant; this source proof is not a production
+activation or an authenticated release-routing proof.
