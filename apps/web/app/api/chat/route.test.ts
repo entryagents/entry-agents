@@ -72,6 +72,7 @@ let isSandboxActive = true;
 let existingRunStatus: string = "completed";
 let getRunShouldThrow = false;
 let getRunErrorName = "Error";
+let cancelErrorName: string | null = null;
 let claimActiveStreamDefaultResult = true;
 let compareAndSetDefaultResult = true;
 let compareAndSetResults: boolean[] = [];
@@ -92,6 +93,7 @@ const claimChatActiveStreamIdSpy = mock(
 );
 
 const compareAndSetChatActiveStreamIdSpy = mock(async () => {
+  if (chatRecord?.status === "cancelled") routeEvents.push("cas-stream");
   const nextResult = compareAndSetResults.shift();
   return nextResult ?? compareAndSetDefaultResult;
 });
@@ -183,7 +185,14 @@ mock.module("workflow/api", () => ({
             controller.close();
           },
         }),
-      cancel: () => Promise.resolve(),
+      cancel: async () => {
+        routeEvents.push("cancel-run");
+        if (cancelErrorName) {
+          throw Object.assign(new Error("Cancel failed"), {
+            name: cancelErrorName,
+          });
+        }
+      },
     };
   },
 }));
@@ -336,6 +345,7 @@ describe("/api/chat route", () => {
     existingRunStatus = "completed";
     getRunShouldThrow = false;
     getRunErrorName = "Error";
+    cancelErrorName = null;
     claimActiveStreamDefaultResult = true;
     compareAndSetDefaultResult = true;
     compareAndSetResults = [];
@@ -987,6 +997,102 @@ describe("/api/chat route", () => {
     );
     expect(startCalls).toHaveLength(1);
     expect(response.headers.get("x-workflow-run-id")).toBe("wrun_test-123");
+  });
+
+  test("failed cancellation of a previously stopped run preserves ownership", async () => {
+    if (!chatRecord) throw new Error("chatRecord must be set");
+    chatRecord.activeStreamId = "wrun_cancelled-1";
+    chatRecord.status = "cancelled";
+    existingRunStatus = "running";
+    cancelErrorName = "WorkflowWorldError";
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(409);
+    expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
+    expect(startCalls).toHaveLength(0);
+    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+  });
+
+  test("failed cancellation during concurrent start preserves the newly claimed pointer", async () => {
+    existingRunStatus = "running";
+    cancelErrorName = "WorkflowWorldError";
+    claimChatActiveStreamIdSpy.mockImplementationOnce(async () => {
+      if (chatRecord) chatRecord.status = "cancelled";
+      return true;
+    });
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(1);
+    expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
+  });
+
+  test("definitive cancellation absence releases exact stopped run before successor starts", async () => {
+    if (!chatRecord) throw new Error("chatRecord must be set");
+    chatRecord.activeStreamId = "wrun_cancelled-1";
+    chatRecord.status = "cancelled";
+    cancelErrorName = "RunExpiredError";
+    // New workflow claim must observe the normal successor status.
+    claimChatActiveStreamIdSpy.mockImplementationOnce(async () => {
+      if (chatRecord) chatRecord.status = "running";
+      return true;
+    });
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.ok).toBe(true);
+    expect(routeEvents.indexOf("cancel-run")).toBeLessThan(
+      routeEvents.indexOf("cas-stream"),
+    );
+    expect(routeEvents.indexOf("cas-stream")).toBeLessThan(
+      routeEvents.indexOf("start-workflow"),
+    );
+  });
+
+  test("recovers when cancellation acknowledgement fails after terminal event committed", async () => {
+    if (!chatRecord) throw new Error("chatRecord must be set");
+    chatRecord.activeStreamId = "wrun_cancelled-1";
+    chatRecord.status = "cancelled";
+    cancelErrorName = "WorkflowWorldError";
+    existingRunStatus = "cancelled";
+    claimChatActiveStreamIdSpy.mockImplementationOnce(async () => {
+      if (chatRecord) chatRecord.status = "running";
+      return true;
+    });
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.ok).toBe(true);
+    expect(compareAndSetChatActiveStreamIdSpy).toHaveBeenCalledWith(
+      "chat-1",
+      "wrun_cancelled-1",
+      null,
+    );
+    expect(startCalls).toHaveLength(1);
+  });
+
+  test("lost ownership after cancellation does not start a successor", async () => {
+    if (!chatRecord) throw new Error("chatRecord must be set");
+    chatRecord.activeStreamId = "wrun_cancelled-1";
+    chatRecord.status = "cancelled";
+    existingRunStatus = "running";
+    compareAndSetDefaultResult = false;
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+    expect(routeEvents).toEqual(["cancel-run", "cas-stream"]);
+  });
+
+  test("unknown SDK status never clears an active stream", async () => {
+    if (!chatRecord) throw new Error("chatRecord must be set");
+    chatRecord.activeStreamId = "wrun_future-1";
+    chatRecord.status = "running";
+    existingRunStatus = "future-state";
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(409);
+    expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
+    expect(startCalls).toHaveLength(0);
   });
 
   test("includes x-workflow-run-id header on success", async () => {

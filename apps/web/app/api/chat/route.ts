@@ -25,7 +25,10 @@ import {
 } from "@/lib/db/sessions";
 import { createCancelableReadableStream } from "@/lib/chat/create-cancelable-readable-stream";
 import { withSseHeartbeat } from "@/lib/chat/sse-heartbeat";
-import { verifyRunState } from "@/lib/workflow-run-recovery";
+import {
+  isDefinitelyGoneRunError,
+  verifyRunState,
+} from "@/lib/workflow-run-recovery";
 import { resolveFollowUpConstraints } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import { stripBrowserSyntheticTerminalReceipt } from "@/lib/chat/synthetic-terminal-text";
@@ -272,17 +275,7 @@ export async function POST(req: Request) {
   // If the user clicked Stop while start() was still in-flight (when
   // activeStreamId was still null), cancel and release the slot immediately.
   if (claimedChatStatus === "cancelled") {
-    await compareAndSetChatActiveStreamId(chatId, run.runId, null).catch(
-      () => {},
-    );
-    try {
-      const { getRun } = await import("workflow/api");
-      await getRun(run.runId)
-        .cancel()
-        .catch(() => {});
-    } catch {
-      // Best-effort cleanup.
-    }
+    await cancelAndReleaseOwnedStream(chatId, run.runId);
     return Response.json({ error: "Chat run was stopped" }, { status: 409 });
   }
 
@@ -302,6 +295,35 @@ export async function POST(req: Request) {
           : {}),
       },
     }),
+  );
+}
+
+/**
+ * The cancelled DB status is only a cooperative stop signal, not proof
+ * that the SDK run stopped. Match the explicit stop route: keep ownership
+ * unless cancellation succeeds or the SDK proves the run is terminal/gone. Never
+ * permit a successor when the guarded pointer update fails.
+ */
+async function cancelAndReleaseOwnedStream(
+  chatId: string,
+  runId: string,
+): Promise<boolean> {
+  try {
+    const { getRun } = await import("workflow/api");
+    await getRun(runId).cancel({ cancelReason: "User stopped chat run" });
+  } catch (error) {
+    // The cancellation event may have committed before a later SDK wake
+    // or acknowledgement failed. A fresh terminal check can release it;
+    // a still-running or indeterminate result must preserve ownership.
+    if (
+      !isDefinitelyGoneRunError(error) &&
+      (await verifyRunState(runId)) !== "gone"
+    ) {
+      return false;
+    }
+  }
+  return compareAndSetChatActiveStreamId(chatId, runId, null).catch(
+    () => false,
   );
 }
 
@@ -329,15 +351,9 @@ async function reconcileExistingActiveStream(
 
   while (currentStreamId) {
     if (currentStatus === "cancelled") {
-      await getRun(currentStreamId)
-        .cancel()
-        .catch(() => {});
-      await compareAndSetChatActiveStreamId(
-        chatId,
-        currentStreamId,
-        null,
-      ).catch(() => {});
-      return { action: "ready" };
+      return (await cancelAndReleaseOwnedStream(chatId, currentStreamId))
+        ? { action: "ready" }
+        : { action: "conflict" };
     }
 
     const outcome = await verifyRunState(currentStreamId);
