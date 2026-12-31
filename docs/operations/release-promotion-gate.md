@@ -50,3 +50,42 @@ python3 ops/selfhost/promotion_gate_test.py
 ```
 
 No networking, build, provider deployment or production data access is needed.
+
+### Offline retained-release routing evidence
+
+The disposable PostgreSQL release identity fixture uses the pinned Workflow
+5.13.2 SDK and Postgres World 5.9.0 on native Node 24 (the self-host runtime)
+to start synthetic runs on two exact deployment IDs. The pinned CI Bun
+1.3.12 wrapper launches a credential-free Node child when an explicit
+`QUEUE_CONTINUITY_TEST_PORT` is provided; without a disposable port this
+native fixture is explicitly skipped. Direct Bun 1.3.12 hook resume fails
+before queue enqueue because its sealed-box X25519 deriveBits is unsupported;
+we do not mock encryption or claim hook proof on that runtime.
+Dedicated Graphile workers acknowledge synthetic queue deliveries only; they
+do not execute Entry workflows. With the current release worker still active,
+the fixture stops the old worker, resumes the old run's retained hook from
+the current World, observes the durable hook event and old deployment queue,
+then restarts the old worker. Only the matching release worker receives the
+old wake. The fixture also distinguishes the initial old delivery from the
+later resumed wake; startup recovery may add deliveries, so this is not an
+exactly-once execution claim.
+
+This proves local queue affinity under the tested non-invoke configuration,
+not old-code replay equivalence, old/new admission fencing, trusted host
+configuration, or actual production routing. Both exact immutable releases'
+compatible workers, encryption keys, queue namespace, application runtime and
+World database must be retained until their durable histories drain. The
+external controller must establish this with independently verified release
+and worker evidence; merely examining a current serving SHA or queue counts
+is insufficient.
+
+Run only against freshly initialized disposable localhost PostgreSQL:
+
+```sh
+QUEUE_CONTINUITY_TEST_PORT=<local-fixture-port> bun test \
+  apps/web/lib/workflow-postgres-release-identity.postgres.test.ts
+```
+
+The child opens a synthetic loopback fallback endpoint and asserts it was
+never called. Workers receive only the registered fixture payload; no model,
+provider/host operation or real Entry workflow executes.
