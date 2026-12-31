@@ -1,66 +1,76 @@
 "use client";
 
-import { useState } from "react";
 import { Expand } from "lucide-react";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 interface MessageAttachmentChipProps {
   url: string;
   filename?: string;
   className?: string;
+  variant?: "thumbnail" | "preview";
 }
 
 /**
- * A compact, v0-style thumbnail chip for an image attachment already sent
- * in the conversation. Renders small inline (matching the composer's
- * pending-attachment preview size) instead of a large inline image, and
- * opens a full-size lightbox on click. Keeps the message timeline scannable
- * when a turn includes one or more image attachments.
+ * Compact attachment thumbnail and a bounded, uncropped user-message
+ * preview. Both open the same responsive, keyboard-accessible viewer.
+ * The default remains a small chip for callers outside the user timeline.
  */
 export function MessageAttachmentChip({
   url,
   filename,
   className,
+  variant = "thumbnail",
 }: MessageAttachmentChipProps) {
-  const [isOpen, setIsOpen] = useState(false);
-
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setIsOpen(true)}
-        className={cn(
-          "group relative size-[52px] flex-shrink-0 overflow-hidden rounded-[10px] ring-1 ring-border/70 bg-muted transition-opacity hover:opacity-90",
-          className,
-        )}
-        aria-label={`Open ${filename ?? "attached image"} full size`}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element -- Data URLs / signed URLs aren't compatible with next/image's optimizer */}
-        <img
-          src={url}
-          alt={filename ?? "Attached image"}
-          className="h-full w-full object-cover"
-        />
-        <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/30">
-          <Expand className="h-4 w-4 text-white opacity-0 transition-opacity group-hover:opacity-100" />
-        </div>
-      </button>
-
-      <Dialog open={isOpen} onOpenChange={setIsOpen}>
-        <DialogContent className="max-w-3xl border-none bg-transparent p-0 shadow-none [&>button]:text-white">
-          <DialogTitle className="sr-only">
-            {filename ?? "Attached image"}
-          </DialogTitle>
-          {/* eslint-disable-next-line @next/next/no-img-element -- Full-size preview of an already-loaded image */}
+    <Dialog>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "group relative flex shrink-0 items-center justify-center overflow-hidden rounded-[10px] ring-1 ring-border/70 bg-muted transition-opacity hover:opacity-90",
+            variant === "preview"
+              ? "min-h-11 min-w-11 w-fit max-w-[min(220px,100%)]"
+              : "size-[52px]",
+            className,
+          )}
+          aria-label={`Open ${filename ?? "attached image"} full size`}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- Data URLs / signed URLs aren't compatible with next/image's optimizer */}
           <img
             src={url}
             alt={filename ?? "Attached image"}
-            className="max-h-[85vh] w-full rounded-lg object-contain"
+            className={
+              variant === "preview"
+                ? "block h-auto w-auto max-h-36 max-w-full object-contain"
+                : "h-full w-full object-contain"
+            }
           />
-        </DialogContent>
-      </Dialog>
-    </>
+          <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/30">
+            <Expand className="h-4 w-4 text-white opacity-0 transition-opacity group-hover:opacity-100" />
+          </div>
+        </button>
+      </DialogTrigger>
+      <DialogContent
+        className="border-none bg-transparent p-0 shadow-none sm:max-w-3xl [&>button]:text-white"
+        aria-describedby={undefined}
+      >
+        <DialogTitle className="sr-only">
+          {filename ?? "Attached image"}
+        </DialogTitle>
+        {/* eslint-disable-next-line @next/next/no-img-element -- Full-size preview of an already-loaded image */}
+        <img
+          src={url}
+          alt={filename ?? "Attached image"}
+          className="max-h-[85vh] w-full rounded-lg object-contain"
+        />
+      </DialogContent>
+    </Dialog>
   );
 }
 
