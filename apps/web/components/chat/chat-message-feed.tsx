@@ -385,6 +385,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               <MessageAttachmentChip
                 url={p.url}
                 filename={p.filename ?? "image"}
+                variant={m.role === "user" ? "preview" : "thumbnail"}
               />
             ) : isAudio ? (
               <div className="rounded-xl border border-border/80 bg-card p-3 shadow-xs">
