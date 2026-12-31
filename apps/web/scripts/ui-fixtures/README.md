@@ -78,3 +78,15 @@ prefetch, actual user navigation still works, and a later verified intent
 warms once. A held idle callback also checks a fast-to-2G transition before
 dispatch. All observations are local router prefetch invocations, not a
 measurement of production network bytes.
+
+### Disconnected workspace diff requests
+
+Run `node scripts/ui-fixtures/cached-diff-network-run.mjs` from `apps/web`.
+The actual useSessionDiff hook and its SWR fetcher run in Chromium at desktop
+and mobile sizes under simulated 300ms latency and limited throughput.
+The fixture shortens SWR's retry interval for repeatable timing: an absent
+cached diff makes one request, leaves its truthful 404 error available, and
+can switch to a verified live diff when the sandbox connects. A transient
+503 still retries successfully and an existing cached diff loads normally.
+The `--baseline` flag is for an unpatched hook and expects duplicate 404
+requests. All endpoints serve synthetic loopback data, not production records.
