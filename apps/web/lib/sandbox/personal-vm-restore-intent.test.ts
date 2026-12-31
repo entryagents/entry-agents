@@ -6,6 +6,8 @@ import { test } from "node:test";
 import {
   personalArchiveKey,
   selectPersonalRestoreIntent,
+  selectPersonalRestoreFromRegistry,
+  type PersonalRestoreRegistryRow,
   type PersonalArchivePointer,
   type PersonalWorkspaceScope,
 } from "./personal-vm-restore-intent.ts";
@@ -341,5 +343,203 @@ test("a valid key for an older checkpoint in the same scope is not the current h
       saved: { ...older, key: personalArchiveKey(older)! },
     }).kind,
     "blocked",
+  );
+});
+
+function registryRow(s: Selection): PersonalRestoreRegistryRow {
+  return {
+    binding: s.active,
+    workspaceState: s.workspaceState,
+    attachedEvidence: s.attachedEvidence,
+    canonicalHead:
+      s.expectedSourceGeneration && s.expectedWriteId
+        ? {
+            sourceGeneration: s.expectedSourceGeneration,
+            writeId: s.expectedWriteId,
+            revision: 1,
+          }
+        : null,
+    saved: s.saved,
+    verifiedArchive: s.saved ? { ...s.saved } : null,
+  };
+}
+
+test("registry bridge gates demand and higher tiers before any binding or registry inspection", async () => {
+  const read = async () => {
+    throw new Error("registry unexpectedly accessed");
+  };
+  const noDemand = { requiresSandbox: false };
+  Object.defineProperty(noDemand, "active", {
+    get() {
+      throw new Error("binding unexpectedly accessed");
+    },
+  });
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(noDemand as Selection, read),
+    { kind: "no-demand" },
+  );
+  for (const tier of ["builder", "scale"] as const) {
+    const higher = { requiresSandbox: true, tier };
+    Object.defineProperty(higher, "active", {
+      get() {
+        throw new Error("binding unexpectedly accessed");
+      },
+    });
+    assert.deepEqual(
+      await selectPersonalRestoreFromRegistry(higher as Selection, read),
+      { kind: "not-shared-plan" },
+    );
+  }
+});
+
+test("registry bridge selects exactly one bound head, never another private chat or project", async () => {
+  const privateChat = scenario();
+  const project = scenario({ kind: "project", id: "project-A" });
+  const sibling = {
+    ...project,
+    active: { ...project.active, chatId: "chat-B" },
+  };
+  const otherProject = scenario({ kind: "project", id: "project-B" });
+  const rows = [privateChat, project, sibling, otherProject].map(registryRow);
+  for (const s of [privateChat, project, sibling, otherProject]) {
+    const inspected: unknown[] = [];
+    const intent = await selectPersonalRestoreFromRegistry(
+      s,
+      async (binding) => {
+        inspected.push(binding);
+        assert.deepEqual(binding, s.active);
+        assert.ok(Object.isFrozen(binding));
+        assert.ok(Object.isFrozen(binding.scope));
+        // This is a synthetic stand-in for the exact locked registry SELECT.
+        return rows.filter(
+          (row) =>
+            row.binding.ownerId === binding.ownerId &&
+            row.binding.chatId === binding.chatId &&
+            row.binding.scope.kind === binding.scope.kind &&
+            row.binding.scope.id === binding.scope.id &&
+            row.binding.leaseGeneration === binding.leaseGeneration &&
+            row.binding.workspaceGeneration === binding.workspaceGeneration,
+        );
+      },
+    );
+    assert.equal(inspected.length, 1);
+    assert.equal(intent.kind, "restore");
+    if (intent.kind !== "restore") throw new Error("Expected restore");
+    assert.deepEqual(intent.binding, s.active);
+    assert.deepEqual(intent.archive, s.saved);
+  }
+});
+
+test("registry bridge blocks missing, duplicate, unverified, stale, and mismatched canonical checkpoints without fallback", async () => {
+  const s = scenario();
+  const row = registryRow(s);
+  const pointer = row.saved!;
+  const other = scenario({ kind: "project", id: "other-project" });
+  const attacks: readonly PersonalRestoreRegistryRow[][] = [
+    [],
+    [row, row],
+    [registryRow(other)],
+    [{ ...row, binding: { ...row.binding, ownerId: "other" } }],
+    [{ ...row, binding: { ...row.binding, leaseGeneration: "stale" } }],
+    [{ ...row, binding: { ...row.binding, workspaceGeneration: "stale" } }],
+    [{ ...row, canonicalHead: null }],
+    [{ ...row, canonicalHead: { ...row.canonicalHead!, revision: 0 } }],
+    [
+      {
+        ...row,
+        canonicalHead: {
+          ...row.canonicalHead!,
+          revision: Number.MAX_SAFE_INTEGER + 1,
+        },
+      },
+    ],
+    [
+      {
+        ...row,
+        canonicalHead: {
+          sourceGeneration: "old",
+          writeId: "wrong",
+          revision: 1,
+        },
+      },
+    ],
+    [{ ...row, verifiedArchive: null }],
+    [{ ...row, verifiedArchive: { ...pointer, sha256: "b".repeat(64) } }],
+    [{ ...row, verifiedArchive: { ...pointer, bytes: pointer.bytes + 1 } }],
+    [{ ...row, verifiedArchive: { ...pointer, ownerId: "other" } }],
+    [
+      {
+        ...row,
+        verifiedArchive: {
+          ...pointer,
+          scope: { kind: "project", id: "other" },
+        },
+      },
+    ],
+    [{ ...row, saved: null }],
+    [
+      {
+        ...row,
+        saved: { ...pointer, key: "legacy/session/latest.tar.gz" },
+        verifiedArchive: { ...pointer, key: "legacy/session/latest.tar.gz" },
+      },
+    ],
+  ];
+  for (const resultRows of attacks) {
+    let reads = 0;
+    assert.deepEqual(
+      await selectPersonalRestoreFromRegistry(s, async () => {
+        reads++;
+        return resultRows;
+      }),
+      { kind: "blocked" },
+    );
+    assert.equal(reads, 1);
+  }
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(s, async () => {
+      throw new Error("registry unavailable");
+    }),
+    { kind: "blocked" },
+  );
+});
+
+test("registry bridge allows explicitly new empty root and checks attached evidence", async () => {
+  const s = scenario();
+  const row = registryRow(s);
+  const blank = {
+    ...row,
+    workspaceState: "new" as const,
+    canonicalHead: null,
+    saved: null,
+    verifiedArchive: null,
+  };
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(s, async () => [blank]),
+    { kind: "initialize-empty", binding: s.active },
+  );
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(s, async () => [
+      { ...blank, canonicalHead: row.canonicalHead },
+    ]),
+    { kind: "blocked" },
+  );
+  const attached = {
+    ...row,
+    workspaceState: "attached" as const,
+    attachedEvidence: row.binding,
+  };
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(s, async () => [attached]),
+    { kind: "already-attached" },
+  );
+  assert.deepEqual(
+    await selectPersonalRestoreFromRegistry(s, async () => [
+      {
+        ...attached,
+        attachedEvidence: { ...row.binding, workspaceGeneration: "old" },
+      },
+    ]),
+    { kind: "blocked" },
   );
 });
