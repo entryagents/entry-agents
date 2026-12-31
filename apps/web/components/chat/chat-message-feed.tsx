@@ -573,7 +573,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     // Reserve intrinsic space for the timestamp and the usage value. Only
     // wrap the metadata group when those non-truncatable fields cannot fit.
     const footer = !isMessageStreaming ? (
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-1 gap-y-1 border-t border-border/40 pt-1.5 select-none text-xs text-muted-foreground">
+      <div className="entry-chat-response-footer mt-2.5 flex flex-wrap items-center justify-between gap-x-1 gap-y-1 border-t border-border/40 pt-1.5 select-none text-xs text-muted-foreground">
         {canCopyAssistant ? (
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -692,7 +692,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             <div
               key={`${m.id}-${group.renderKey}`}
               data-nav-msg-id={group.index === 0 ? m.id : undefined}
-              className="flex min-w-0 justify-end py-2"
+              className="entry-chat-user-row flex min-w-0 justify-end py-2"
             >
               <div className="group flex w-fit min-w-0 max-w-[85%] sm:max-w-[80%] flex-col items-end">
                 {!canShowUserActions ? (
@@ -999,7 +999,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="entry-chat-message-feed space-y-4">
       {groupedRenderMessages.map(
         ({ message: m, groups, isStreaming: isMessageStreaming }) => {
           const modelSwitch = modelSwitches.get(m.id);

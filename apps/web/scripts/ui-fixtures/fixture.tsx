@@ -1,3 +1,5 @@
+import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
+import { OpenFileProvider } from "@/components/tool-call/open-file-context";
 import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
 import { ComputeSpecToggle } from "@/components/billing/compute-spec-toggle";
 import { useUpgradeLimitModal } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-upgrade-limit-modal";
@@ -475,7 +477,14 @@ function ComposerBody() {
     isBusy: busy || pending,
   });
   return (
-    <main style={{ width, maxWidth: "100%", margin: "0 auto", padding: 8 }}>
+    <main
+      style={{
+        width,
+        maxWidth: "100%",
+        margin: "0 auto",
+        padding: surface === "reading-layout" ? 0 : 8,
+      }}
+    >
       <ChatComposer
         isArchived={false}
         isChatInFlight={busy}
@@ -1030,8 +1039,107 @@ const FileTreeFixture =
   surface === "file-tree" ? installFileTreeFixture(state) : null;
 const PublicFixture =
   surface === "public-ui" ? installPublicFixture(state, record) : null;
+function ReadingLayoutFixture() {
+  const before = state.startsWith("before");
+  const messages: WebAgentUIMessage[] = [
+    {
+      id: "user",
+      role: "user",
+      parts: [
+        {
+          type: "file",
+          mediaType: "image/png",
+          url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/WcwAAAAASUVORK5CYII=",
+          filename: "fixture.png",
+        },
+        { type: "text", text: "Please check the project." },
+      ],
+    },
+    {
+      id: "assistant",
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: Array.from(
+            { length: 28 },
+            (_, i) =>
+              "Reviewed workspace sample " +
+              i +
+              ". This synthetic paragraph exercises actual message flow with a long reading line. " +
+              "longword".repeat(30),
+          ).join("\n\n"),
+        },
+      ],
+    },
+    {
+      id: "user2",
+      role: "user",
+      parts: [{ type: "text", text: "Can you show the result?" }],
+    },
+    {
+      id: "assistant2",
+      role: "assistant",
+      parts: [{ type: "text", text: "Here is the verified workspace result." }],
+    },
+  ];
+  const side = state.includes("sidebar") || state.includes("split") ? 288 : 0;
+  const workspace = state.includes("split") ? 400 : 0;
+  return (
+    <div style={{ display: "flex", height: "100dvh" }}>
+      <aside style={{ flex: "0 0 " + side + "px" }} />
+      <div
+        className={
+          (before || workspace > 0 ? "" : "entry-chat-reading ") +
+          "flex min-w-0 flex-1 flex-col overflow-hidden"
+        }
+      >
+        <header style={{ height: 44 }}>Synthetic conversation</header>
+        <div className="relative flex-1 overflow-hidden">
+          <div
+            id="fixture-scroll"
+            className="entry-chat-reading-scroll h-full overflow-y-auto"
+          >
+            <div
+              id="fixture-transcript"
+              className="entry-chat-reading-column mx-auto max-w-4xl overflow-hidden px-4 py-8"
+            >
+              <OpenFileProvider onOpenFile={noop}>
+                <ChatMessageFeed
+                  messages={messages}
+                  isStreaming={false}
+                  modelOptions={[model]}
+                  agentName="Entry"
+                  onCopyUserMessage={noop}
+                  onCopyAssistantMessage={noop}
+                />
+              </OpenFileProvider>
+            </div>
+          </div>
+        </div>
+        <div className="entry-chat-reading-input px-3 pt-2 pb-2 sm:px-4 sm:pb-6">
+          <div
+            id="fixture-composer"
+            className="entry-chat-reading-composer mx-auto max-w-4xl space-y-2"
+          >
+            <ComposerFixture />
+          </div>
+        </div>
+      </div>
+      <aside style={{ flex: "0 0 " + workspace + "px" }} />
+    </div>
+  );
+}
 createRoot(root).render(
-  FileTreeFixture ? (
+  surface === "reading-layout" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <ReadingLayoutFixture />
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : FileTreeFixture ? (
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <Providers>

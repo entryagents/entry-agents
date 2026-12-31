@@ -4120,14 +4120,17 @@ export function SessionChatContent({
             <div
               className={
                 activeView === "chat" && !raceConfig
-                  ? "flex min-w-0 flex-1 flex-col overflow-hidden"
+                  ? `${workspaceElement ? "" : "entry-chat-reading "}flex min-w-0 flex-1 flex-col overflow-hidden`
                   : "hidden"
               }
             >
               {/* Messages */}
               <div className="relative flex-1 overflow-hidden">
-                <div ref={containerRef} className="h-full overflow-y-auto">
-                  <div className="mx-auto max-w-4xl overflow-hidden px-4 py-8">
+                <div
+                  ref={containerRef}
+                  className="entry-chat-reading-scroll h-full overflow-y-auto"
+                >
+                  <div className="entry-chat-reading-column mx-auto max-w-4xl overflow-hidden px-4 py-8">
                     <OpenFileProvider onOpenFile={handleOpenFileTab}>
                       <div className="space-y-6">
                         <ChatMessageFeed
@@ -4226,8 +4229,8 @@ export function SessionChatContent({
               </div>
 
               {/* Input */}
-              <div className="px-3 pt-2 pb-2 sm:px-4 sm:pb-6">
-                <div className="mx-auto max-w-4xl space-y-2">
+              <div className="entry-chat-reading-input px-3 pt-2 pb-2 sm:px-4 sm:pb-6">
+                <div className="entry-chat-reading-composer mx-auto max-w-4xl space-y-2">
                   {isOnline && isReconnecting && <ChatReconnectNotice />}
                   {sandboxAdmission.admission &&
                     admissionPresentation.showAdmissionNotice && (
