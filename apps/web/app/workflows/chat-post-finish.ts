@@ -489,18 +489,48 @@ export async function refreshLifecycleActivity(
   }
 }
 
+export async function captureSharedTerminalActivityStep(
+  event: Omit<
+    import("@/lib/sandbox/shared-terminal-lifecycle").SharedTerminalEvent,
+    "terminalActivity"
+  >,
+): Promise<import("@/lib/db/sessions").BoxdSharedTerminalActivityProof | null> {
+  "use step";
+  try {
+    const { captureSharedTerminalBeforeSettlement } =
+      await import("@/lib/sandbox/shared-terminal-lifecycle");
+    return await captureSharedTerminalBeforeSettlement(event);
+  } catch (error) {
+    console.warn("[workflow] Terminal workspace activity unavailable:", error);
+    return null;
+  }
+}
+
 export async function kickSandboxLifecycleStep(
   sessionId: string,
+  terminal?: Omit<
+    import("@/lib/sandbox/shared-terminal-lifecycle").SharedTerminalEvent,
+    "sessionId"
+  >,
 ): Promise<void> {
   "use step";
 
   try {
-    const { runKickSandboxLifecycleWorkflow } =
-      await import("@/lib/sandbox/lifecycle-kick");
-    await runKickSandboxLifecycleWorkflow({
-      sessionId,
-      reason: "turn-finished",
-    });
+    const {
+      runKickSandboxLifecycleWorkflow,
+      runKickSharedTerminalLifecycleWorkflow,
+    } = await import("@/lib/sandbox/lifecycle-kick");
+    if (terminal) {
+      await runKickSharedTerminalLifecycleWorkflow(
+        { sessionId, ...terminal },
+        true,
+      );
+    } else {
+      await runKickSandboxLifecycleWorkflow({
+        sessionId,
+        reason: "turn-finished",
+      });
+    }
   } catch (error) {
     console.error(
       "[workflow] Failed to kick sandbox lifecycle workflow:",

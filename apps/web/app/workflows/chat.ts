@@ -180,6 +180,7 @@ import {
   reconcileSessionStatusStep,
   hasAutoCommitChangesStep,
   kickSandboxLifecycleStep,
+  captureSharedTerminalActivityStep,
   persistFinalAssistantMessage,
   persistUnconfirmedAssistantFailureStep,
   normalizeStoredChatMessage,
@@ -356,6 +357,7 @@ type ChatModelRuntime = {
    * still billed (see runAgentStep) but never blocked. */
   enforceCreditBlock: boolean;
   modelCreditTariff: string;
+  sharedTerminalPlanEligible?: true;
   workflowRunLimits?: import("@/lib/billing/sandbox-limits").WorkflowRunPlanLimits;
 };
 
@@ -952,6 +954,7 @@ async function resolveChatModelRuntime(params: {
   let planUsageWindows: PlanUsageWindows | null = null;
   let freeAllowedModelIds: string[] | null = null;
   let resolvedPlanId: string | null = null;
+  let sharedTerminalPlanEligible = false;
   if (!isAdminUser) {
     const { enforcePlanExpiry } = await import("@/lib/billing/credit-ledger");
     const { getPlanDefinition } = await import("@/lib/billing/plans");
@@ -965,6 +968,16 @@ async function resolveChatModelRuntime(params: {
     // webhook delivery involved; it cannot be missed.
     const billingState = await enforcePlanExpiry(params.userId);
     const plan = getPlanDefinition(billingState?.plan);
+    if (billingState?.plan) {
+      const { normalizePlanId } = await import("@/lib/billing/plans");
+      const { getSandboxPlanPolicy } =
+        await import("@/lib/billing/sandbox-limits");
+      const normalized = normalizePlanId(billingState.plan);
+      sharedTerminalPlanEligible =
+        normalized !== null &&
+        normalized !== undefined &&
+        getSandboxPlanPolicy(normalized).sharedVm;
+    }
     const managedFeature =
       sessionRecord.kind === "automation"
         ? "automations"
@@ -1395,6 +1408,9 @@ async function resolveChatModelRuntime(params: {
     windowBudgetCents,
     enforceCreditBlock: !isAdminUser,
     modelCreditTariff,
+    ...(sharedTerminalPlanEligible
+      ? { sharedTerminalPlanEligible: true as const }
+      : {}),
     workflowRunLimits: (
       await import("@/lib/billing/sandbox-limits")
     ).getWorkflowRunPlanLimits(
@@ -3340,6 +3356,35 @@ export async function runAgentWorkflow(options: Options) {
   let setupBlockedReason: string | undefined;
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
+  let sandboxLifecycleVersion: number | undefined;
+  let terminalPlanEligible = false;
+  let terminalMachineEligible = false;
+  let terminalActivity:
+    | import("@/lib/db/sessions").BoxdSharedTerminalActivityProof
+    | null
+    | undefined;
+  const captureTerminalActivity = async () => {
+    // Only one pre-settlement result per originating run. A later event
+    // cannot sample fresh evidence from a now-idle or reused workspace.
+    if (terminalActivity !== undefined || skipSandboxLifecycle) return;
+    terminalActivity = null;
+    if (
+      terminalPlanEligible &&
+      terminalMachineEligible &&
+      sandboxState?.type === "boxd" &&
+      sandboxState.machineId &&
+      sandboxLifecycleVersion !== undefined
+    ) {
+      terminalActivity = await captureSharedTerminalActivityStep({
+        sessionId: options.sessionId,
+        userId: options.userId,
+        machineId: sandboxState.machineId,
+        chatId: options.chatId,
+        workflowRunId,
+        lifecycleVersion: sandboxLifecycleVersion,
+      }).catch(() => null);
+    }
+  };
   let shouldRefreshCachedDiff = false;
   let lastWorkspaceBackupAtMs = Date.now() - 60_000;
   let lastWorkspaceBackupToolCount = 0;
@@ -3424,6 +3469,8 @@ export async function runAgentWorkflow(options: Options) {
       didPersistFinalCompletion = true;
       return;
     }
+
+    terminalPlanEligible = modelRuntime.sharedTerminalPlanEligible === true;
 
     if (
       activeStreamClaim === "claimed" &&
@@ -3850,6 +3897,12 @@ export async function runAgentWorkflow(options: Options) {
       delete agentOptions.teamRoleModels;
     }
     sandboxState = runtime?.workingDirectory ? runtime.sandboxState : undefined;
+    sandboxLifecycleVersion = runtime?.workingDirectory
+      ? runtime.sandboxLifecycleVersion
+      : undefined;
+    terminalMachineEligible =
+      Boolean(runtime?.workingDirectory) &&
+      runtime?.sharedTerminalMachineEligible === true;
 
     const modelMeta =
       typeof agentOptions.model === "object" && agentOptions.model !== null
@@ -4403,6 +4456,16 @@ export async function runAgentWorkflow(options: Options) {
           result.resolvedToolSandboxState
         ) {
           sandboxState = result.resolvedToolSandboxState;
+          // A newer tool may have provisioned/restored the workspace. Use
+          // only the generation paired with that exact result, never an
+          // earlier generation or an unrelated final session reread.
+          sandboxLifecycleVersion =
+            "resolvedToolSandboxLifecycleVersion" in result
+              ? result.resolvedToolSandboxLifecycleVersion
+              : undefined;
+          terminalMachineEligible =
+            "resolvedToolSharedTerminalMachineEligible" in result &&
+            result.resolvedToolSharedTerminalMachineEligible === true;
         }
 
         const completedMutationCount = pendingAssistantResponse.parts.filter(
@@ -5300,6 +5363,7 @@ export async function runAgentWorkflow(options: Options) {
         );
       }
 
+      await captureTerminalActivity();
       await Promise.all([
         ...(managedClosureSettledOriginRunId
           ? []
@@ -5728,6 +5792,7 @@ export async function runAgentWorkflow(options: Options) {
         },
       };
     }
+    await captureTerminalActivity();
     const committed = knownTerminalFailureNotice
       ? await persistFinalAssistantMessage(
           options.chatId,
@@ -6018,6 +6083,7 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       if (errorCategory === "durable_step_lost") {
+        await captureTerminalActivity();
         const settled = await persistUnconfirmedAssistantFailureStep(
           options.chatId,
           pendingAssistantResponse,
@@ -6072,6 +6138,8 @@ export async function runAgentWorkflow(options: Options) {
       // On unexpected errors, still clear the active stream and close
       // so the chat is never permanently marked as streaming.
       if (!streamClosed) {
+        if (!continuedToNextSegment && !lostStreamOwnership)
+          await captureTerminalActivity();
         await Promise.all([
           clearActiveStream(options.chatId, workflowRunId).catch(() => {}),
           releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
@@ -6163,7 +6231,15 @@ export async function runAgentWorkflow(options: Options) {
               });
           await Promise.all([telemetryTask, reconcileTask]);
         }
-        if (!skipSandboxLifecycle && sandboxState) {
+        // Shared Boxd candidates must wait for managed-run terminal settlement.
+        // All other providers keep the previous lifecycle kick ordering.
+        if (
+          !skipSandboxLifecycle &&
+          sandboxState &&
+          (sandboxState.type !== "boxd" ||
+            !sandboxState.machineId ||
+            sandboxLifecycleVersion === undefined)
+        ) {
           await kickSandboxLifecycleStep(options.sessionId);
         }
         if (options.automationRunId || options.prReviewRunId) {
@@ -6254,6 +6330,21 @@ export async function runAgentWorkflow(options: Options) {
               ),
             }),
           ).catch(() => {});
+        }
+        if (
+          !skipSandboxLifecycle &&
+          sandboxState?.type === "boxd" &&
+          sandboxState.machineId &&
+          sandboxLifecycleVersion !== undefined
+        ) {
+          await kickSandboxLifecycleStep(options.sessionId, {
+            chatId: options.chatId,
+            workflowRunId,
+            userId: options.userId,
+            machineId: sandboxState.machineId,
+            lifecycleVersion: sandboxLifecycleVersion,
+            ...(terminalActivity ? { terminalActivity } : {}),
+          });
         }
       }
     } finally {
@@ -6735,6 +6826,8 @@ const runAgentStep = async (
   let responseMessage: WebAgentUIMessage | undefined;
   // Updated only by the live gate after an actual workspace tool request.
   let resolvedToolSandboxState: SandboxState | undefined;
+  let resolvedToolSandboxLifecycleVersion: number | undefined;
+  let resolvedToolSharedTerminalMachineEligible: true | undefined;
   let workspaceCapacityBlocked: string | undefined;
   let workspaceRecoveryBlocked: string | undefined;
   const streamedTextById = new Map<string, string>();
@@ -7011,6 +7104,9 @@ const runAgentStep = async (
         );
       const result = await prepareWorkspace();
       resolvedToolSandboxState = result.sandboxState;
+      resolvedToolSandboxLifecycleVersion = result.sandboxLifecycleVersion;
+      resolvedToolSharedTerminalMachineEligible =
+        result.sharedTerminalMachineEligible;
       return result;
     };
     const guardedWorkspaceControl = async <T>(
@@ -9686,6 +9782,12 @@ const runAgentStep = async (
           : {}),
       }),
       ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+      ...(resolvedToolSandboxLifecycleVersion !== undefined
+        ? { resolvedToolSandboxLifecycleVersion }
+        : {}),
+      ...(resolvedToolSharedTerminalMachineEligible
+        ? { resolvedToolSharedTerminalMachineEligible }
+        : {}),
       ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
       ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
       ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
@@ -9919,6 +10021,12 @@ const runAgentStep = async (
         ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
         ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+        ...(resolvedToolSandboxLifecycleVersion !== undefined
+          ? { resolvedToolSandboxLifecycleVersion }
+          : {}),
+        ...(resolvedToolSharedTerminalMachineEligible
+          ? { resolvedToolSharedTerminalMachineEligible }
+          : {}),
         finishReason: "error" as FinishReason,
         stepUsage: lastStepUsage,
         stepCost: lastStepCost,
@@ -10022,6 +10130,12 @@ const runAgentStep = async (
             currentInvocationFinishReason ?? "unconfirmed",
         }),
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+        ...(resolvedToolSandboxLifecycleVersion !== undefined
+          ? { resolvedToolSandboxLifecycleVersion }
+          : {}),
+        ...(resolvedToolSharedTerminalMachineEligible
+          ? { resolvedToolSharedTerminalMachineEligible }
+          : {}),
         ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
         ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),

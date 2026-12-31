@@ -186,6 +186,49 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     });
   });
 
+  test("live runtime only returns machine eligibility for the exact non-host canary", async () => {
+    const keys = [
+      "ENTRY_ENABLE_VERIFIED_BOXD_DELETE",
+      "ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID",
+      "ENTRY_HOSTING_BOXD_MACHINE_ID",
+    ] as const;
+    const old = keys.map((key) => process.env[key]);
+    try {
+      state.mockSession = {
+        id: "runtime-canary",
+        userId: "user-1",
+        title: "Fixture",
+        status: "active",
+        lifecycleState: "active",
+        lifecycleVersion: 7,
+        sandboxState: {
+          type: "boxd",
+          machineId: "entry-fixture",
+          machineName: "entry-fixture",
+        },
+      };
+      const resolve = () =>
+        resolveChatSandboxRuntime({
+          userId: "user-1",
+          sessionId: "runtime-canary",
+        });
+      delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+      expect((await resolve()).sharedTerminalMachineEligible).toBeUndefined();
+      process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE = "isolated-canary";
+      process.env.ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID =
+        "entry-fixture";
+      delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+      expect((await resolve()).sharedTerminalMachineEligible).toBe(true);
+      process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "entry-fixture";
+      expect((await resolve()).sharedTerminalMachineEligible).toBeUndefined();
+    } finally {
+      keys.forEach((key, i) => {
+        if (old[i] === undefined) delete process.env[key];
+        else process.env[key] = old[i];
+      });
+    }
+  });
+
   test("returns workspace directory immediately when sandbox is already active", async () => {
     state.kickedSessionId = null;
     state.mockSession = {
@@ -194,6 +237,7 @@ describe("resolveChatSandboxRuntime instant startup", () => {
       title: "Active Session",
       status: "active",
       lifecycleState: "active",
+      lifecycleVersion: 7,
       sandboxState: {
         type: "boxd",
         machineId: "entry-active-machine",
@@ -213,6 +257,7 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     expect(elapsed).toBeLessThan(1000);
     expect(getKickedSessionId()).toBeNull();
     expect(result.workingDirectory).toBe("/workspace");
+    expect(result.sandboxLifecycleVersion).toBe(7);
     expect(result.currentBranch).toBe("feature-branch");
     expect(result.skills.length).toBeGreaterThan(0);
   });

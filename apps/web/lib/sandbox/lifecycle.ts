@@ -39,6 +39,7 @@ export type SandboxLifecycleReason =
   | "snapshot-restored"
   | "reconnect"
   | "turn-finished"
+  | "shared-last-worker-finished"
   | "manual-stop"
   | "status-check-overdue";
 
@@ -311,6 +312,23 @@ export async function evaluateSandboxLifecycle(
     return { action: "skipped", reason: "unsupported-sandbox-type" };
   }
 
+  // Last-worker requests are candidates only. Recheck exact group membership,
+  // durable consumer state and current plan before bypassing inactivity timing.
+  const sharedTerminalDue = reason === "shared-last-worker-finished";
+  if (sharedTerminalDue) {
+    if (
+      !expectedBoxd ||
+      !expectedBoxd.sharedTerminalActivity ||
+      !(await (
+        await import("./shared-terminal-lifecycle")
+      ).isSharedTerminalLifecycleCandidateCurrent(
+        sessionId,
+        expectedBoxd.runId,
+        expectedBoxd,
+      ))
+    )
+      return { action: "skipped", reason: "shared-terminal-candidate-stale" };
+  }
   const nowMs = Date.now();
   const dueAtMs = getLifecycleDueAtMs(session);
 
@@ -448,7 +466,12 @@ export async function evaluateSandboxLifecycle(
     }
   }
 
-  if (nowMs < dueAtMs && !tieredIdleDue && !zeroBalanceHardStop) {
+  if (
+    !sharedTerminalDue &&
+    nowMs < dueAtMs &&
+    !tieredIdleDue &&
+    !zeroBalanceHardStop
+  ) {
     return { action: "skipped", reason: "not-due-yet" };
   }
 
@@ -482,6 +505,12 @@ export async function evaluateSandboxLifecycle(
                   userId: expectedBoxd.userId,
                   runId: expectedBoxd.runId,
                   lifecycleVersion: session.lifecycleVersion,
+                  ...(sharedTerminalDue && expectedBoxd.sharedTerminalActivity
+                    ? {
+                        sharedTerminalActivity:
+                          expectedBoxd.sharedTerminalActivity,
+                      }
+                    : {}),
                 },
               }
             : {}),

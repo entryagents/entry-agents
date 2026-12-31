@@ -50,3 +50,57 @@ Until the full sequence has been proved, keep the existing verified-delete
 safety restriction rather than silently overriding the user's entitlement
 or clearing live references. Report overdue retained counts as diagnostics,
 not as permission to stop any machine.
+
+## Shared-plan last-worker candidate (staged)
+
+A last-worker signal is only a candidate, not proof of process termination.
+The immediate scheduler checks the exact terminal chat run, the workspace
+generation observed while that run was alive, the currently eligible shared
+plan, all locked aliases, queued prompts, active streams, managed jobs,
+commands and unresolved admissions. Before stream settlement, a single
+database read captures the exact group activity and inactivity deadlines
+while the originating stream still owns the chat. That evidence is persisted
+as a Workflow step result or carried by the original Stop callback. A
+delayed notification cannot sample new values after settlement, even if
+the chat status timestamp changes. The candidate must match that exact
+observation, and carries it into the actual cleanup claim and archive
+receipt transactions. Missing or stale proof preserves the ordinary
+inactivity timer; a newer completed manual operation invalidates the
+candidate even when the lifecycle version is unchanged. Legacy workflow
+results with no originating version retain the original ordinary kick.
+The existing model-admission step carries an explicit shared-plan hint,
+and the existing live runtime/tool-demand result carries an exact non-host
+canary-machine hint. Only when both are true and the originating generation
+is known does the workflow dispatch a new capture step. Gate-off, higher
+plans and legacy results with absent hints do not pay for this dispatch;
+the actual candidate and cleanup claims still recheck current eligibility.
+
+This first slice only uses an **empty** active lifecycle slot on the same
+physical workspace. It never clears a sleeping or unconfirmed scheduler to
+make room for a new one. If every alias already has a scheduler, ordinary
+lifecycle evaluation remains authoritative, so the first slice alone is not
+immediate cleanup for every workspace. The verified-delete gate remains
+independent: disabled ordinary deletion launches no new immediate workflow.
+A rejected or unknown SDK start is not permission to forget a lease.
+
+### Next: durable wake of an already-owned lifecycle run
+
+The next protocol must retain exact machine/group ownership and persist a
+coalesced last-worker intent under the same owner-before-session lock. Bind
+each intent to the exact existing scheduler token, physical identity, group
+activity observation and a monotonically deduplicated event. Deliver the
+notification from a durable outbox; the worker races its existing deadline
+with a server-only ownership-bound hook (see the Workflow SDK's
+[shared patterns](https://github.com/vercel/workflow/blob/main/skills/migrating-to-workflow-sdk/references/shared-patterns.md)).
+A notification is only a wake signal. Re-read and fence the intent against
+the current owner, plan, version, aliases, activity and all consumers before
+claiming cleanup. Use the ordinary deadline as a fallback for lost delivery,
+old workers lacking the hook, or stale intent; never infer non-admission
+from age, cancellation requests or an unknown start acknowledgement.
+Test wake-before-sleep, wake-after-sleep, replay, duplicate/late delivery,
+competing admission, plan upgrade and a completed manual operation using
+the pinned SDK and local Workflow PostgreSQL World before enabling it.
+
+Detached process quiescence, verified backup/restore, exact provider deletion
+receipt and confirmed absence remain separate requirements. This candidate
+cannot make an untracked background process safe to stop.

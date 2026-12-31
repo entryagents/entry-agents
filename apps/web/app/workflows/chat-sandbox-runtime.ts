@@ -5,6 +5,7 @@ import type { getSessionById } from "@/lib/db/sessions";
 import { IMAGE_UPLOADS_DIR } from "@/lib/sandbox/uploads-gitignore";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import { isSandboxActive } from "@/lib/sandbox/utils";
+import { isSharedTerminalMachineEligible } from "@/lib/sandbox/verified-cleanup-core";
 
 type SessionRecord = NonNullable<Awaited<ReturnType<typeof getSessionById>>>;
 type DiscoveredSkills = Awaited<ReturnType<typeof discoverSkills>>;
@@ -12,6 +13,9 @@ type DiscoveredSkills = Awaited<ReturnType<typeof discoverSkills>>;
 export type ResolvedChatSandboxRuntime = {
   cancelledReason?: "managed_pr_closed";
   sandboxState?: SandboxState;
+  /** Bound to the same authoritative row as sandboxState, never reread at finish. */
+  sandboxLifecycleVersion?: number;
+  sharedTerminalMachineEligible?: true;
   /**
    * Present only when a live sandbox was actually connected this turn.
    * Absent when the sandbox is still provisioning, migrating, or failed --
@@ -263,6 +267,11 @@ export async function resolveChatSandboxRuntime(params: {
   return withoutUndefined({
     ...sessionContext,
     sandboxState: session.sandboxState,
+    sandboxLifecycleVersion: session.lifecycleVersion,
+    ...(session.sandboxState.type === "boxd" &&
+    isSharedTerminalMachineEligible(process.env, session.sandboxState.machineId)
+      ? { sharedTerminalMachineEligible: true as const }
+      : {}),
     workingDirectory: "/workspace",
     ...(session.branch ? { currentBranch: session.branch } : {}),
     skills,

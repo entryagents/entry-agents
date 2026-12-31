@@ -2,6 +2,7 @@ import type { SandboxState } from "@entry-agents/sandbox";
 import { isSandboxCapacityUnavailableMessage } from "./capacity-error";
 import { isSandboxCapacityQueuedMessage } from "./admission-errors";
 import { isSandboxActive } from "./utils";
+import { isSharedTerminalMachineEligible } from "./verified-cleanup-core";
 import {
   hasRetainedLegacyWorkspace,
   WorkspaceDemandRecoveryError,
@@ -15,11 +16,14 @@ type WorkspaceRow = {
   lifecycleState?: string | null;
   lifecycleError?: string | null;
   lifecycleRunId?: string | null;
+  lifecycleVersion?: number;
   sandboxProvisioningRunId?: string | null;
   sandboxState?: SandboxState | null;
 };
 type GateResult = {
   sandboxState: SandboxState;
+  sandboxLifecycleVersion?: number;
+  sharedTerminalMachineEligible?: true;
   waitedForMigration?: boolean;
   migrationRunId?: string;
 };
@@ -107,6 +111,16 @@ export function createWorkspaceDemandGate(options: {
         if (current.sandboxState.type === "boxd") await options.touch();
         return {
           sandboxState: current.sandboxState,
+          ...(current.lifecycleVersion !== undefined
+            ? { sandboxLifecycleVersion: current.lifecycleVersion }
+            : {}),
+          ...(current.sandboxState.type === "boxd" &&
+          isSharedTerminalMachineEligible(
+            process.env,
+            current.sandboxState.machineId,
+          )
+            ? { sharedTerminalMachineEligible: true as const }
+            : {}),
           ...(waitedForMigration ? { waitedForMigration: true } : {}),
           ...(migrationRunId ? { migrationRunId } : {}),
         };
