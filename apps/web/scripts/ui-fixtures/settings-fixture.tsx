@@ -7,6 +7,7 @@ import {
   SearchParamsContext,
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import SettingsShell from "../../app/settings/settings-shell";
+import { AdminSubNav } from "../../app/settings/admin/admin-sub-nav";
 import ConnectionsPage from "../../app/settings/connections/page";
 import McpServersPage from "../../app/settings/mcp-servers/page";
 import SecretsPage from "../../app/settings/secrets/page";
@@ -16,6 +17,53 @@ import SkillsPage from "../../app/settings/skills/page";
 const query = new URLSearchParams(location.search);
 const state = query.get("state") ?? "ready";
 const initialPath = query.get("path") ?? "/settings/connections";
+const prefetches: string[] = [];
+const networkProfiles: Record<string, unknown> = {
+  fast: { effectiveType: "4g", saveData: false, downlink: 8, rtt: 40 },
+  twoG: { effectiveType: "2g", saveData: false, downlink: 0.1, rtt: 1200 },
+  narrow: { effectiveType: "4g", saveData: false, downlink: 0.4, rtt: 80 },
+  latency: { effectiveType: "4g", saveData: false, downlink: 5, rtt: 500 },
+  saveData: { effectiveType: "4g", saveData: true, downlink: 5, rtt: 80 },
+  unknown: undefined,
+  offline: { effectiveType: "4g", saveData: false, downlink: 8, rtt: 40 },
+};
+const setNetwork = (network: string) => {
+  Object.defineProperty(navigator, "connection", {
+    configurable: true,
+    value: networkProfiles[network],
+  });
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    value: network !== "offline",
+  });
+};
+if (query.has("prefetch")) setNetwork(query.get("prefetch")!);
+if (query.get("holdIdle") === "1") {
+  const queued = new Map<number, IdleRequestCallback>();
+  let idleId = 0;
+  window.requestIdleCallback = (callback) => {
+    queued.set(++idleId, callback);
+    return idleId;
+  };
+  window.cancelIdleCallback = (id) => {
+    queued.delete(id);
+  };
+  Object.assign(window, {
+    fixtureIdleCount: () => queued.size,
+    fixtureReleaseIdle: () => {
+      const callbacks = [...queued.values()];
+      queued.clear();
+      callbacks.forEach((callback) =>
+        callback({ didTimeout: false, timeRemaining: () => 10 }),
+      );
+    },
+  });
+}
+
+Object.assign(window, {
+  fixturePrefetches: prefetches,
+  fixtureSetNetwork: setNetwork,
+});
 const ready = [
   "ready",
   "denied",
@@ -221,7 +269,9 @@ function Fixture() {
         value={{
           push: changePath,
           replace: changePath,
-          prefetch: () => {},
+          prefetch: (href: string) => {
+            prefetches.push(href);
+          },
           refresh: () => {},
           back: () => {},
           forward: () => {},
@@ -234,13 +284,17 @@ function Fixture() {
               onClickCapture={(event) => {
                 const anchor = (event.target as HTMLElement).closest("a");
                 const href = anchor?.getAttribute("href");
-                if (href && Object.hasOwn(pages, href)) {
+                if (
+                  href &&
+                  (Object.hasOwn(pages, href) || query.has("prefetch"))
+                ) {
                   event.preventDefault();
                   changePath(href);
                 }
               }}
             >
               <SettingsShell>
+                {query.get("adminNav") === "1" ? <AdminSubNav /> : null}
                 <Page />
               </SettingsShell>
             </div>
