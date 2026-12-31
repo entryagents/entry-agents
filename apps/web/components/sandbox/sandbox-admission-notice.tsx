@@ -17,6 +17,7 @@ export function SandboxAdmissionNotice({
   onCancel,
   onRetry,
   onCheckStatus,
+  onObserveUncertainStatus,
   retrying = false,
 }: {
   admission: WorkspaceAdmission;
@@ -26,15 +27,36 @@ export function SandboxAdmissionNotice({
   cancelError: string | null;
   onCancel: () => void;
   onRetry?: (queueId: string) => void;
-  /** Read-only reconciliation. Never starts a worker. */
+  /** Existing cache reconciliation; automatic settlement may sync lifecycle. */
   onCheckStatus?: () => Promise<unknown>;
+  /** Independent GET-only observation: must not publish a settlement receipt. */
+  onObserveUncertainStatus?: () => Promise<WorkspaceAdmission | null>;
   retrying?: boolean;
 }) {
   const waiting = admission.status === "waiting";
   const uncertain = admission.status === "uncertain";
   const statusUnavailable = Boolean(statusError);
+  // An explicit uncertain receipt is not progress. Offer the same read-only
+  // reconciliation action even when the status GET itself succeeded.
+  // Preserve the existing recovery path for a failed SWR receipt. SWR
+  // polling pauses while its error is set, so this is an intentional refresh
+  // of live state, not the new read-only observation action.
+  const observeOnly = uncertain && !statusUnavailable;
+  const showCheckStatus = Boolean(
+    observeOnly ? onObserveUncertainStatus : statusUnavailable && onCheckStatus,
+  );
   const checkingRef = useRef(false);
   const [checking, setChecking] = useState(false);
+  const [manualDetail, setManualDetail] = useState<string | null>(null);
+  const observationScope = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    const scope = {};
+    observationScope.current = scope;
+    setManualDetail(null);
+    return () => {
+      if (observationScope.current === scope) observationScope.current = null;
+    };
+  }, [admission.queueId, admission.status, statusUnavailable]);
   const restoreFocusRef = useRef(false);
   const retryButtonRef = useRef<HTMLButtonElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
@@ -57,12 +79,30 @@ export function SandboxAdmissionNotice({
       target.focus({ preventScroll: true });
   }, [statusUnavailable, waiting, checking, cancelling, retrying, onRetry]);
   const checkStatus = async () => {
-    if (!onCheckStatus || checkingRef.current || cancelling || retrying) return;
+    if (!showCheckStatus || checkingRef.current || cancelling || retrying)
+      return;
     checkingRef.current = true;
     setChecking(true);
+    const scope = observationScope.current;
     try {
-      await onCheckStatus();
+      if (observeOnly && onObserveUncertainStatus) {
+        const observed = await onObserveUncertainStatus();
+        if (scope && observationScope.current === scope) {
+          setManualDetail(
+            observed === null
+              ? "Last check: no pending request. Workspace unverified."
+              : observed.queueId !== admission.queueId ||
+                  observed.status !== "uncertain"
+                ? "Last check: status changed. Waiting for live update."
+                : null,
+          );
+        }
+      } else {
+        await onCheckStatus?.();
+      }
     } catch {
+      if (observeOnly && scope && observationScope.current === scope)
+        setManualDetail("Status check failed. No replacement until verified.");
       // The existing status error remains until a verified GET succeeds.
     } finally {
       checkingRef.current = false;
@@ -70,7 +110,7 @@ export function SandboxAdmissionNotice({
     }
   };
   const detail = uncertain
-    ? "No replacement will start until verified."
+    ? (manualDetail ?? "No replacement until verified.")
     : statusUnavailable
       ? undefined
       : waiting
@@ -84,7 +124,8 @@ export function SandboxAdmissionNotice({
     <ChatNotice
       bare={!waiting && !uncertain && !statusError && !cancelError}
       compactText={
-        waiting && !workerStartFailed && !statusUnavailable && !cancelError
+        (waiting && !workerStartFailed && !statusUnavailable && !cancelError) ||
+        (uncertain && !statusUnavailable && !cancelError)
       }
       icon={
         statusUnavailable || uncertain
@@ -116,9 +157,9 @@ export function SandboxAdmissionNotice({
         ) : undefined
       }
       action={
-        waiting || (statusUnavailable && onCheckStatus) ? (
+        waiting || showCheckStatus ? (
           <>
-            {statusUnavailable && onCheckStatus && (
+            {showCheckStatus && (
               <button
                 type="button"
                 className={chatNoticeActionClass}
@@ -127,7 +168,11 @@ export function SandboxAdmissionNotice({
                 aria-busy={checking}
                 onClick={() => void checkStatus()}
               >
-                {checking ? "Checking…" : "Check status"}
+                {checking
+                  ? "Checking…"
+                  : observeOnly
+                    ? "Check status"
+                    : "Refresh status"}
               </button>
             )}
             {waiting && !statusUnavailable && onRetry && (
