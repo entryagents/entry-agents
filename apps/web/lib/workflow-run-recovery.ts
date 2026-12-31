@@ -60,9 +60,8 @@ export function isDefinitelyGoneRunError(error: unknown): boolean {
  * - "gone": the run definitively does not exist, has aged out of
  *   retention, or reached a terminal state (safe to clear).
  * - "unknown": the lookup itself kept failing transiently. Callers pick
- *   their own failure mode here: the submit route fails open (a
- *   permanently unreachable run must never brick the chat), the stream
- *   probe returns 204 without clearing (the client's own recovery decides).
+ *   their own retry response, but must preserve the active stream pointer
+ *   until the run's terminal state is proven.
  */
 export type RunStateOutcome = "alive" | "gone" | "unknown";
 
@@ -94,16 +93,17 @@ export async function verifyRunStateWithStatus(
         return { outcome: "alive" };
       }
 
-      // completed | failed | cancelled: terminal -- the stored id is done.
-      return {
-        outcome: "gone",
-        terminalStatus:
-          status === "completed" ||
-          status === "failed" ||
-          status === "cancelled"
-            ? status
-            : undefined,
-      };
+      if (
+        status === "completed" ||
+        status === "failed" ||
+        status === "cancelled"
+      ) {
+        return { outcome: "gone", terminalStatus: status };
+      }
+
+      // A newer SDK/World status or invalid payload cannot prove that a
+      // previously started run is terminal. Retry, then fail closed.
+      lastError = new Error("Unrecognized Workflow run status");
     } catch (error) {
       if (isDefinitelyGoneRunError(error)) {
         return { outcome: "gone" };
