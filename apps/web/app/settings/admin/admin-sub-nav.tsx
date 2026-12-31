@@ -100,7 +100,7 @@ const ADMIN_TAB_HREFS = ADMIN_TABS.map((tab) => tab.href);
 export function AdminSubNav() {
   const pathname = usePathname();
   const navRef = useRef<HTMLElement>(null);
-  useIdleRoutePrefetch(ADMIN_TAB_HREFS, { delayMs: 100 });
+  const prefetchRoute = useIdleRoutePrefetch(ADMIN_TAB_HREFS, { delayMs: 100 });
 
   // Bring the current route into the existing horizontal scroller, without
   // scrollIntoView (which can also move the page's vertical scroll container).
@@ -148,7 +148,9 @@ export function AdminSubNav() {
             key={tab.id}
             href={tab.href}
             aria-current={isActive ? "page" : undefined}
-            prefetch={true}
+            prefetch={false}
+            onMouseEnter={() => prefetchRoute(tab.href)}
+            onFocus={() => prefetchRoute(tab.href)}
             className={cn(
               "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-150",
               isActive
