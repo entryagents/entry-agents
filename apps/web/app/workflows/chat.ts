@@ -1570,6 +1570,7 @@ async function checkIsRepeatFailureStep(
   chatId: string,
   errorCategory: ChatErrorCategory,
   excludeRunId: string,
+  modelId: string | null,
 ): Promise<boolean> {
   "use step";
 
@@ -1584,11 +1585,22 @@ async function checkIsRepeatFailureStep(
     await import("@/lib/db/workflow-runs");
 
   try {
-    const priorFailureCount = await countRecentFailuresWithCategory(
-      chatId,
-      errorCategory,
-      excludeRunId,
-    );
+    const priorFailureCount =
+      errorCategory === "provider_unavailable"
+        ? modelId?.trim()
+          ? await countRecentFailuresWithCategory(
+              chatId,
+              errorCategory,
+              excludeRunId,
+              undefined,
+              modelId,
+            )
+          : 0
+        : await countRecentFailuresWithCategory(
+            chatId,
+            errorCategory,
+            excludeRunId,
+          );
     return priorFailureCount > 0;
   } catch (lookupError) {
     console.error(
@@ -5933,6 +5945,7 @@ export async function runAgentWorkflow(options: Options) {
           options.chatId,
           errorCategory,
           workflowRunId,
+          modelId ?? null,
         );
       }
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   classifyChatError,
+  countRecentFailureRows,
   isFriendlyChatErrorText,
   toFriendlyChatErrorText,
 } from "./friendly-error";
@@ -153,5 +154,93 @@ describe("classifyChatError", () => {
       "AI_NoSuchToolError: Model tried to call unavailable tool foo.",
     );
     expect(classifyChatError(err)).toBe("tool_failure");
+  });
+});
+
+describe("recent provider failure model scope", () => {
+  const providerError =
+    "Provider HTTP 502: All compatible upstream routes failed.";
+  const row = (
+    modelId: string | null,
+    status = "failed",
+    errorMessage = providerError,
+  ) => ({
+    modelId,
+    status,
+    errorMessage,
+  });
+
+  test("a newly selected model is not a repeat of another model", () => {
+    const count = countRecentFailureRows(
+      [row("gpt-6.3-astra")],
+      "provider_unavailable",
+      "gpt-6.2-sol",
+    );
+    expect(count).toBe(0);
+    expect(toFriendlyChatErrorText(new Error(providerError), count > 0)).toBe(
+      "Model temporarily unavailable. Try again.",
+    );
+  });
+
+  test("same model is repeated despite an intervening other model failure", () => {
+    const count = countRecentFailureRows(
+      [row("gpt-6.3-astra"), row("gpt-6.2-sol")],
+      "provider_unavailable",
+      "gpt-6.2-sol",
+    );
+    expect(count).toBe(1);
+    expect(toFriendlyChatErrorText(new Error(providerError), count > 0)).toBe(
+      "Model repeatedly unavailable. Switch models or try again later.",
+    );
+  });
+
+  test("missing effective model metadata never implies repetition", () => {
+    for (const model of [null, undefined, ""]) {
+      expect(
+        countRecentFailureRows(
+          [row("gpt-6.2-sol")],
+          "provider_unavailable",
+          model,
+        ),
+      ).toBe(0);
+    }
+    expect(
+      countRecentFailureRows(
+        [row(null)],
+        "provider_unavailable",
+        "gpt-6.2-sol",
+      ),
+    ).toBe(0);
+  });
+
+  test("completed barrier and aborted rows are preserved", () => {
+    expect(
+      countRecentFailureRows(
+        [
+          row("gpt-6.2-sol", "aborted"),
+          row("other", "completed"),
+          row("gpt-6.2-sol"),
+        ],
+        "provider_unavailable",
+        "gpt-6.2-sol",
+      ),
+    ).toBe(0);
+  });
+
+  test("billing, permanent model and unknown categories remain chat scoped", () => {
+    for (const error of [
+      "out of credits",
+      "Provider HTTP 404: model not found",
+      "boom",
+    ]) {
+      const category = classifyChatError(error);
+      expect(
+        countRecentFailureRows(
+          [row("different", "failed", error)],
+          category,
+          "gpt-6.2-sol",
+        ),
+      ).toBe(1);
+    }
   });
 });
