@@ -1,7 +1,7 @@
 "use client";
 
 import useSWR from "swr";
-import { fetcher } from "@/lib/swr";
+import { FetchError, fetcher } from "@/lib/swr";
 import type { DiffResponse } from "@/app/api/sessions/[sessionId]/diff/route";
 import type { CachedDiffResponse } from "@/app/api/sessions/[sessionId]/diff/cached/route";
 
@@ -55,6 +55,11 @@ export function useSessionDiff(
     fetcher,
     {
       revalidateOnFocus: false,
+      // A disconnected new workspace normally has no saved diff. Retrying
+      // that 404 cannot create one, and competes with chat traffic on slow
+      // connections. Keep the error visible and retry transient failures.
+      shouldRetryOnError: (error: unknown) =>
+        !(error instanceof FetchError && error.status === 404),
     },
   );
 
