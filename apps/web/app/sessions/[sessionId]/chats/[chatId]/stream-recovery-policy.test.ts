@@ -7,11 +7,15 @@ import {
   STREAM_RECOVERY_STALL_MS,
   getDeadTurnRetryAction,
   getEffectiveAssistantCheckpointRevision,
+  getTerminalSnapshotExpectation,
+  matchesTerminalSnapshotExpectation,
   getStreamRecoveryDecision,
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
   shouldScheduleStallRecovery,
   shouldAttachErroredServerStream,
+  shouldRetryPassiveSnapshot,
+  TERMINAL_SNAPSHOT_RETRY_MS,
 } from "./stream-recovery-policy";
 
 describe("getStreamRecoveryDecision", () => {
@@ -764,5 +768,135 @@ describe("mixed deployment checkpoint progress", () => {
         }),
       ).toEqual({ kind: "none" });
     }
+  });
+});
+
+describe("passive terminal snapshot receipt retries", () => {
+  const pending = { chatId: "c1", stamp: "terminal:rev2", attemptedAt: 1000 };
+  test("stable checkpoint retry starts only after cooldown", () => {
+    for (let elapsed = 0; elapsed < TERMINAL_SNAPSHOT_RETRY_MS; elapsed += 100)
+      expect(
+        shouldRetryPassiveSnapshot({
+          pending,
+          chatId: "c1",
+          stamp: pending.stamp,
+          now: 1000 + elapsed,
+        }),
+      ).toBe(false);
+    expect(
+      shouldRetryPassiveSnapshot({
+        pending,
+        chatId: "c1",
+        stamp: pending.stamp,
+        now: 1000 + TERMINAL_SNAPSHOT_RETRY_MS,
+      }),
+    ).toBe(true);
+  });
+  test("applied, other chat or superseded checkpoint cannot trigger pending retry", () => {
+    expect(
+      shouldRetryPassiveSnapshot({
+        pending: null,
+        chatId: "c1",
+        stamp: pending.stamp,
+        now: 50000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetryPassiveSnapshot({
+        pending,
+        chatId: "c2",
+        stamp: pending.stamp,
+        now: 50000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetryPassiveSnapshot({
+        pending,
+        chatId: "c1",
+        stamp: "terminal:rev3",
+        now: 50000,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("terminal snapshot expectation", () => {
+  const observed = {
+    id: "c1",
+    isStreaming: false,
+    status: "completed",
+    assistantCheckpointRevision: 22,
+    activeStreamId: null,
+    lastSettledStreamId: "settled-22",
+  };
+  const expected = getTerminalSnapshotExpectation(observed)!;
+  const settled = {
+    isStreaming: false,
+    status: "completed",
+    chat: {
+      assistantCheckpointRevision: 22,
+      activeStreamId: null,
+      lastSettledStreamId: "settled-22",
+    },
+  };
+  test("only matching settled current checkpoint can acknowledge terminal probe", () => {
+    expect(expected).toEqual({
+      status: "completed",
+      minimumRevision: 22,
+      activeStreamId: null,
+      lastSettledStreamId: "settled-22",
+    });
+    expect(matchesTerminalSnapshotExpectation(settled, expected)).toBe(true);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        { ...settled, isStreaming: true },
+        expected,
+      ),
+    ).toBe(false);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        { ...settled, status: "failed" },
+        expected,
+      ),
+    ).toBe(false);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        {
+          ...settled,
+          chat: { ...settled.chat, assistantCheckpointRevision: 21 },
+        },
+        expected,
+      ),
+    ).toBe(false);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        { ...settled, chat: { ...settled.chat, activeStreamId: "unexpected" } },
+        expected,
+      ),
+    ).toBe(false);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        {
+          ...settled,
+          chat: { ...settled.chat, assistantCheckpointRevision: 23 },
+        },
+        expected,
+      ),
+    ).toBe(true);
+    expect(
+      matchesTerminalSnapshotExpectation(
+        {
+          ...settled,
+          chat: { ...settled.chat, lastSettledStreamId: "new-owner" },
+        },
+        expected,
+      ),
+    ).toBe(false);
+    expect(
+      getTerminalSnapshotExpectation({ ...observed, isStreaming: true }),
+    ).toBeUndefined();
+    expect(
+      getTerminalSnapshotExpectation({ ...observed, status: "idle" }),
+    ).toBeUndefined();
   });
 });
