@@ -15,7 +15,7 @@ test.skipIf(raw === undefined)(
     // rather than mocking encryption or silently omitting hook delivery.
     const fixture = fileURLToPath(
       new URL(
-        "workflow-postgres-release-identity.node-fixture.ts",
+        "__fixtures__/workflow-postgres-release-identity.node-fixture.ts",
         import.meta.url,
       ),
     );
