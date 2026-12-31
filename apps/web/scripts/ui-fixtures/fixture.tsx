@@ -7,7 +7,10 @@ import { installFileTreeFixture } from "./workspace-file-tree-fixture";
 import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
 import { installPublicFixture } from "./public-ui-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
-import { ChatNoticesFixture } from "./chat-notices-fixture";
+import {
+  AdmissionReadOnlyFixture,
+  ChatNoticesFixture,
+} from "./chat-notices-fixture";
 import { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { ChatComposerGateNotice } from "@/components/chat/chat-runtime-notices";
@@ -870,6 +873,50 @@ window.fetch = Object.assign(
         });
       }
     }
+    if (surface === "chat-notices" && state === "uncertain-readonly-hook") {
+      if (
+        url.pathname === "/api/sandbox/admission" &&
+        (init?.method ?? "GET") === "GET" &&
+        url.searchParams.get("sessionId") === "fixture-observation"
+      ) {
+        record("admission-get");
+        const count = calls.filter(([kind]) => kind === "admission-get").length;
+        if (count === 1)
+          return Response.json({
+            admission: {
+              queueId: "fixture-admission",
+              status: "uncertain",
+              position: 0,
+            },
+          });
+        if (count === 2 || count === 3) {
+          return new Promise<Response>((resolve) => {
+            Object.assign(window, {
+              fixtureReleaseObservation: () => {
+                Object.assign(window, { fixtureReleaseObservation: undefined });
+                resolve(
+                  Response.json({
+                    admission:
+                      count === 2
+                        ? {
+                            queueId: "fixture-admission",
+                            status: ["uncertain"],
+                            position: 0,
+                          }
+                        : null,
+                  }),
+                );
+              },
+            });
+          });
+        }
+        return Response.json({ admission: null });
+      }
+      if (url.pathname === "/api/sandbox/status") {
+        record("lifecycle-sync-spy");
+        return Response.json({});
+      }
+    }
     if (
       surface === "chat-notices" &&
       state === "recovery" &&
@@ -1181,7 +1228,11 @@ createRoot(root).render(
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <Providers>
-          <ChatNoticesFixture state={state} width={width} record={record} />
+          {state === "uncertain-readonly-hook" ? (
+            <AdmissionReadOnlyFixture width={width} record={record} />
+          ) : (
+            <ChatNoticesFixture state={state} width={width} record={record} />
+          )}
         </Providers>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>

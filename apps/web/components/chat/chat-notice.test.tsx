@@ -176,7 +176,21 @@ describe("compact chat notice presentation", () => {
     );
     expect(uncertain).toContain("Workspace needs verification");
     expect(uncertain).not.toContain("Retry request");
-    checkNeutral(queued + uncertain + reserved);
+    expect(uncertain).not.toContain("Check status");
+    const checkable = renderToStaticMarkup(
+      <SandboxAdmissionNotice
+        {...common}
+        admission={{ queueId: "fixture", status: "uncertain", position: 0 }}
+        onObserveUncertainStatus={async () => null}
+      />,
+    );
+    expect(checkable).toContain("Check status");
+    expect(checkable).toContain("No replacement until verified.");
+    expect(checkable).toContain("basis-24");
+    expect(checkable).not.toContain("Retry request");
+    expect(checkable).not.toContain("Cancel");
+    expect(checkable).not.toContain("Starting workspace");
+    checkNeutral(queued + uncertain + reserved + checkable);
   });
 
   test("stale workspace admission never announces current start or queue position", () => {
@@ -191,6 +205,7 @@ describe("compact chat notice presentation", () => {
           onCancel={noop}
           onRetry={noop}
           onCheckStatus={async () => {}}
+          onObserveUncertainStatus={async () => null}
         />,
       );
       expect(html).toContain(
@@ -198,7 +213,7 @@ describe("compact chat notice presentation", () => {
           ? "Workspace needs verification"
           : "Workspace status unavailable",
       );
-      expect(html).toContain("Check status");
+      expect(html).toContain("Refresh status");
       expect(html).not.toContain("Starting workspace");
       expect(html).not.toContain("Position 2");
       expect(html).not.toContain("basis-24");

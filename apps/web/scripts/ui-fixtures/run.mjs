@@ -1276,7 +1276,21 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       );
     }
     await page.evaluate("window.fixtureReleaseAdmissionStatus()");
-    await page.wait(`!document.querySelector(${JSON.stringify(check)})`);
+    if (state === "uncertain-error") {
+      // The transport is verified again, but its authoritative status is
+      // still uncertain. Keep the read-only action and keyboard focus.
+      await page.wait(
+        `document.querySelector(${JSON.stringify(check)})?.getAttribute('aria-busy')==='false'`,
+      );
+      equal(
+        await page.evaluate(
+          `document.activeElement===document.querySelector(${JSON.stringify(check)})`,
+        ),
+        true,
+      );
+    } else {
+      await page.wait(`!document.querySelector(${JSON.stringify(check)})`);
+    }
     if (state === "reserved-error") {
       await bodyContains(page, "Starting workspace");
       equal(
@@ -1323,9 +1337,174 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
         ["retry-admission", "fixture-admission"],
       ],
     );
+  } else if (state === "uncertain-readonly-hook") {
+    const check =
+      "#fixture-composer-notices [data-chat-notice] button[aria-busy]";
+    await bodyContains(page, "Workspace needs verification");
+    await focus(page, check);
+    await press(page, "Enter");
+    await page.wait("typeof window.fixtureReleaseObservation==='function'");
+    await bodyContains(page, "Checking…");
+    // No second GET while the read is held.
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(check)}).click()`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='admission-get').length",
+      ),
+      2,
+    );
+    await page.evaluate("window.fixtureReleaseObservation()");
+    await bodyContains(
+      page,
+      "Status check failed. No replacement until verified.",
+    );
+    await page.wait(
+      `document.querySelector(${JSON.stringify(check)})?.getAttribute('aria-busy')==='false'`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['admission-settled','lifecycle-sync-spy','cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
+    await press(page, "Enter");
+    await page.wait("typeof window.fixtureReleaseObservation==='function'");
+    await page.evaluate("window.fixtureReleaseObservation()");
+    await bodyContains(
+      page,
+      "Last check: no pending request. Workspace unverified.",
+    );
+    await page.wait(
+      `document.querySelector(${JSON.stringify(check)})?.getAttribute('aria-busy')==='false'`,
+    );
+    equal(
+      await page.evaluate(
+        `document.activeElement===document.querySelector(${JSON.stringify(check)})`,
+      ),
+      true,
+    );
+    assert.ok(
+      await page.evaluate(
+        `(()=>{const n=document.querySelector(${JSON.stringify(check)}).closest('[data-chat-notice]');return n.getBoundingClientRect().height<=94&&n.scrollWidth<=n.clientWidth+2})()`,
+      ),
+      "Manual observation remains contained and compact",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['admission-settled','lifecycle-sync-spy','cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
+    // Simulate independent ordinary SWR poll; the normal null-settlement
+    // path remains intact and is the only cause of the follow-on sync spy.
+    await page.evaluate("window.fixtureNormalAdmissionPoll()");
+    await bodyContains(page, "No pending admission in live view");
+    await page.wait(
+      "window.fixtureCalls.filter(x=>x[0]==='lifecycle-sync-spy').length===1",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='admission-settled').length",
+      ),
+      1,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
   } else if (state === "uncertain") {
     await bodyContains(page, "Workspace needs verification");
     assert.ok(!(await text()).includes("Retry request"));
+    const notice = "#fixture-composer-notices [data-chat-notice]";
+    const check = notice + " button[aria-busy]";
+    assert.equal(
+      await page.evaluate(`!!document.querySelector(${JSON.stringify(check)})`),
+      true,
+      "Verified uncertain workspace must offer read-only status check",
+    );
+    equal(
+      await page.evaluate(
+        `document.querySelectorAll(${JSON.stringify(notice + " button")}).length`,
+      ),
+      1,
+    );
+    assert.ok(!(await text()).includes("Cancel"));
+    assert.ok(!(await text()).includes("Starting workspace"));
+    await focus(page, check);
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureReleaseAdmissionStatus === 'function'",
+    );
+    await bodyContains(page, "Checking…");
+    await press(page, "Enter");
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(check)}).click()`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='check-admission-status').length",
+      ),
+      1,
+    );
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(
+      `document.querySelector(${JSON.stringify(check)})?.getAttribute('aria-busy')==='false'`,
+    );
+    equal(
+      await page.evaluate(
+        `document.activeElement===document.querySelector(${JSON.stringify(check)})`,
+      ),
+      true,
+    );
+    await bodyContains(page, "Workspace needs verification");
+    assert.ok(!(await text()).includes("Retry request"));
+    const compactHeight = await page.evaluate(
+      `document.querySelector(${JSON.stringify(notice)}).getBoundingClientRect().height`,
+    );
+    assert.ok(
+      compactHeight <= 76,
+      "Uncertain status check must remain compact: " + compactHeight,
+    );
+    // A later explicit GET yields verified waiting status; while that GET
+    // is still settling, retry/cancel must remain disabled. No mutation.
+    await press(page, "Enter");
+    await page.wait(
+      "typeof window.fixtureResolveUncertainAdmission === 'function'",
+    );
+    await page.evaluate("window.fixtureResolveUncertainAdmission()");
+    await bodyContains(page, "Retry request");
+    equal(
+      await page.evaluate(
+        `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).every(b=>b.disabled)`,
+      ),
+      true,
+    );
+    await page.evaluate(
+      `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).forEach(b=>b.click())`,
+    );
+    await page.evaluate("window.fixtureReleaseAdmissionStatus()");
+    await page.wait(
+      `Array.from(document.querySelectorAll(${JSON.stringify(notice + " button")})).every(b=>!b.disabled)`,
+    );
+    await page.wait(
+      "document.activeElement?.textContent.trim()==='Retry request'",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='check-admission-status').length",
+      ),
+      2,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0])).length",
+      ),
+      0,
+    );
   } else if (state.endsWith("terminal-stops")) {
     await bodyContains(page, "Prior answer is still here.");
     await bodyContains(page, "Step limit reached");
@@ -5587,6 +5766,7 @@ try {
         "waiting-error-away",
         "uncertain",
         "uncertain-error",
+        "uncertain-readonly-hook",
         "limits",
         "readonly-limits",
         "unowned-limits",
