@@ -76,9 +76,9 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       expect(await count(undefined, new Date("2026-12-31T13:00:00.000Z"))).toBe(
         3,
       );
-      expect(
-        await client`select id,lifecycle_state,lifecycle_run_id,sandbox_state from sessions order by id`,
-      ).toEqual(before);
+      const after =
+        await client`select id,lifecycle_state,lifecycle_run_id,sandbox_state from sessions order by id`;
+      expect(Array.from(after)).toEqual(Array.from(before));
       await client`update sessions set lifecycle_run_id='cleanup' where id='s19'`;
       expect(await count("owner1", now)).toBe(1);
     } finally {
