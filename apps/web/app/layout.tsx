@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { Geist, Inter, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import { ClientTelemetryBeacon } from "@/components/client-telemetry-beacon";
 import { Providers } from "./providers";
@@ -8,22 +7,9 @@ import {
   LEGACY_THEME_STORAGE_KEY,
   THEME_STORAGE_KEY,
 } from "@/lib/theme-storage";
+import { EntryFontPreloads } from "./entry-font-preloads";
+import "./entry-fonts.css";
 import "./globals.css";
-
-const inter = Inter({
-  variable: "--font-inter-sans",
-  subsets: ["latin"],
-});
-
-const geistDisplay = Geist({
-  variable: "--font-display-sans",
-  subsets: ["latin"],
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-jetbrains-mono",
-  subsets: ["latin"],
-});
 
 const themeInitializationScript = `
 (() => {
@@ -175,9 +161,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body
-        className={`${inter.variable} ${geistDisplay.variable} ${jetbrainsMono.variable} font-sans overflow-x-hidden antialiased`}
-      >
+      <body className="entry-fonts font-sans overflow-x-hidden antialiased">
+        <EntryFontPreloads />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
