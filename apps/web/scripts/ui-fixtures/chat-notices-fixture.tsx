@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
   createSyntheticTerminalTextReceipt,
@@ -11,6 +11,7 @@ import {
   ChatTransportNotice,
 } from "@/components/chat/chat-runtime-notices";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
+import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
 import {
   resolveChatWorkspaceActivity,
   resolveChatWorkspaceAdmissionPresentation,
@@ -104,8 +105,9 @@ export function ChatNoticesFixture({
     state.startsWith("reserved") ||
     state.startsWith("waiting") ||
     state.startsWith("uncertain");
+  const [uncertainRecovered, setUncertainRecovered] = useState(false);
   const admission = workspaceState
-    ? state.startsWith("waiting")
+    ? state.startsWith("waiting") || uncertainRecovered
       ? { ...reserved, status: "waiting" as const, position: 2 }
       : state.startsWith("uncertain")
         ? { ...reserved, status: "uncertain" as const }
@@ -124,16 +126,19 @@ export function ChatNoticesFixture({
     await new Promise<void>((resolve) => {
       Object.assign(window, {
         fixtureRecoverAdmissionStatus: () => setStatusRecovered(true),
+        fixtureResolveUncertainAdmission: () => setUncertainRecovered(true),
         fixtureReleaseAdmissionStatus: () => {
           Object.assign(window, {
             fixtureReleaseAdmissionStatus: undefined,
             fixtureRecoverAdmissionStatus: undefined,
+            fixtureResolveUncertainAdmission: undefined,
           });
           resolve();
         },
       });
     });
     if (statusChecks.current > 1) setStatusRecovered(true);
+    return admission;
   };
   const presentation = resolveChatWorkspaceAdmissionPresentation({
     admission,
@@ -283,6 +288,7 @@ export function ChatNoticesFixture({
             cancelling={false}
             onCancel={() => record("cancel")}
             onCheckStatus={checkStatus}
+            onObserveUncertainStatus={checkStatus}
             onRetry={(queueId) => record("retry-admission", queueId)}
           />
         )}
@@ -310,6 +316,54 @@ export function ChatNoticesFixture({
             Fixture composer
           </div>
         </div>
+      </div>
+    </main>
+  );
+}
+
+/** Actual SWR hook plus the real notice. A held manual null receipt must not
+ * reach the shared-cache settlement callback. A later ordinary GET does. */
+export function AdmissionReadOnlyFixture({
+  width,
+  record,
+}: {
+  width: string;
+  record: (kind: string, value?: unknown) => void;
+}) {
+  const onSettled = useCallback(() => {
+    record("admission-settled");
+    // Local spy for the host's lifecycle-capable follow-on request.
+    void fetch("/api/sandbox/status?sessionId=fixture-observation");
+  }, [record]);
+  const admission = useSandboxAdmission("fixture-observation", true, onSettled);
+  useEffect(() => {
+    Object.assign(window, { fixtureNormalAdmissionPoll: admission.refresh });
+    return () => {
+      Object.assign(window, { fixtureNormalAdmissionPoll: undefined });
+    };
+  }, [admission.refresh]);
+  return (
+    <main
+      id="chat-notices-fixture"
+      className="mx-auto flex h-screen min-w-0 flex-col"
+      style={{ width, maxWidth: "100%" }}
+    >
+      <div id="fixture-composer-notices" className="space-y-2 px-3 pb-3">
+        {admission.admission ? (
+          <SandboxAdmissionNotice
+            admission={admission.admission}
+            workerStartFailed={admission.workerStartFailed}
+            statusError={admission.statusError}
+            cancelError={admission.cancelError}
+            cancelling={admission.cancelling}
+            onCancel={() => record("cancel")}
+            onRetry={(queueId) => record("retry-admission", queueId)}
+            onCheckStatus={() => admission.refresh()}
+            onObserveUncertainStatus={admission.handleObserveUncertainStatus}
+          />
+        ) : (
+          <span>No pending admission in live view</span>
+        )}
       </div>
     </main>
   );
