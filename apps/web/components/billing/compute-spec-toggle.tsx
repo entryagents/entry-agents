@@ -113,7 +113,7 @@ export function ComputeSpecToggle({
           reason: "scale_heavy_vm",
           errorCode: "SCALE_REQUIRED_FOR_HEAVY_VM",
           detailMessage:
-            "2 vCPU · 8 GB and 4 vCPU · 16 GB Heavy VMs are available on Scale ($8/wk or $25/mo).",
+            "Scale is required for 2 vCPU · 8 GB or 4 vCPU · 16 GB.",
         });
         return;
       }

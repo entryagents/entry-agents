@@ -1,4 +1,5 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
@@ -46,6 +47,22 @@ export async function saveCompactionCheckpoint(params: {
   return row;
 }
 
+// One durable Workflow logical step, not its retry attempt or UI anchor.
+export function automaticCompactionPublicationIds(
+  workflowRunId: string,
+  stepId: string,
+) {
+  const key = createHash("sha256")
+    .update(JSON.stringify(["auto-compaction-v1", workflowRunId, stepId]))
+    .digest("hex");
+  return { checkpointId: `ckpt_auto_${key}`, noticeId: `compact_auto_${key}` };
+}
+
+export type AutomaticCompactionPublication =
+  | "published"
+  | "replayed"
+  | "denied";
+
 /** Automatic publication only. A summarizer may finish after Stop or handoff.
  * Serialize the notice/checkpoint with chat ownership under the same row
  * lock used by Stop and stream claims. The manual API retains its own path.
@@ -56,7 +73,22 @@ export async function publishAutomaticCompactionIfOwned(params: {
   sessionId: string;
   userId: string;
   workflowRunId: string;
-  notice: { id: string; payload: unknown };
+  stepId: string;
+  projectionDigest: string | null;
+  notice: {
+    id: string;
+    payload: {
+      id: string;
+      role: "assistant";
+      metadata: {
+        autoCompactionReceipt: {
+          version: 1;
+          checkpoint: boolean;
+          projectionDigest: string | null;
+        };
+      };
+    };
+  };
   checkpoint?: {
     summaryText: string;
     compactedUpToMessageCount: number;
@@ -64,8 +96,24 @@ export async function publishAutomaticCompactionIfOwned(params: {
     preTokens: number;
     postTokens: number;
   };
-}): Promise<boolean> {
-  if (!params.workflowRunId) return false;
+}): Promise<AutomaticCompactionPublication> {
+  if (!params.workflowRunId || !params.stepId) return "denied";
+  const { checkpointId, noticeId } = automaticCompactionPublicationIds(
+    params.workflowRunId,
+    params.stepId,
+  );
+  const marker = params.notice.payload.metadata.autoCompactionReceipt;
+  if (
+    params.notice.id !== noticeId ||
+    params.notice.payload.id !== noticeId ||
+    params.notice.payload.role !== "assistant" ||
+    marker.version !== 1 ||
+    marker.checkpoint !== Boolean(params.checkpoint) ||
+    marker.projectionDigest !== params.projectionDigest ||
+    (params.projectionDigest !== null &&
+      !/^[a-f0-9]{64}$/.test(params.projectionDigest))
+  )
+    return "denied";
   return db.transaction(async (tx) => {
     // Match the existing compaction and continuity owner lock order:
     // session SHARE before chat UPDATE. Stop and active-stream claims
@@ -80,7 +128,7 @@ export async function publishAutomaticCompactionIfOwned(params: {
         ),
       )
       .for("share");
-    if (!session || session.status === "archived") return false;
+    if (!session || session.status === "archived") return "denied";
     const [chat] = await tx
       .select({ status: chats.status, activeStreamId: chats.activeStreamId })
       .from(chats)
@@ -93,7 +141,7 @@ export async function publishAutomaticCompactionIfOwned(params: {
       chat.status !== "running" ||
       chat.activeStreamId !== params.workflowRunId
     )
-      return false;
+      return "denied";
     if (params.checkpoint) {
       const [anchor] = await tx
         .select({ id: chatMessages.id })
@@ -105,16 +153,85 @@ export async function publishAutomaticCompactionIfOwned(params: {
           ),
         )
         .limit(1);
-      if (!anchor) return false;
+      if (!anchor) return "denied";
+    }
+    // An earlier delivery may have committed before its SDK result ACK.
+    // A same-step readback is allowed only for the exact complete receipt,
+    // including the projection digest; no revision/activity write on replay.
+    const [oldCheckpoint] = await tx
+      .select()
+      .from(compactionCheckpoints)
+      .where(eq(compactionCheckpoints.id, checkpointId))
+      .limit(1);
+    const [oldNotice] = await tx
+      .select({
+        chatId: chatMessages.chatId,
+        role: chatMessages.role,
+        matchesPayload: sql<boolean>`${chatMessages.parts} = ${JSON.stringify(params.notice.payload)}::jsonb`,
+      })
+      .from(chatMessages)
+      .where(eq(chatMessages.id, noticeId))
+      .limit(1);
+    if (oldCheckpoint || oldNotice) {
+      const requested = params.checkpoint;
+      const checkpointMatches = requested
+        ? oldCheckpoint?.chatId === params.chatId &&
+          oldCheckpoint.sessionId === params.sessionId &&
+          oldCheckpoint.summaryText === requested.summaryText &&
+          oldCheckpoint.compactedUpToMessageCount ===
+            requested.compactedUpToMessageCount &&
+          oldCheckpoint.compactedUpToMessageId ===
+            requested.compactedUpToMessageId &&
+          oldCheckpoint.preTokens === requested.preTokens &&
+          oldCheckpoint.postTokens === requested.postTokens
+        : !oldCheckpoint;
+      if (
+        !params.projectionDigest ||
+        !checkpointMatches ||
+        oldNotice?.chatId !== params.chatId ||
+        oldNotice.role !== "assistant" ||
+        oldNotice.matchesPayload !== true
+      )
+        return "denied";
+      // A later legitimate step may have published at this same anchor.
+      // The old receipt remains historical evidence, not permission to
+      // adopt its earlier projection after a newer publication.
+      const [newerCheckpoint] = await tx
+        .select({ id: compactionCheckpoints.id })
+        .from(compactionCheckpoints)
+        .where(
+          and(
+            eq(compactionCheckpoints.chatId, params.chatId),
+            ne(compactionCheckpoints.id, checkpointId),
+            sql`${compactionCheckpoints.createdAt} >= (select ${chatMessages.createdAt} from ${chatMessages} where ${chatMessages.id} = ${noticeId})`,
+          ),
+        )
+        .limit(1);
+      const [newerNotice] = await tx
+        .select({ id: chatMessages.id })
+        .from(chatMessages)
+        .where(
+          and(
+            eq(chatMessages.chatId, params.chatId),
+            ne(chatMessages.id, noticeId),
+            sql`${chatMessages.parts}->'metadata'->>'isCompactionNotice' = 'true'`,
+            sql`${chatMessages.createdAt} >= (select created_at from chat_messages where id = ${noticeId})`,
+          ),
+        )
+        .limit(1);
+      if (newerCheckpoint || newerNotice) return "denied";
+      return "replayed";
+    }
+    if (params.checkpoint) {
       await tx.insert(compactionCheckpoints).values({
-        id: `ckpt_${nanoid()}`,
+        id: checkpointId,
         chatId: params.chatId,
         sessionId: params.sessionId,
         ...params.checkpoint,
       });
     }
-    // The server generated a fresh notice ID; a collision rolls back the
-    // checkpoint instead of silently updating someone else's message.
+    // A deterministic ID collision rolls back the whole transaction rather
+    // than mutating a receipt from another scope.
     await tx.insert(chatMessages).values({
       id: params.notice.id,
       chatId: params.chatId,
@@ -130,6 +247,6 @@ export async function publishAutomaticCompactionIfOwned(params: {
         updatedAt: now,
       })
       .where(eq(chats.id, params.chatId));
-    return true;
+    return "published";
   });
 }

@@ -1,3 +1,6 @@
+import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
+import { ComputeSpecToggle } from "@/components/billing/compute-spec-toggle";
+import { useUpgradeLimitModal } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-upgrade-limit-modal";
 import { installFileTreeFixture } from "./workspace-file-tree-fixture";
 import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
 import { installPublicFixture } from "./public-ui-fixture";
@@ -640,6 +643,23 @@ if (state.startsWith("credit-notice")) {
   });
 }
 
+function UpgradeFixture() {
+  const modal = useUpgradeLimitModal({ planId: "builder_monthly" });
+  return (
+    <main className="flex justify-center p-8">
+      <ComputeSpecToggle projectId="fixture-project" />
+      <UpgradeLimitModal
+        open={modal.open}
+        reason={modal.reason}
+        detailMessage={modal.detailMessage}
+        errorCode={modal.errorCode}
+        onClose={() => modal.closeModal()}
+        onSelectPlan={(id) => record("choose-pass", id)}
+      />
+    </main>
+  );
+}
+
 window.fetch = Object.assign(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
@@ -653,6 +673,33 @@ window.fetch = Object.assign(
     if (url.origin !== location.origin)
       throw new Error("Unexpected fixture network origin");
     record("fetch", url.pathname);
+    if (surface === "upgrade-quote") {
+      if (url.pathname === "/api/auth/info")
+        return Response.json({ user: { id: "fixture-upgrade-account" } });
+      if (url.pathname === "/api/billing/me")
+        return Response.json({
+          userId: "fixture-upgrade-account",
+          detectedCurrency: state === "ngn" ? "NGN" : "USD",
+          planName: "Builder",
+        });
+      if (url.pathname === "/api/projects/fixture-project/sandbox-size") {
+        record("size-request", init?.method ?? "GET");
+        return Response.json({
+          projectId: "fixture-project",
+          sandboxSize: "1x4",
+          sandboxSizeMode: "session_boost",
+          vcpus: 1,
+          ramGib: 4,
+          diskGb: 100,
+          allowedSizes: ["1x4"],
+          heavyVmAllowed: false,
+          planId: "builder_monthly",
+          runway: null,
+          billingMode: "included",
+        });
+      }
+    }
+
     if (surface === "usage-check" && url.pathname === "/api/models") {
       if (fixtureUsageRetryCount > 0) {
         await new Promise<void>((resolve) => {
@@ -934,6 +981,14 @@ createRoot(root).render(
               <RemainingFixture />
             </ReviewProvider>
           </GitPanelProvider>
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "upgrade-quote" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <UpgradeFixture />
         </Providers>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>

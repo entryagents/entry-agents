@@ -69,6 +69,16 @@ test.skipIf(!port || port > 65535)(
         "revision-fail",
         "anchor-lost",
         "retained",
+        "retry-same",
+        "retry-distinct",
+        "retry-incomplete",
+        "retry-corrupt",
+        "retry-manual-later",
+        "retry-stopped",
+        "retry-superseded",
+        "retry-vacant",
+        "retry-tier1",
+        "retry-nonjson",
       ]) {
         await sql`insert into chats(id,session_id,title,status,active_stream_id) values (${id},'fixture-session','Fixture','running','wrun_fixture')`;
         await sql`insert into chat_messages(id,chat_id,role,parts) values (${id + "-anchor"},${id},'user',${sql.json([{ type: "text", text: "Synthetic task" }])})`;
@@ -93,7 +103,15 @@ test.skipIf(!port || port > 65535)(
       mock.module("server-only", () => ({}));
       mock.module("@/lib/db/client", () => ({ db }));
       let metadataAvailable = true;
+      let fixtureStepId: string | undefined;
+      let currentStepId = "step-fixture-original";
+      let missingStepMetadata = false;
+      let fixtureAttempt = 1;
       mock.module("workflow", () => ({
+        getStepMetadata: () => {
+          if (missingStepMetadata) throw new Error("No step metadata");
+          return { stepId: currentStepId, attempt: fixtureAttempt };
+        },
         getWorkflowMetadata: () => {
           if (!metadataAvailable) throw new Error("No step context");
           return { workflowRunId: "wrun_fixture" };
@@ -107,6 +125,9 @@ test.skipIf(!port || port > 65535)(
           }
         | undefined;
       let summaries = 0;
+      let fixtureSummary = "Synthetic summary";
+      let tailMutation = false;
+      let nonJsonProjection = false;
       const priorAi = await import("ai");
       mock.module("ai", () => ({
         ...priorAi,
@@ -114,7 +135,7 @@ test.skipIf(!port || port > 65535)(
           summaries++;
           job!.entered.release();
           await job!.release.wait;
-          return { text: "Synthetic summary" };
+          return { text: fixtureSummary };
         },
       }));
       mock.module("@entry-agents/agent", () => ({
@@ -127,8 +148,20 @@ test.skipIf(!port || port > 65535)(
             job!.entered.release();
             await job!.release.wait;
           }
+          const projected =
+            mode === "tier1" ? messages.slice(-4) : [...messages];
+          if (tailMutation)
+            projected[projected.length - 1] = {
+              role: "assistant",
+              content: "Changed only the projection",
+            };
+          if (nonJsonProjection)
+            projected[projected.length - 2] = {
+              role: "user",
+              content: [{ type: "image", image: new Uint8Array([1, 2, 3]) }],
+            };
           return {
-            messages: mode === "tier1" ? messages.slice(-4) : messages,
+            messages: projected,
             didCompact: mode === "tier1",
             needsCheckpointSummary: mode === "tier2",
             protectedTailStart: 12,
@@ -160,6 +193,7 @@ test.skipIf(!port || port > 65535)(
         mut?: () => Promise<unknown>,
         userId = "fixture-owner",
       ) => {
+        currentStepId = fixtureStepId ?? "step-fixture-" + id;
         const entered = gate(),
           release = gate();
         gates.push(release);
@@ -259,6 +293,148 @@ test.skipIf(!port || port > 65535)(
       const tier1Valid = await run("tier1-valid");
       expect(tier1Valid.changed).toBe(true);
       expect(await snapshot("tier1-valid")).toEqual({
+        checkpoints: 0,
+        notices: 1,
+        revision: 1,
+        activity: true,
+      });
+      mode = "tier2";
+      fixtureStepId = "step-fixture-retry";
+      fixtureAttempt = 1;
+      const first = await run("retry-same");
+      expect(first.didCheckpoint).toBe(true);
+      const receiptBefore = await snapshot("retry-same");
+      const activityBefore =
+        await sql`select last_assistant_message_at::text,updated_at::text from chats where id='retry-same'`;
+      const eventCount = async (id: string) =>
+        (
+          await sql`select count(*)::int as n from compaction_events where chat_id=${id}`
+        )[0]?.n;
+      expect(await eventCount("retry-same")).toBe(1);
+      fixtureAttempt = 2; // same durable logical step; prior ACK was lost
+      const repeated = await run("retry-same");
+      expect(repeated).toEqual(first);
+      expect(await snapshot("retry-same")).toEqual(receiptBefore);
+      expect(
+        Array.from(
+          await sql`select last_assistant_message_at::text,updated_at::text from chats where id='retry-same'`,
+        ),
+      ).toEqual(Array.from(activityBefore));
+      expect(await eventCount("retry-same")).toBe(1);
+      fixtureSummary = "Divergent summary";
+      expect(await run("retry-same")).toMatchObject({
+        changed: false,
+        didCheckpoint: false,
+      });
+      expect(await snapshot("retry-same")).toEqual(receiptBefore);
+      fixtureSummary = "Synthetic summary";
+      tailMutation = true;
+      expect(await run("retry-same")).toMatchObject({
+        changed: false,
+        didCheckpoint: false,
+      });
+      expect(await snapshot("retry-same")).toEqual(receiptBefore);
+      tailMutation = false;
+      missingStepMetadata = true;
+      const summaryCount = summaries;
+      expect(await run("retry-same")).toMatchObject({
+        changed: false,
+        didCheckpoint: false,
+      });
+      expect(summaries).toBe(summaryCount);
+      missingStepMetadata = false;
+
+      fixtureStepId = "step-fixture-distinct-first";
+      fixtureAttempt = 1;
+      expect((await run("retry-distinct")).didCheckpoint).toBe(true);
+      fixtureStepId = "step-fixture-distinct-second";
+      expect((await run("retry-distinct")).didCheckpoint).toBe(true);
+      const two = { checkpoints: 2, notices: 2, revision: 2, activity: true };
+      expect(await snapshot("retry-distinct")).toEqual(two);
+      fixtureStepId = "step-fixture-distinct-first";
+      fixtureAttempt = 2;
+      expect(await run("retry-distinct")).toMatchObject({
+        changed: false,
+        didCheckpoint: false,
+      });
+      expect(await snapshot("retry-distinct")).toEqual(two);
+      expect(await eventCount("retry-distinct")).toBe(2);
+
+      for (const [id, mutate] of [
+        [
+          "retry-incomplete",
+          () =>
+            sql`delete from chat_messages where chat_id='retry-incomplete' and role='assistant'`,
+        ],
+        [
+          "retry-corrupt",
+          () =>
+            sql`update compaction_checkpoints set summary_text='corrupted' where chat_id='retry-corrupt'`,
+        ],
+        [
+          "retry-manual-later",
+          () =>
+            sql`insert into compaction_checkpoints(id,chat_id,session_id,summary_text,compacted_up_to_message_count,compacted_up_to_message_id,pre_tokens,post_tokens,created_at) values ('later-manual','retry-manual-later','fixture-session','Later valid manual snapshot',1,'retry-manual-later-anchor',2000,1000,clock_timestamp()+interval '1 second')`,
+        ],
+        [
+          "retry-stopped",
+          () =>
+            sql`update chats set status='cancelled' where id='retry-stopped'`,
+        ],
+        [
+          "retry-superseded",
+          () =>
+            sql`update chats set active_stream_id='wrun_new' where id='retry-superseded'`,
+        ],
+        [
+          "retry-vacant",
+          () =>
+            sql`update chats set active_stream_id=null where id='retry-vacant'`,
+        ],
+      ] as const) {
+        fixtureStepId = "step-" + id;
+        fixtureAttempt = 1;
+        expect((await run(id)).didCheckpoint).toBe(true);
+        await mutate();
+        const beforeReplay = await snapshot(id);
+        fixtureAttempt = 2;
+        expect(await run(id)).toMatchObject({
+          changed: false,
+          didCheckpoint: false,
+        });
+        expect(await snapshot(id)).toEqual(beforeReplay);
+      }
+      expect(
+        Array.from(
+          await sql`select id,summary_text from compaction_checkpoints where id='later-manual'`,
+        ),
+      ).toEqual([
+        { id: "later-manual", summary_text: "Later valid manual snapshot" },
+      ]);
+
+      mode = "tier1";
+      fixtureStepId = "step-retry-tier1";
+      fixtureAttempt = 1;
+      const firstTier1 = await run("retry-tier1");
+      expect(firstTier1.changed).toBe(true);
+      fixtureAttempt = 2;
+      expect(await run("retry-tier1")).toEqual(firstTier1);
+      expect(await snapshot("retry-tier1")).toEqual({
+        checkpoints: 0,
+        notices: 1,
+        revision: 1,
+        activity: true,
+      });
+      nonJsonProjection = true;
+      fixtureStepId = "step-retry-nonjson";
+      fixtureAttempt = 1;
+      expect((await run("retry-nonjson")).changed).toBe(true);
+      fixtureAttempt = 2;
+      expect(await run("retry-nonjson")).toMatchObject({
+        changed: false,
+        didCheckpoint: false,
+      });
+      expect(await snapshot("retry-nonjson")).toEqual({
         checkpoints: 0,
         notices: 1,
         revision: 1,

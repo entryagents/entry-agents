@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import type { AutomaticCompactionPublication } from "@/lib/db/compaction-checkpoints";
 import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
 import {
   isSmallerContextProjection,
@@ -110,10 +111,12 @@ export const compactAndCheckpointStep = async (params: {
   // including older serialized arguments. Missing context cannot authorize
   // a new durable publication or a new summarization request.
   let workflowRunId: string;
+  let stepId: string;
   try {
-    const { getWorkflowMetadata } = await import("workflow");
+    const { getWorkflowMetadata, getStepMetadata } = await import("workflow");
     workflowRunId = getWorkflowMetadata().workflowRunId;
-    if (!workflowRunId) throw new Error("Missing Workflow identity");
+    stepId = getStepMetadata().stepId;
+    if (!workflowRunId || !stepId) throw new Error("Missing Workflow identity");
   } catch {
     return { messages: params.messages, changed: false, didCheckpoint: false };
   }
@@ -131,8 +134,54 @@ export const compactAndCheckpointStep = async (params: {
     SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
   } = await import("@entry-agents/agent");
   const { recordCompactionEvent } = await import("@/lib/db/compaction");
-  const { publishAutomaticCompactionIfOwned } =
-    await import("@/lib/db/compaction-checkpoints");
+  const {
+    automaticCompactionPublicationIds,
+    publishAutomaticCompactionIfOwned,
+  } = await import("@/lib/db/compaction-checkpoints");
+  const { noticeId } = automaticCompactionPublicationIds(workflowRunId, stepId);
+
+  // Only a plain, lossless JSON projection is eligible for positive receipt
+  // readback. Other serializable values may still publish once but are held
+  // on replay; never assume JSON's lossy coercions attest the prior result.
+  const projectionDigest = async (
+    projection: ModelMessage[],
+  ): Promise<string | null> => {
+    const cleaned = withoutUndefined(projection);
+    const seen = new Set<object>();
+    function isPlainJson(value: unknown): boolean {
+      if (
+        value === null ||
+        typeof value === "string" ||
+        typeof value === "boolean"
+      )
+        return true;
+      if (typeof value === "number")
+        return Number.isFinite(value) && !Object.is(value, -0);
+      if (!value || typeof value !== "object" || seen.has(value)) return false;
+      if (
+        !Array.isArray(value) &&
+        Object.getPrototypeOf(value) !== Object.prototype &&
+        Object.getPrototypeOf(value) !== null
+      )
+        return false;
+      if (Object.getOwnPropertySymbols(value).length) return false;
+      if (
+        Array.isArray(value) &&
+        (Object.keys(value).length !== value.length ||
+          !Array.from({ length: value.length }, (_, i) =>
+            Object.hasOwn(value, i),
+          ).every(Boolean))
+      )
+        return false;
+      seen.add(value);
+      const valid = Object.values(value).every(isPlainJson);
+      seen.delete(value);
+      return valid;
+    }
+    if (!isPlainJson(cleaned)) return null;
+    const { createHash } = await import("node:crypto");
+    return createHash("sha256").update(JSON.stringify(cleaned)).digest("hex");
+  };
 
   const tier1 = await runWithCompactionSink(
     (event) =>
@@ -154,6 +203,7 @@ export const compactAndCheckpointStep = async (params: {
   const persistAutoCompactionNotice = async (
     preTokens: number,
     postTokens: number,
+    projection: ModelMessage[],
     checkpoint?: {
       summaryText: string;
       compactedUpToMessageCount: number;
@@ -161,13 +211,13 @@ export const compactAndCheckpointStep = async (params: {
       preTokens: number;
       postTokens: number;
     },
-  ): Promise<boolean> => {
+  ): Promise<AutomaticCompactionPublication> => {
     try {
-      const { nanoid } = await import("nanoid");
+      const digest = await projectionDigest(projection);
       const { formatTokens } =
         await import("@entry-agents/shared/lib/tool-state");
       const noticeMessage = {
-        id: `compact_${nanoid()}`,
+        id: noticeId,
         role: "assistant" as const,
         parts: [
           {
@@ -178,6 +228,12 @@ export const compactAndCheckpointStep = async (params: {
         metadata: {
           isCompactionNotice: true,
           compactionMeta: { preTokens, postTokens },
+          // Internal immutable publication receipt; no raw context is saved.
+          autoCompactionReceipt: {
+            version: 1 as const,
+            checkpoint: Boolean(checkpoint),
+            projectionDigest: digest,
+          },
           lastStepUsage: {
             inputTokens: postTokens,
             outputTokens: 0,
@@ -199,6 +255,8 @@ export const compactAndCheckpointStep = async (params: {
         sessionId: params.sessionId,
         userId: params.userId,
         workflowRunId,
+        stepId,
+        projectionDigest: digest,
         notice: { id: noticeMessage.id, payload: noticeMessage },
         ...(checkpoint ? { checkpoint } : {}),
       });
@@ -206,7 +264,7 @@ export const compactAndCheckpointStep = async (params: {
       // Database exceptions may include summary text in their parameters.
       // Never log raw publication errors or checkpoint payloads.
       console.warn("[chat-workflow] Auto-compaction publication unconfirmed");
-      return false;
+      return "denied";
     }
   };
 
@@ -217,7 +275,11 @@ export const compactAndCheckpointStep = async (params: {
     if (tier1.didCompact) {
       stripDanglingToolCalls(nextTier1Messages);
       if (
-        !(await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens))
+        (await persistAutoCompactionNotice(
+          tier1.preTokens,
+          tier1.postTokens,
+          nextTier1Messages,
+        )) === "denied"
       )
         return unchanged();
     }
@@ -351,7 +413,11 @@ export const compactAndCheckpointStep = async (params: {
     if (tier1.didCompact) {
       stripDanglingToolCalls(fallbackMessages);
       if (
-        !(await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens))
+        (await persistAutoCompactionNotice(
+          tier1.preTokens,
+          tier1.postTokens,
+          fallbackMessages,
+        )) === "denied"
       )
         return unchanged();
     }
@@ -378,32 +444,32 @@ export const compactAndCheckpointStep = async (params: {
           postTokens,
         }
       : undefined;
-  if (
-    !(await persistAutoCompactionNotice(
-      tier1.preTokens,
-      postTokens,
-      checkpoint,
-    ))
-  )
-    return unchanged();
+  const publication = await persistAutoCompactionNotice(
+    tier1.preTokens,
+    postTokens,
+    nextMessages,
+    checkpoint,
+  );
+  if (publication === "denied") return unchanged();
   const checkpointSaved = Boolean(checkpoint);
 
-  await recordCompactionEvent(
-    {
-      preCompactTokens: tier1.preTokens,
-      postCompactTokens: postTokens,
-      contextWindowTokens: tier1.contextWindow,
-      threshold: params.compactionThresholdOverride ?? 0.95,
-      compactedToolCalls: olderMessages.length,
-      compactedAnonymousToolResults: 0,
-      modelId: params.modelId,
-    },
-    {
-      userId: params.userId,
-      chatId: params.chatId,
-      sessionId: params.sessionId,
-    },
-  ).catch(() => {});
+  if (publication === "published")
+    await recordCompactionEvent(
+      {
+        preCompactTokens: tier1.preTokens,
+        postCompactTokens: postTokens,
+        contextWindowTokens: tier1.contextWindow,
+        threshold: params.compactionThresholdOverride ?? 0.95,
+        compactedToolCalls: olderMessages.length,
+        compactedAnonymousToolResults: 0,
+        modelId: params.modelId,
+      },
+      {
+        userId: params.userId,
+        chatId: params.chatId,
+        sessionId: params.sessionId,
+      },
+    ).catch(() => {});
 
   return withoutUndefined({
     messages: nextMessages,

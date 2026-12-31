@@ -119,8 +119,7 @@ export async function PATCH(
   if (parsedBody.sandboxTier === "heavy" && !policy.heavyVmAllowed) {
     return Response.json(
       {
-        error:
-          "2 vCPU · 8 GB and 4 vCPU · 16 GB Heavy VMs are available exclusively on Scale ($8/wk or $25/mo).",
+        error: "Scale is required for 2 vCPU · 8 GB or 4 vCPU · 16 GB.",
         code: "SCALE_REQUIRED_FOR_HEAVY_VM",
       },
       { status: 403 },

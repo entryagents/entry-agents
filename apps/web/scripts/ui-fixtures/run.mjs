@@ -2481,6 +2481,71 @@ async function sidebarRowCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
+async function upgradeQuoteCheck(page, viewport, _theme, state, name) {
+  const dialog = "'[role=dialog][data-slot=dialog-content]'";
+  const selector = `document.querySelector(${dialog})`;
+  await page.wait(
+    "window.fixtureCalls.some(c=>c[1]==='/api/projects/fixture-project/sandbox-size')",
+  );
+  await page.evaluate(
+    "document.querySelector('[aria-label^=\"Compute spec:\"]').click()",
+  );
+  const choice =
+    "[...document.querySelectorAll('[data-slot=popover-content] button')].find(b=>b.textContent.includes('2 vCPU · 8 GB'))";
+  await page.wait(choice);
+  await page.evaluate(`(${choice}).click()`);
+  const weekly = state === "ngn" ? "₦10,800" : "$8.00";
+  const monthly = state === "ngn" ? "₦33,500" : "$25.00";
+  const choosePass = `[...${selector}?.querySelectorAll('button') ?? []].find(b=>b.textContent.includes('Choose Scale'))`;
+  await page.wait(
+    `(${choosePass})?.textContent.includes(${JSON.stringify(weekly)})`,
+  );
+  await delay(250);
+  const metrics = await page.evaluate(
+    `(()=>{const d=${selector};const r=d.getBoundingClientRect();return {height:r.height,width:r.width,top:r.top,bottom:r.bottom,detail:d.querySelector('[data-slot=dialog-description]').textContent,body:d.textContent}})()`,
+  );
+  console.log("upgrade metrics", JSON.stringify(metrics));
+  await capture(page, name);
+  assert.ok(
+    metrics.top >= 0 && metrics.bottom <= viewport.height + 1,
+    "Dialog fits viewport",
+  );
+  assert.ok(
+    !metrics.detail.includes("$8/wk") && !metrics.detail.includes("$25/mo"),
+    "Restriction copy must not contain duplicate USD pricing",
+  );
+  assert.ok(
+    metrics.detail.includes("2 vCPU · 8 GB") &&
+      metrics.detail.includes("4 vCPU · 16 GB") &&
+      metrics.detail.includes("Scale"),
+    "Sizing restriction remains clear",
+  );
+  for (const term of [
+    "No automatic renewal",
+    "unused pass credit",
+    "Extra Credits are kept",
+  ])
+    assert.ok(metrics.body.includes(term), term);
+  await page.evaluate(
+    `[...${selector}.querySelectorAll('button')].find(b=>b.textContent.trim()==='1 month').click()`,
+  );
+  await page.wait(
+    `(${choosePass})?.textContent.includes(${JSON.stringify(monthly)})`,
+  );
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='size-request'&&c[1]!=='GET').length",
+    ),
+    0,
+    "Plan restriction must not attempt a workspace-size mutation",
+  );
+  await page.evaluate(`(${choosePass}).click()`);
+  await page.wait(
+    "window.fixtureCalls.some(c=>c[0]==='choose-pass'&&c[1]==='scale_monthly')",
+  );
+  return metrics;
+}
+
 async function creditNoticeAuthCheck(page, viewport, _theme, _state, name) {
   const trigger = "[data-composer-model]";
   const panel = viewport.mobile
@@ -5134,6 +5199,26 @@ try {
           state === "credit-notice-auth"
             ? creditNoticeAuthCheck
             : creditNoticeCheck,
+        );
+  for (const viewport of [
+    viewports[0],
+    {
+      name: "desktop1440",
+      width: 1440,
+      height: 900,
+      mobile: false,
+      panelWidth: "100%",
+    },
+  ])
+    for (const theme of ["light", "dark"])
+      for (const state of ["ngn", "usd"])
+        await runCase(
+          origin,
+          "upgrade-quote",
+          viewport,
+          theme,
+          state,
+          upgradeQuoteCheck,
         );
   const passed = report.filter((item) => item.passed).length;
   console.log(
