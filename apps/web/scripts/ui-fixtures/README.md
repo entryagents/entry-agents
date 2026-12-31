@@ -55,3 +55,14 @@ and a mismatched success receipt, then verifies explicit keyboard retry,
 correct clipboard contents, denied clipboard behavior, no overflow, and
 rail Escape navigation. All network requests are fixture-local; no
 sandbox, provider, or production credentials are used.
+
+### Passive terminal snapshot recovery
+
+Run `node scripts/ui-fixtures/passive-recovery-run.mjs` from `apps/web`, with
+`BUN` and `UI_FIXTURE_CHROME` if necessary. The actual recovery hook uses a
+synthetic status endpoint and controlled local clock. It verifies deferred
+status responses after chat, session, A→B→A and local run changes; a successful
+terminal snapshot with an SDK that stays in error; and retry after HTTP failure,
+guarded merge, network rejection, stale checkpoint, or newer live snapshot.
+The fixture blocks mutations and uses only local synthetic data; no model or
+production requests are made.
