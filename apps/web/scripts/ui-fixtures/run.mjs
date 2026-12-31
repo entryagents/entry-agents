@@ -3235,7 +3235,199 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
   equal(geometry.overflow, false, "No document overflow");
   equal(geometry.headOverflow, false, "No rail header overflow");
   await capture(page, name + "-rail");
-  if (state === "rail-key") {
+  if (state.startsWith("preview-lifecycle-hook-")) {
+    const pane = "document.querySelector('#rail-pane-preview[data-active]')";
+    const address = `${pane}.querySelector('[aria-label="Browser route or address"]')`;
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='actual-hook-state'&&c[1].sessionId==='fixture-session'&&c[1].status==='ready')",
+    );
+    await page.evaluate("window.fixturePreviewAvailable(true)");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Browser viewport\"] img')",
+    );
+    await page.wait(`${address}.value==='/'`);
+    if (state.endsWith("command")) {
+      await page.evaluate("window.fixtureActualPoll('idle')");
+      await page.wait(
+        `${pane}.querySelector('[data-local-preview-status] button')`,
+      );
+      await page.evaluate("window.fixtureActualHoldPost()");
+      await activate(
+        page,
+        `${pane}.querySelector('[data-local-preview-status] button')`,
+      );
+      await page.wait("typeof window.fixtureReleaseOldPost==='function'");
+    } else {
+      await page.evaluate("window.fixtureActualPoll('ready',true)");
+      await page.wait("typeof window.fixtureReleaseOldPoll==='function'");
+    }
+    await page.evaluate("window.fixturePreviewSwitch()");
+    await delay(400);
+    const nextRequests = () =>
+      page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].path.includes('/fixture-session-next/')).map(c=>c[1])",
+      );
+    const first = await nextRequests();
+    console.log("actual hook new-session commands", JSON.stringify(first));
+    await capture(page, name + "-switched");
+    assert.ok(
+      first.every(
+        (r) => r.body?.url !== "https://fixture-workspace.invalid:3000/",
+      ),
+      "New session must never navigate old ready URL",
+    );
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].path==='/api/sessions/fixture-session-next/dev-server'&&c[1].method==='POST').length===1",
+    );
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='workspace-request'&&c[1].path.includes('/fixture-session-next/')&&c[1].body?.url==='https://fixture-next.invalid:3000/')",
+    );
+    await page.evaluate(
+      state.endsWith("command")
+        ? "window.fixtureReleaseOldPost()"
+        : "window.fixtureReleaseOldPoll()",
+    );
+    await delay(300);
+    const final = await nextRequests();
+    equal(
+      final.filter((r) => r.path.endsWith("/dev-server") && r.method === "POST")
+        .length,
+      1,
+      "New identity starts exactly once",
+    );
+    assert.ok(
+      final.every(
+        (r) =>
+          r.body?.url !== "https://fixture-workspace.invalid:3000/" &&
+          r.body?.url !== "https://fixture-stale.invalid:3000/",
+      ),
+      "Old in-flight response cannot navigate new browser",
+    );
+    equal(await page.evaluate(`${address}.value`), "/");
+    geometry.identity = final;
+  } else if (state.startsWith("preview-lifecycle")) {
+    const started = () =>
+      page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='preview-start').map(c=>c[1])",
+      );
+    const pane = "document.querySelector('#rail-pane-preview[data-active]')";
+    const status = `${pane}?.querySelector('[data-local-preview-status]')`;
+    if (state !== "preview-lifecycle-first-idle")
+      equal(
+        (await started()).length,
+        0,
+        "No automatic local launch on already ready or external preview",
+      );
+    await pick("preview");
+    if (state === "preview-lifecycle-first-idle") {
+      await page.wait(
+        "window.fixtureCalls.filter(c=>c[0]==='preview-start').length===1",
+      );
+      await delay(250);
+      equal(
+        (await started()).length,
+        1,
+        "First active idle preview starts once",
+      );
+      equal((await started())[0].options, { openInNewTab: false });
+      await pick("files");
+      await pick("preview");
+      equal((await started()).length, 1, "Pane revisit does not start again");
+    } else if (state === "preview-lifecycle-external") {
+      await page.wait(
+        `${pane}.querySelector('[aria-label="Browser route or address"]').value==='https://external-preview.invalid/'`,
+      );
+      equal(
+        (await started()).length,
+        0,
+        "External deployment target never auto-launches local server",
+      );
+      equal(await page.evaluate(`!!${status}`), false);
+      equal(
+        await page.evaluate(
+          `!!${pane}.querySelector('[aria-label="Open in new tab"]')`,
+        ),
+        true,
+      );
+    } else {
+      await page.wait(
+        "document.querySelector('[aria-label=\"Browser viewport\"] img')",
+      );
+      await page.wait(
+        `${pane}.querySelector('[aria-label="Browser route or address"]').value==='/'`,
+      );
+      equal(
+        (await started()).length,
+        0,
+        "Existing ready preview does not start",
+      );
+      const terminalState = state.endsWith("error") ? "error" : "idle";
+      await page.evaluate(
+        `window.fixturePreviewState(${JSON.stringify(terminalState)})`,
+      );
+      await delay(300);
+      const before = await page.evaluate(
+        `(()=>{const p=${pane};const row=p.querySelector('[data-local-preview-status]')??[...p.querySelectorAll('p[role=status]')].find(x=>x.textContent.includes('Local dev server'));return {text:row?.textContent,height:row?.getBoundingClientRect().height,externalLink:!!p.querySelector('[aria-label="Open in new tab"]'),overflow:p.scrollWidth>p.clientWidth}})()`,
+      );
+      console.log("preview recovery metrics", JSON.stringify(before));
+      await capture(page, name + "-offline");
+      equal(
+        (await started()).length,
+        0,
+        "Previously ready local preview does not auto-launch again",
+      );
+      assert.ok(
+        before.text?.includes("Local preview unavailable") &&
+          !before.text.includes("menu"),
+        "Compact actionable status replaces dead instruction",
+      );
+      equal(
+        before.externalLink,
+        false,
+        "No external open for unavailable local server",
+      );
+      equal(before.overflow, false);
+      const retry = `${status}?.querySelector('button')`;
+      await page.wait(retry);
+      await activate(page, retry);
+      await page.wait(
+        "window.fixtureCalls.filter(c=>c[0]==='preview-start').length===1",
+      );
+      equal((await started())[0].options, { openInNewTab: false });
+      await page.wait(`${retry}?.disabled`);
+      await page.evaluate(`(${retry}).click()`);
+      equal((await started()).length, 1, "In-flight retry cannot duplicate");
+      await page.evaluate("window.fixturePreviewState('ready')");
+      await page.wait(`!${status}`);
+      await page.evaluate("window.fixturePreviewState('error')");
+      await page.wait(status);
+      await page.evaluate("window.fixturePreviewAvailable(false)");
+      await page.wait(`!${retry} || ${retry}.disabled`);
+      equal((await started()).length, 1, "Unavailable workspace cannot start");
+      await page.evaluate("window.fixturePreviewAvailable(true)");
+      await page.wait(`${retry} && !${retry}.disabled`);
+      const input = `${pane}.querySelector('[aria-label="Browser route or address"]')`;
+      await page.evaluate(`(${input}).focus();(${input}).select()`);
+      await page.send("Input.insertText", {
+        text: "https://external-preview.invalid/",
+      });
+      await press(page, "Enter");
+      await page.wait(`${input}.value==='https://external-preview.invalid/'`);
+      await page.wait(`!${status}`);
+      equal(
+        (await started()).length,
+        1,
+        "External browsing does not restart local service",
+      );
+      await page.evaluate("window.fixturePreviewSwitch()");
+      await page.wait(
+        "window.fixtureCalls.filter(c=>c[0]==='preview-start').length===2",
+      );
+      equal((await started())[1].sessionId, "fixture-session-next");
+      equal((await started())[1].options, { openInNewTab: false });
+      geometry.preview = before;
+    }
+  } else if (state === "rail-key") {
     const current =
       "document.querySelector('.rail-tablist [aria-selected=true]')";
     await page.evaluate(`(${current}).focus()`);
@@ -5055,6 +5247,24 @@ try {
         );
       }
     }
+  for (const viewport of [extraWorkViewports[0], extraWorkViewports[3]])
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "preview-lifecycle-idle",
+        "preview-lifecycle-error",
+        "preview-lifecycle-first-idle",
+        "preview-lifecycle-external",
+        "preview-lifecycle-hook-identity",
+        "preview-lifecycle-hook-command",
+      ])
+        await runCase(
+          origin,
+          "workspace-extra",
+          viewport,
+          theme,
+          state,
+          workspaceExtraCheck,
+        );
   for (const viewport of publicViewports)
     for (const theme of ["light", "dark"])
       for (const state of [

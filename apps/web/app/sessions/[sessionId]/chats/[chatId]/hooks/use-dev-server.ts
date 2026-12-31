@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 import type { DevServerLaunchResponse } from "@/app/api/sessions/[sessionId]/dev-server/route";
 import { interpretDevServerStatus } from "@/lib/preview/dev-server-status";
 
@@ -12,6 +18,8 @@ export type DevServerLaunchState =
   | { status: "ready"; info: DevServerLaunchResponse };
 
 export interface DevServerControls {
+  /** Null until the hook has invalidated the preceding session lifecycle. */
+  stateSessionId: string | null;
   state: DevServerLaunchState;
   menuLabel: string;
   menuDetail: string | null;
@@ -21,6 +29,7 @@ export interface DevServerControls {
 }
 
 type EnsureSandboxReady = () => Promise<boolean>;
+const IDLE_DEV_SERVER: DevServerLaunchState = { status: "idle" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -74,15 +83,34 @@ export function useDevServer({
   canRun: boolean;
   ensureSandboxReady?: EnsureSandboxReady;
 }): DevServerControls {
-  const [state, setState] = useState<DevServerLaunchState>({ status: "idle" });
+  const [scopedState, setScopedState] = useState<{
+    sessionId: string | null;
+    state: DevServerLaunchState;
+  }>({ sessionId: null, state: IDLE_DEV_SERVER });
+  // A new session must not render an old ready URL or start a child action
+  // before the effect resets the previous session's action generation.
+  const scopeReady = scopedState.sessionId === sessionId;
+  const state = scopeReady ? scopedState.state : IDLE_DEV_SERVER;
+  const setState = useCallback(
+    (next: SetStateAction<DevServerLaunchState>) =>
+      setScopedState((previous) => {
+        const prior =
+          previous.sessionId === sessionId ? previous.state : IDLE_DEV_SERVER;
+        const value = typeof next === "function" ? next(prior) : next;
+        return previous.sessionId === sessionId && prior === value
+          ? previous
+          : { sessionId, state: value };
+      }),
+    [sessionId],
+  );
   const actionGenerationRef = useRef(0);
   const actionPendingRef = useRef(false);
 
   useEffect(() => {
     actionGenerationRef.current += 1;
     actionPendingRef.current = false;
-    setState({ status: "idle" });
-  }, [sessionId]);
+    setState(IDLE_DEV_SERVER);
+  }, [sessionId, setState]);
 
   useEffect(() => {
     if (!canRun) {
@@ -160,7 +188,7 @@ export function useDevServer({
       if (timer !== undefined) window.clearInterval(timer);
       document.removeEventListener("visibilitychange", syncVisibility);
     };
-  }, [canRun, sessionId]);
+  }, [canRun, sessionId, setState]);
 
   const openDevServerUrl = useCallback((url: string) => {
     window.open(normalizeUrl(url), "_blank", "noopener,noreferrer");
@@ -168,6 +196,7 @@ export function useDevServer({
 
   const handlePrimaryAction = useCallback(
     async (options?: { openInNewTab?: boolean }) => {
+      if (!scopeReady) return;
       const shouldOpenTab = options?.openInNewTab !== false;
       if (state.status === "ready") {
         if (shouldOpenTab) {
@@ -227,11 +256,11 @@ export function useDevServer({
         if (current()) actionPendingRef.current = false;
       }
     },
-    [canRun, openDevServerUrl, sessionId, state],
+    [canRun, openDevServerUrl, scopeReady, sessionId, setState, state],
   );
 
   const handleStopAction = useCallback(async () => {
-    if (state.status !== "ready" || actionPendingRef.current) {
+    if (!scopeReady || state.status !== "ready" || actionPendingRef.current) {
       return;
     }
 
@@ -262,7 +291,7 @@ export function useDevServer({
     } finally {
       if (current()) actionPendingRef.current = false;
     }
-  }, [sessionId, state]);
+  }, [scopeReady, sessionId, setState, state]);
 
   const menuLabel =
     state.status === "ready"
@@ -286,6 +315,7 @@ export function useDevServer({
     canRun && (state.status === "ready" || state.status === "stopping");
 
   return {
+    stateSessionId: scopeReady ? sessionId : null,
     state,
     menuLabel,
     menuDetail,

@@ -949,16 +949,26 @@ mock.module("./chat-sandbox-runtime", () => ({
 }));
 
 let mockCompactionChanged = false;
+let mockCompactionPublicationUnconfirmed = false;
+let mockCompactionFailure: Error | undefined;
+let onMockCompaction: (() => void) | undefined;
 const realChatCompaction = await import("./chat-compaction");
 mock.module("./chat-compaction", () => ({
   ...realChatCompaction,
   loadCompactionCheckpointStep: mock(() => Promise.resolve(null)),
   compactAndCheckpointStep: mock(
-    async ({ messages }: { messages: unknown[] }) => ({
-      messages,
-      changed: mockCompactionChanged,
-      didCheckpoint: false,
-    }),
+    async ({ messages }: { messages: unknown[] }) => {
+      onMockCompaction?.();
+      if (mockCompactionFailure) throw mockCompactionFailure;
+      return {
+        messages,
+        changed: mockCompactionChanged,
+        didCheckpoint: false,
+        ...(mockCompactionPublicationUnconfirmed
+          ? { publicationUnconfirmed: true as const }
+          : {}),
+      };
+    },
   ),
 }));
 
@@ -1017,6 +1027,9 @@ beforeEach(() => {
   monitorReleaseSpy.mockClear();
   testManagedReviewClosed.mockClear();
   mockCompactionChanged = false;
+  mockCompactionPublicationUnconfirmed = false;
+  mockCompactionFailure = undefined;
+  onMockCompaction = undefined;
   runStatus = "running";
   testAdmin = false;
   testFreeGateEnabled = true;
@@ -5729,6 +5742,266 @@ describe("runAgentWorkflow", () => {
         (part) => part.type === "text-start" && part.id === "step-budget-error",
       ),
     ).toBe(false);
+  });
+
+  test.each([false, true])(
+    "pre-step compaction no-op vs unconfirmed publication (%s)",
+    async (unconfirmed) => {
+      mockCompactionPublicationUnconfirmed = unconfirmed;
+      const messages = Array.from({ length: 61 }, (_, index) => ({
+        id: "history-" + index,
+        role: index % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: "History " + index }],
+      }));
+      await runAgentWorkflow(makeOptions({ maxSteps: 2, messages }));
+      expect(agentStreamAttempts).toBe(unconfirmed ? 0 : 1);
+      expect(sleepCalls).toHaveLength(0);
+      if (unconfirmed) {
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            metadata: expect.objectContaining({
+              turnError: expect.stringContaining("compaction"),
+            }),
+          }),
+          expect.any(String),
+          "failed",
+        );
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+        expect(meteredDebits).not.toHaveBeenCalled();
+      } else expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each([false, true])(
+    "context recovery no-op vs unconfirmed publication (%s)",
+    async (unconfirmed) => {
+      mockCompactionPublicationUnconfirmed = unconfirmed;
+      let providerCalls = 0;
+      const model = new MockLanguageModelV3({
+        doStream: async () => {
+          providerCalls++;
+          throw new realAiModule.APICallError({
+            message: "Maximum context length exceeded.",
+            url: "https://fixture.invalid/v1/responses",
+            requestBodyValues: {},
+            statusCode: 400,
+            isRetryable: false,
+            data: {
+              error: {
+                type: "invalid_request_error",
+                code: "context_length_exceeded",
+                message: "Maximum context length exceeded.",
+              },
+            },
+          });
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "synthetic fixture only",
+          maxRetries: 0,
+        });
+      onDurableSleep = () => {
+        sdkStreamFixture = undefined;
+      };
+      const messages = Array.from({ length: 7 }, (_, index) => ({
+        id: "small-" + index,
+        role: index % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: "small history " + index }],
+      }));
+      await runAgentWorkflow(makeOptions({ maxSteps: 3, messages }));
+      expect(providerCalls).toBe(1);
+      expect(agentStreamAttempts).toBe(unconfirmed ? 1 : 2);
+      expect(sleepCalls).toHaveLength(unconfirmed ? 0 : 1);
+      if (unconfirmed) {
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            metadata: expect.objectContaining({
+              turnError: expect.stringContaining("compaction"),
+            }),
+          }),
+          expect.any(String),
+          "failed",
+        );
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      } else expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  const longCompactionFixtureMessages = () => {
+    return Array.from({ length: 61 }, (_, index) => ({
+      id: "history-" + index,
+      role: index % 2 === 0 ? "user" : "assistant",
+      parts: [{ type: "text", text: "History " + index }],
+    }));
+  };
+
+  test.each([false, true])(
+    "pre-step compaction failure compatibility vs known lost result (%s)",
+    async (lost) => {
+      mockCompactionFailure = new Error(
+        lost
+          ? 'Step "compactAndCheckpointStep" exceeded max retries (0 retries): attempt 1 started and never recorded a result. The invocation could have hit its timeout or was stopped.'
+          : "Synthetic recoverable compaction failure",
+      );
+      await runAgentWorkflow(
+        makeOptions({ maxSteps: 2, messages: longCompactionFixtureMessages() }),
+      );
+      expect(agentStreamAttempts).toBe(lost ? 0 : 1);
+      if (lost) {
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            metadata: expect.objectContaining({
+              turnError: expect.stringContaining("compaction"),
+            }),
+          }),
+          expect.any(String),
+          "failed",
+        );
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      } else expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("unconfirmed compaction after Stop does not publish a failure or queue", async () => {
+    mockCompactionPublicationUnconfirmed = true;
+    onMockCompaction = () => {
+      runStatus = "cancelled";
+    };
+    await runAgentWorkflow(
+      makeOptions({ maxSteps: 2, messages: longCompactionFixtureMessages() }),
+    );
+    expect(agentStreamAttempts).toBe(0);
+    expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(writtenChunks).not.toContainEqual(
+      expect.objectContaining({
+        type: "message-metadata",
+        messageMetadata: expect.objectContaining({
+          turnError: expect.stringContaining("compaction"),
+        }),
+      }),
+    );
+  });
+
+  test("unconfirmed compaction losing final ownership does not publish failure or reconcile", async () => {
+    mockCompactionPublicationUnconfirmed = true;
+    spies.persistFinalAssistantMessage.mockImplementationOnce(
+      async () => false,
+    );
+    await runAgentWorkflow(
+      makeOptions({ maxSteps: 2, messages: longCompactionFixtureMessages() }),
+    );
+    expect(agentStreamAttempts).toBe(0);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(writtenChunks).not.toContainEqual(
+      expect.objectContaining({
+        type: "message-metadata",
+        messageMetadata: expect.objectContaining({
+          turnError: expect.stringContaining("compaction"),
+        }),
+      }),
+    );
+  });
+
+  test("unconfirmed compaction after completed tool step retains metered progress and does not publish managed result", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Priced fixture",
+        modelType: "language",
+        cost: { input: 2, output: 6 },
+      },
+    ];
+    mockCompactionPublicationUnconfirmed = true;
+    agentTotalUsage = {
+      inputTokens: 200_000,
+      outputTokens: 5,
+      totalTokens: 200_005,
+    };
+    agentFinishReason = "tool-calls";
+    agentAssistantParts = [
+      { type: "text", text: "Completed prior work" },
+      {
+        type: "tool-read",
+        state: "output-available",
+        toolCallId: "fixture-read",
+        input: { path: "fixture" },
+        output: { success: true },
+      },
+    ];
+    agentStreamParts = [
+      { type: "text-start", id: "progress" },
+      { type: "text-delta", id: "progress", delta: "Completed prior work" },
+      { type: "text-end", id: "progress" },
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        usage: agentTotalUsage,
+      },
+    ];
+    agentResponseMessages = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "fixture-read",
+            toolName: "read",
+            input: { path: "fixture" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "fixture-read",
+            toolName: "read",
+            output: { type: "json", value: { success: true } },
+          },
+        ],
+      },
+    ];
+    agentResponse = { messages: agentResponseMessages };
+    await runAgentWorkflow(
+      makeOptions({
+        maxSteps: 5,
+        automationRunId: "fixture-run",
+        unattended: true,
+      }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).toHaveBeenCalledTimes(1);
+    const persisted = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(persisted.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Completed prior work" }),
+    );
+    expect(persisted.metadata).toMatchObject({
+      turnError: expect.stringContaining("compaction"),
+      totalMessageUsage: expect.objectContaining({ inputTokens: 200_000 }),
+    });
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: expect.stringContaining("compaction"),
+      }),
+    );
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
 
   test("last-step compaction nudge with no final text exhausts the budget", async () => {

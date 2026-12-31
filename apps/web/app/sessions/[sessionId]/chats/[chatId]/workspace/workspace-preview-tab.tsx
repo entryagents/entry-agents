@@ -85,6 +85,12 @@ export function WorkspacePreviewTab({
   // Auto-start workspace dev server silently once when idle so local apps open
   // inside the workspace browser without popping open another tab.
   useEffect(() => {
+    // A server that was already ready satisfies this workspace's initial
+    // launch. A later idle/error transition is not a new first launch.
+    if (devServer.state.status === "ready") {
+      autoStartedRef.current = true;
+      return;
+    }
     if (
       autoStartedRef.current ||
       !isActive ||
@@ -306,13 +312,43 @@ export function WorkspacePreviewTab({
       </div>
 
       {isKnownLocalOffline ? (
-        <p
-          role="status"
-          className="border-b border-border px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400"
+        <div
+          data-local-preview-status
+          className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-border px-2 py-1 text-xs text-muted-foreground"
         >
-          Local dev server is stopped or could not be verified. Use the dev
-          server menu to check or restart it.
-        </p>
+          <span role="status" className="min-w-0">
+            {devServer.state.status === "starting"
+              ? "Starting preview…"
+              : devServer.state.status === "stopping"
+                ? "Stopping preview…"
+                : "Local preview unavailable"}
+          </span>
+          {canRun && (
+            <button
+              type="button"
+              aria-label="Retry local preview"
+              disabled={
+                !isActive ||
+                !pageVisible ||
+                devServer.state.status === "starting" ||
+                devServer.state.status === "stopping"
+              }
+              onClick={() => {
+                if (
+                  isActive &&
+                  pageVisible &&
+                  !document.hidden &&
+                  (devServer.state.status === "idle" ||
+                    devServer.state.status === "error")
+                )
+                  void devServer.handlePrimaryAction({ openInNewTab: false });
+              }}
+              className="inline-flex h-7 shrink-0 items-center rounded-md px-2 font-medium text-foreground hover:bg-muted/60 disabled:opacity-50"
+            >
+              Retry
+            </button>
+          )}
+        </div>
       ) : null}
       <AgentBrowserView
         key={sessionId}

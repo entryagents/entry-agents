@@ -104,6 +104,8 @@ export const compactAndCheckpointStep = async (params: {
   messages: ModelMessage[];
   changed: boolean;
   didCheckpoint: boolean;
+  /** Distinct from a valid unchanged compaction. No projection was authorized. */
+  publicationUnconfirmed?: true;
   postTokens?: number;
 }> => {
   "use step";
@@ -118,12 +120,18 @@ export const compactAndCheckpointStep = async (params: {
     stepId = getStepMetadata().stepId;
     if (!workflowRunId || !stepId) throw new Error("Missing Workflow identity");
   } catch {
-    return { messages: params.messages, changed: false, didCheckpoint: false };
+    return {
+      messages: params.messages,
+      changed: false,
+      didCheckpoint: false,
+      publicationUnconfirmed: true,
+    };
   }
   const unchanged = () => ({
     messages: params.messages,
     changed: false,
     didCheckpoint: false,
+    publicationUnconfirmed: true as const,
   });
   const { generateText } = await import("ai");
   const {
