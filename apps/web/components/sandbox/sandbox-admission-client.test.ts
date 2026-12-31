@@ -259,6 +259,59 @@ describe("durable workspace admission UI", () => {
     expect(parseWorkspaceAdmission(null)).toBeNull();
   });
 
+  test("manual and automatic reads reject malformed status and unsafe position receipts", async () => {
+    for (const status of [
+      ["uncertain"],
+      ["waiting"],
+      { status: "reserved" },
+      1,
+      true,
+      null,
+      undefined,
+    ]) {
+      const row = { queueId: queue.queueId, status, position: 0 };
+      expect(() => parseWorkspaceAdmission(row)).toThrow(
+        "Invalid workspace queue status",
+      );
+      respond(200, { admission: row });
+      await expect(
+        fetchWorkspaceAdmission(workspaceAdmissionStatusUrl("workspace")),
+      ).rejects.toThrow("Invalid workspace queue status");
+    }
+    for (const position of [
+      Number.MAX_SAFE_INTEGER + 1,
+      -1,
+      0.5,
+      "1",
+      Infinity,
+      null,
+      undefined,
+    ]) {
+      const row = { queueId: queue.queueId, status: "waiting", position };
+      expect(() => parseWorkspaceAdmission(row)).toThrow(
+        "Invalid workspace queue status",
+      );
+      respond(200, { admission: row });
+      await expect(
+        fetchWorkspaceAdmission(workspaceAdmissionStatusUrl("workspace")),
+      ).rejects.toThrow("Invalid workspace queue status");
+    }
+    expect(
+      parseWorkspaceAdmission({
+        queueId: queue.queueId,
+        status: "waiting",
+        position: 1,
+      }),
+    ).toMatchObject({ status: "waiting", position: 1 });
+    expect(
+      parseWorkspaceAdmission({
+        queueId: queue.queueId,
+        status: "uncertain",
+        position: 0,
+      }),
+    ).toMatchObject({ status: "uncertain", position: 0 });
+  });
+
   test("Cancel passes exact session and queue identity, and 409 does not falsely claim success", async () => {
     respond(409, { cancelled: false });
     expect(await cancelWorkspaceAdmission("workspace", queue.queueId)).toBe(
