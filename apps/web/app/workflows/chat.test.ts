@@ -18,6 +18,11 @@ import {
 } from "@/lib/chat/realtime-spend-cap";
 
 mock.module("server-only", () => ({}));
+const startupPreflightAdmission = mock(async () => false);
+mock.module("./startup-preflight-gate", () => ({
+  verifyStagedStartupPreflightGateStep: startupPreflightAdmission,
+}));
+const startupModelPreflight = mock(async () => testPreferences);
 
 // Import the real module after mocking server-only so the mock below can
 // spread its other exports through untouched -- chat.ts (and other modules
@@ -776,7 +781,7 @@ mock.module("@/lib/db/sessions", () => ({
 
 mock.module("@/lib/db/user-preferences", () => ({
   ...realDbUserPreferences,
-  getUserPreferences: async () => testPreferences,
+  getUserPreferences: startupModelPreflight,
 }));
 
 // The billing feature (credit ledger, per-plan model gating, admin
@@ -1082,6 +1087,9 @@ const spyDefaults = new Map(
 );
 
 beforeEach(() => {
+  startupPreflightAdmission.mockReset();
+  startupPreflightAdmission.mockImplementation(async () => false);
+  startupModelPreflight.mockClear();
   writtenChunks.length = 0;
   failGitMarker = null;
   stallGitMarker = null;
@@ -1334,6 +1342,133 @@ mock.module("@/lib/model-routing/snap-runtime-service", () => ({
 }));
 
 describe("runAgentWorkflow", () => {
+  test("dormant ownership-first marker cannot enter preflight while gate denies", async () => {
+    await runAgentWorkflow(
+      makeOptions({ startupPreflightOrdering: "owner-first-v1" }),
+    );
+    expect(startupPreflightAdmission).toHaveBeenCalledTimes(1);
+    expect(spies.claimActiveStream).not.toHaveBeenCalled();
+    expect(spies.persistUserMessage).not.toHaveBeenCalled();
+    expect(spies.persistAssistantMessageWithToolResults).not.toHaveBeenCalled();
+    expect(startupModelPreflight).not.toHaveBeenCalled();
+    expect(agentStreamAttempts).toBe(0);
+  });
+
+  test.each(["true", 1, {}, null])(
+    "marked preflight rejects malformed durable gate result %o",
+    async (receipt) => {
+      startupPreflightAdmission.mockImplementationOnce(
+        async () => receipt as boolean,
+      );
+      await runAgentWorkflow(
+        makeOptions({ startupPreflightOrdering: "owner-first-v1" }),
+      );
+      expect(spies.claimActiveStream).not.toHaveBeenCalled();
+      expect(spies.persistUserMessage).not.toHaveBeenCalled();
+      expect(
+        spies.persistAssistantMessageWithToolResults,
+      ).not.toHaveBeenCalled();
+      expect(startupModelPreflight).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+    },
+  );
+
+  test.each(["unknown", true, {}, null])(
+    "marked preflight rejects malformed durable claim result %o",
+    async (receipt) => {
+      startupPreflightAdmission.mockImplementationOnce(async () => true);
+      spies.claimActiveStream.mockImplementationOnce(
+        async () => receipt as string,
+      );
+      await expect(
+        runAgentWorkflow(
+          makeOptions({ startupPreflightOrdering: "owner-first-v1" }),
+        ),
+      ).rejects.toThrow("Chat run ownership could not be confirmed");
+      expect(spies.persistUserMessage).not.toHaveBeenCalled();
+      expect(
+        spies.persistAssistantMessageWithToolResults,
+      ).not.toHaveBeenCalled();
+      expect(startupModelPreflight).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+      expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledTimes(1);
+      expect(spies.closeStream).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each([
+    { startupPreflightOrdering: "invalid" },
+    {
+      startupPreflightOrdering: "owner-first-v1",
+      inputMessagesPersisted: true,
+    },
+    { startupPreflightOrdering: "owner-first-v1", isContinuationSegment: true },
+    { startupPreflightOrdering: "owner-first-v1", unattended: true },
+    { startupPreflightOrdering: "owner-first-v1", prReviewRunId: "review" },
+    { startupPreflightOrdering: "owner-first-v1", messages: [] },
+  ])(
+    "malformed/non-fresh direct owner-first marker never falls through to legacy (%o)",
+    async (options) => {
+      await runAgentWorkflow(makeOptions(options));
+      expect(startupPreflightAdmission).not.toHaveBeenCalled();
+      expect(spies.claimActiveStream).not.toHaveBeenCalled();
+      expect(spies.persistUserMessage).not.toHaveBeenCalled();
+      expect(startupModelPreflight).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+    },
+  );
+
+  test.each(["conflict", "error", "claimed"] as const)(
+    "synthetic owner-first gate defers all effectful preflight until claim result %s",
+    async (outcome) => {
+      startupPreflightAdmission.mockImplementationOnce(async () => true);
+      let finish: ((status: typeof outcome) => void) | undefined;
+      spies.claimActiveStream.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const run = runAgentWorkflow(
+        makeOptions({ startupPreflightOrdering: "owner-first-v1" }),
+      );
+      // Attach rejection handler before resolving the error case.
+      const settled = run.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      for (let i = 0; i < 100 && !finish; i++)
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      expect(finish).toBeDefined();
+      expect(spies.persistUserMessage).not.toHaveBeenCalled();
+      expect(
+        spies.persistAssistantMessageWithToolResults,
+      ).not.toHaveBeenCalled();
+      expect(startupModelPreflight).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+      finish!(outcome);
+      const failure = await settled;
+      if (outcome === "claimed") {
+        expect(failure).toBeNull();
+        expect(spies.persistUserMessage).toHaveBeenCalledTimes(1);
+        expect(
+          spies.persistAssistantMessageWithToolResults,
+        ).toHaveBeenCalledTimes(1);
+        expect(startupModelPreflight).toHaveBeenCalled();
+        expect(agentStreamAttempts).toBe(1);
+      } else {
+        expect(spies.persistUserMessage).not.toHaveBeenCalled();
+        expect(
+          spies.persistAssistantMessageWithToolResults,
+        ).not.toHaveBeenCalled();
+        expect(startupModelPreflight).not.toHaveBeenCalled();
+        expect(agentStreamAttempts).toBe(0);
+        if (outcome === "error")
+          expect(String(failure)).toContain("ownership could not be confirmed");
+      }
+    },
+  );
+
   test("marked staged successor is denied while real activation is off, before history or model work", async () => {
     await runAgentWorkflow(
       makeOptions({
