@@ -3874,7 +3874,10 @@ export function SessionChatContent({
           canReturnToCapacityChat
             ? () =>
                 returnToChatFromCapacityStop({
-                  viewportWidth: window.innerWidth,
+                  // Match the Tailwind lg media query, including
+                  // a user-customized browser default font size.
+                  isDesktopLayout:
+                    window.matchMedia("(min-width: 64rem)").matches,
                   expanded: isWorkspaceExpanded,
                   closeWorkspace: () => setGitPanelOpen(false),
                   focusComposer: () => composerRef.current?.focus(),
