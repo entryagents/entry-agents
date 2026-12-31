@@ -2347,33 +2347,24 @@ describe("runAgentWorkflow", () => {
     expect(spies.recordWorkflowUsage).not.toHaveBeenCalled();
   });
 
-  test("continues when claiming the stream errors", async () => {
-    spies.claimActiveStream.mockImplementationOnce(
-      async (
-        _chatId?: unknown,
-        _workflowRunId?: unknown,
-        writable?: WritableStream<UIMessageChunk>,
-        messageId?: string,
-      ) => {
-        if (writable && messageId) {
-          const writer = writable.getWriter();
-          try {
-            await writer.write({ type: "start", messageId });
-          } finally {
-            writer.releaseLock();
-          }
-        }
-        return "error";
-      },
+  test("unconfirmed startup claim cannot run inference or write assistant output", async () => {
+    spies.claimActiveStream.mockImplementationOnce(async () => "error");
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      "ownership could not be confirmed",
     );
-
-    await runAgentWorkflow(makeOptions());
-
-    const types = writtenChunks.map((chunk) => chunk.type);
-    expect(types[0]).toBe("start");
-    expect(types[types.length - 1]).toBe("finish");
-    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
+    expect(agentStreamAttempts).toBe(0);
+    expect(agentInputMessages).toBeUndefined();
+    expect(writtenChunks).toEqual([]);
+    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    expect(spies.persistAssistantMessageInternal).not.toHaveBeenCalled();
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+    expect(spies.clearActiveStream).not.toHaveBeenCalled();
+    expect(spies.recordWorkflowUsage).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledWith(
+      "user-1",
+      "wrun_test-123",
+    );
+    expect(spies.closeStream).toHaveBeenCalledTimes(1);
   });
 
   (

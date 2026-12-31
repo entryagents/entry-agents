@@ -771,6 +771,14 @@ export async function claimActiveStream(
     }
   };
 
+  const verifyLegacyOwnership = async (): Promise<boolean> => {
+    const { getChatById } = await import("@/lib/db/sessions");
+    const current = await getChatById(chatId, { runControlOnly: true });
+    return (
+      current?.status === "running" && current.activeStreamId === workflowRunId
+    );
+  };
+
   const verifyStagedAdmission = async (): Promise<boolean> => {
     if (!stagedSegment) return false;
     const { durableSegmentHandoffEnabled } =
@@ -828,12 +836,7 @@ export async function claimActiveStream(
           if (stagedSegment) {
             return (await verifyStagedAdmission()) ? "claimed" : "conflict";
           }
-          const { getChatById } = await import("@/lib/db/sessions");
-          const current = await getChatById(chatId, { runControlOnly: true });
-          return current?.status === "running" &&
-            current.activeStreamId === workflowRunId
-            ? "claimed"
-            : "conflict";
+          return (await verifyLegacyOwnership()) ? "claimed" : "conflict";
         } catch {
           return "conflict";
         }
@@ -843,11 +846,21 @@ export async function claimActiveStream(
       if (attempt === ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS) {
         console.error("[workflow] Failed to claim activeStreamId:", error);
         if (stagedSegment) return "conflict";
-        // Preserve the previous behavior: still emit start/marker chunks on the
-        // non-fatal claim-error path so the client can render the turn.
-        await emitStartChunks().catch(() => {});
-        // Non-fatal: workflow can still run, just won't be resumable.
-        return "error";
+        // A database failure may mean the CAS committed but its acknowledgement
+        // was lost. Only an independent, positive same-run readback authorizes
+        // inference and the presentation marker. Unknown or competing ownership
+        // cannot act as a non-resumable fallback.
+        try {
+          if (!(await verifyLegacyOwnership())) return "error";
+          try {
+            await emitStartChunks();
+          } catch {
+            return (await verifyLegacyOwnership()) ? "claimed" : "error";
+          }
+          return "claimed";
+        } catch {
+          return "error";
+        }
       }
 
       await delay(ACTIVE_STREAM_CLAIM_RETRY_DELAY_MS);

@@ -3293,8 +3293,8 @@ export async function runAgentWorkflow(options: Options) {
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
     // Another workflow claimed the slot (or the chat was already stopped)
-    // while this run was queued or starting. Exit before emitting chunks or
-    // persisting messages so only the owning workflow can mutate this chat.
+    // while this run was queued or starting. Do not enter the agent loop;
+    // input persistence and model-selection preflight already started above.
     await Promise.allSettled([
       inputMessagesPersistPromise,
       modelRuntimePromise,
@@ -3303,6 +3303,24 @@ export async function runAgentWorkflow(options: Options) {
     ]);
     await closeStream(writable);
     return;
+  }
+
+  if (activeStreamClaim === "error") {
+    // No positive stream ownership receipt, so never enter the agent loop,
+    // persist agent-loop assistant output, or run sandbox tools. Effectful
+    // input/model-selection preflight has already started; settle it before
+    // releasing this run's exact billing slot.
+    // Unlike conflict cancellation, throw a terminal failure only after
+    // local cleanup; self-cancellation could interrupt that cleanup.
+    await Promise.allSettled([
+      inputMessagesPersistPromise,
+      modelRuntimePromise,
+    ]);
+    await releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
+      () => {},
+    );
+    await closeStream(writable).catch(() => {});
+    throw new Error("Chat run ownership could not be confirmed. Try again.");
   }
 
   let selectedModelId: string | undefined =
