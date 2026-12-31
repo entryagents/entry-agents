@@ -77,6 +77,7 @@ let providerAbsent = true;
 let archivePositive = false;
 let onReadback: (() => void) | undefined;
 let destructive = 0;
+let settlementSuppressedId: string | undefined;
 const sha = (x: string) => createHash("sha256").update(x).digest("hex");
 const endpoint = "https://fixture.boxd.invalid";
 const machine = "fixture-vm";
@@ -215,20 +216,34 @@ const adapter = {
   }),
   update: (t: Row) => ({
     set: (patch: Row) => ({
-      where: async (p: Pred) => {
-        for (const row of data[String(t.name)]!.filter(p)) {
-          updates++;
-          Object.assign(row, patch);
-        }
-      },
+      where: (p: Pred) => ({
+        returning: async (fields: Record<string, Col>) => {
+          expect(Object.keys(fields)).toEqual(["id"]);
+          const updated = data[String(t.name)]!.filter(p);
+          for (const row of updated) {
+            updates++;
+            Object.assign(row, patch);
+          }
+          return updated
+            .filter((row) => row.id !== settlementSuppressedId)
+            .map((row) => project(row, fields));
+        },
+      }),
     }),
   }),
 };
 mock.module("@/lib/db/client", () => ({
   db: {
     ...adapter,
-    transaction: async (work: (tx: typeof adapter) => Promise<unknown>) =>
-      work(adapter),
+    transaction: async (work: (tx: typeof adapter) => Promise<unknown>) => {
+      const before = structuredClone(data);
+      try {
+        return await work(adapter);
+      } catch (error) {
+        data = before;
+        throw error;
+      }
+    },
   },
 }));
 const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
@@ -270,15 +285,16 @@ function reset() {
   archivePositive = false;
   providerAbsent = true;
   onReadback = undefined;
+  settlementSuppressedId = undefined;
 }
-const settle = () =>
+const settle = (group = [{ id: "one", lifecycleVersion: 3 }]) =>
   cleanupBoxdWorkspace("one", {
     expectedMachineId: machine,
     settleOnly: {
       userId: "user",
       marker,
       machineName: machine,
-      group: [{ id: "one", lifecycleVersion: 3 }],
+      group,
     },
   });
 test("actual fenced cleanup, exact positive provider proof only; no destructive or unbounded data path", async () => {
@@ -314,6 +330,26 @@ test("actual fenced cleanup, exact positive provider proof only; no destructive 
     expect(data.sessions![0]!.snapshotUrl).toBe(archive.snapshotUrl);
     expect(data.sessions![0]!.lifecycleRunId).toBeNull();
     expect(locks.slice(-4)).toEqual(["users", "sessions", "users", "sessions"]);
+    expect(destructive).toBe(0);
+
+    reset();
+    data.sessions!.push({
+      ...structuredClone(data.sessions![0]!),
+      id: "two",
+      lifecycleVersion: 7,
+    });
+    providerPositive = true;
+    archivePositive = true;
+    settlementSuppressedId = "two";
+    const beforePartialSettlement = structuredClone(data.sessions);
+    await expect(
+      settle([
+        { id: "one", lifecycleVersion: 3 },
+        { id: "two", lifecycleVersion: 7 },
+      ]),
+    ).rejects.toThrow("Workspace cleanup write membership changed");
+    expect(updates).toBe(2);
+    expect(data.sessions).toEqual(beforePartialSettlement);
     expect(destructive).toBe(0);
 
     reset();

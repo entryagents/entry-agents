@@ -140,6 +140,23 @@ export async function cleanupBoxdWorkspace(
     typeof sessions.$inferSelect,
     keyof typeof cleanupFields
   >;
+  // A row lock on a set of sessions does not lock the predicate against
+  // new rows. Every write must therefore target only the checked members,
+  // and a partial write must abort the enclosing transaction.
+  const requireExactUpdatedMembers = (
+    updated: readonly { id: string }[],
+    expected: readonly { id: string }[],
+  ) => {
+    const ids = new Set(updated.map((row) => row.id));
+    if (
+      updated.length !== expected.length ||
+      ids.size !== expected.length ||
+      expected.some((row) => !ids.has(row.id))
+    )
+      throw new Error(
+        "Workspace cleanup write membership changed; retaining state",
+      );
+  };
   // A globally shared Boxd credential can address this physical machine.
   // Never treat a known cross-owner reference as exclusive workspace
   // ownership. Return only a bounded boolean, not any other user's row.
@@ -292,14 +309,24 @@ export async function cleanupBoxdWorkspace(
     )
       return null;
     if (pendingDelete) return group;
-    await tx
+    const claimed = await tx
       .update(sessions)
       .set({
         lifecycleState: "hibernating",
         lifecycleRunId: claim,
         lifecycleError: null,
       })
-      .where(whereMachine);
+      .where(
+        and(
+          whereMachine,
+          inArray(
+            sessions.id,
+            group.map((row) => row.id),
+          ),
+        ),
+      )
+      .returning({ id: sessions.id });
+    requireExactUpdatedMembers(claimed, group);
     return group;
   });
   if (!acquire) return false;
@@ -385,7 +412,7 @@ export async function cleanupBoxdWorkspace(
           snapshot,
           createdAt.getTime(),
         );
-        await tx
+        const saved = await tx
           .update(sessions)
           .set({
             snapshotUrl: snapshot.snapshotUrl,
@@ -393,12 +420,23 @@ export async function cleanupBoxdWorkspace(
             snapshotCreatedAt: createdAt,
             lifecycleRunId: dispatchClaim,
           })
-          .where(and(whereMachine, eq(sessions.lifecycleRunId, claim)));
+          .where(
+            and(
+              whereMachine,
+              eq(sessions.lifecycleRunId, claim),
+              inArray(
+                sessions.id,
+                group.map((row) => row.id),
+              ),
+            ),
+          )
+          .returning({ id: sessions.id });
+        requireExactUpdatedMembers(saved, group);
         return { dispatchClaim, createdAt, snapshot };
       }
       if (finish)
         for (const row of group) {
-          await tx
+          const settled = await tx
             .update(sessions)
             .set({
               sandboxState: clearSandboxResumeState(row.sandboxState),
@@ -410,8 +448,14 @@ export async function cleanupBoxdWorkspace(
               hibernateAfter: null,
             })
             .where(
-              and(eq(sessions.id, row.id), eq(sessions.lifecycleRunId, claim)),
-            );
+              and(
+                whereMachine,
+                eq(sessions.id, row.id),
+                eq(sessions.lifecycleRunId, claim),
+              ),
+            )
+            .returning({ id: sessions.id });
+          requireExactUpdatedMembers(settled, [row]);
         }
     });
     // Do not call the provider until the transaction acknowledgement arrives.
@@ -526,21 +570,41 @@ export async function cleanupBoxdWorkspace(
     // Before dispatch, the machine remains available for a fresh backup.
     // After dispatch, even timeout is an unknown outcome: never reopen the
     // workspace or replay DELETE. Stable authenticated scope is needed to reconcile it.
-    await db
-      .update(sessions)
-      .set({
-        lifecycleState: dispatched ? "hibernating" : "failed",
-        lifecycleRunId: dispatched ? claim : null,
-        lifecycleError: dispatched
-          ? "Workspace deletion unconfirmed; verified archive and machine handle retained."
-          : error instanceof Error && error.name === "VerifiedBackupSizeLimit"
-            ? error.message
-            : error instanceof Error &&
-                error.name === "VerifiedBackupOutcomeUnknownError"
-              ? "Workspace backup outcome unconfirmed; machine and existing snapshot retained. No terminal upload failure was established."
-              : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
-      })
-      .where(and(whereMachine, eq(sessions.lifecycleRunId, claim)));
+    try {
+      await db.transaction(async (tx) => {
+        const failed = await tx
+          .update(sessions)
+          .set({
+            lifecycleState: dispatched ? "hibernating" : "failed",
+            lifecycleRunId: dispatched ? claim : null,
+            lifecycleError: dispatched
+              ? "Workspace deletion unconfirmed; verified archive and machine handle retained."
+              : error instanceof Error &&
+                  error.name === "VerifiedBackupSizeLimit"
+                ? error.message
+                : error instanceof Error &&
+                    error.name === "VerifiedBackupOutcomeUnknownError"
+                  ? "Workspace backup outcome unconfirmed; machine and existing snapshot retained. No terminal upload failure was established."
+                  : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
+          })
+          .where(
+            and(
+              whereMachine,
+              eq(sessions.lifecycleRunId, claim),
+              inArray(
+                sessions.id,
+                acquire.map((row) => row.id),
+              ),
+            ),
+          )
+          .returning({ id: sessions.id });
+        requireExactUpdatedMembers(failed, acquire);
+      });
+    } catch {
+      // A new marker, missing member or ambiguous acknowledgement must not
+      // let an error handler partially reopen the originally claimed group.
+      // Preserve the original failure and leave any newer state untouched.
+    }
     throw error;
   }
 }
