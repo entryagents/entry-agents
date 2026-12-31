@@ -166,7 +166,12 @@ export async function launchChrome(profile) {
   };
 }
 
-export async function createPage(browser, origin, viewport) {
+export async function createPage(
+  browser,
+  origin,
+  viewport,
+  syntheticImages = {},
+) {
   const { targetId } = await browser.send("Target.createTarget", {
     url: "about:blank",
   });
@@ -177,6 +182,7 @@ export async function createPage(browser, origin, viewport) {
   const send = (method, params) => browser.send(method, params, sessionId);
   const errors = [];
   const blockedOrigins = [];
+  const syntheticImageRequests = [];
   const onError = ({ detail: { params: event, sessionId: session } }) => {
     if (session === sessionId)
       errors.push(
@@ -187,6 +193,28 @@ export async function createPage(browser, origin, viewport) {
   const onRequest = ({ detail: { params: event, sessionId: session } }) => {
     if (session !== sessionId) return;
     const url = new URL(event.request.url);
+    // Exact synthetic fixture responses only; all other external requests
+    // remain blocked. Never fetch a real publisher or provider URL.
+    if (
+      event.resourceType === "Image" &&
+      Object.hasOwn(syntheticImages, url.href)
+    ) {
+      const body = syntheticImages[url.href];
+      syntheticImageRequests.push({
+        url: url.href,
+        headers: event.request.headers,
+      });
+      void send("Fetch.fulfillRequest", {
+        requestId: event.requestId,
+        responseCode: body ? 200 : 404,
+        responseHeaders: [
+          { name: "Content-Type", value: "image/png" },
+          { name: "Access-Control-Allow-Origin", value: "*" },
+        ],
+        body: body ?? "",
+      }).catch(() => {});
+      return;
+    }
     const allowed =
       url.origin === origin || ["blob:", "data:"].includes(url.protocol);
     if (!allowed) blockedOrigins.push(url.origin);
@@ -240,6 +268,7 @@ export async function createPage(browser, origin, viewport) {
     wait,
     errors,
     blockedOrigins,
+    syntheticImageRequests,
     async navigate(path) {
       await send("Page.navigate", { url: origin + path });
       await wait("document.readyState === 'complete'");
