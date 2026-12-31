@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 356,
+    "componentFiles": 357,
     "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
@@ -615,6 +615,7 @@
         "fixturePath": null
       },
       "sourceFiles": [
+        "app/entry-font-preloads.tsx",
         "app/guide/guide-jump-nav.tsx",
         "app/guide/prompt-recipe-card.tsx",
         "app/home-page.tsx",
