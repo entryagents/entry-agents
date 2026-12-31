@@ -339,6 +339,25 @@ describe("Workflow release admission source inventory", () => {
     ).toBe(0);
   });
 
+  test("the standalone native Node release fixture is isolated from production inventory", () => {
+    // The fixture intentionally invokes the real SDK against disposable PG;
+    // keep it in the already excluded test-only directory, not an exception
+    // to the production launch inventory.
+    const fixtureName = "workflow-postgres-release-identity.node-fixture.ts";
+    const fixture = join(webRoot, "lib", "__fixtures__", fixtureName);
+    expect(inspect(fixture, readFileSync(fixture, "utf8"))?.imports).toBe(1);
+    expect(
+      inspect(fixture, readFileSync(fixture, "utf8"))?.unsupported,
+    ).toContain("unclassified start target");
+    const production = [...productionFiles(webRoot)];
+    expect(production).not.toContain(fixture);
+    expect(
+      production
+        .filter((path) => readFileSync(path, "utf8").includes(fixtureName))
+        .map((path) => relative(webRoot, path)),
+    ).toEqual([]);
+  });
+
   test("the compatibility seam consists only of exact SDK re-exports", () => {
     const source = ts.createSourceFile(
       seam,
