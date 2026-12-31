@@ -66,7 +66,9 @@ describe("vendored entry fonts", () => {
         new URL(`../public${asset.path}`, import.meta.url),
       );
       expect(bytes.subarray(0, 4).toString("ascii")).toBe("wOF2");
-      expect(createHash("sha256").update(bytes).digest("hex")).toBe(match?.[1]);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+        match?.[1] ?? "",
+      );
       expect(css).toContain(asset.path);
       totalBytes += bytes.length;
       if (asset.preload) {
