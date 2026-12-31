@@ -108,6 +108,16 @@ mock.module("./client", () => ({
 const sessionsModulePromise = import("./sessions");
 
 describe("normalizeLegacySandboxState", () => {
+  test("reserved personal markers survive unknown or malformed provider normalization", async () => {
+    const { normalizeLegacySandboxState } = await sessionsModulePromise;
+    for (const type of ["unknown-retired", "modal", null, undefined, 123]) {
+      for (const personalWorkspace of [null, false, {}, { scope: "fixture" }]) {
+        const marked = { type, personalWorkspace, machineId: "fixture" };
+        expect(normalizeLegacySandboxState(marked) as unknown).toEqual(marked);
+      }
+    }
+  });
+
   test("drops state from a removed provider so the session re-provisions", async () => {
     const { normalizeLegacySandboxState } = await sessionsModulePromise;
 

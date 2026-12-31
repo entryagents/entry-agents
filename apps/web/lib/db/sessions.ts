@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { isKnownSandboxType, type SandboxState } from "@entry-agents/sandbox";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import {
   and,
   desc,
@@ -82,6 +83,12 @@ export function normalizeLegacySandboxState(
   if (!sandboxState || typeof sandboxState !== "object") {
     return sandboxState as null | undefined;
   }
+
+  // A reserved personal workspace may carry a malformed or retired
+  // discriminator. Do not erase the marker and turn an uncertain workspace
+  // into permission to provision an empty legacy replacement.
+  if (hasPersonalWorkspaceMarker(sandboxState))
+    return sandboxState as SandboxState;
 
   const state = sandboxState as Record<string, unknown>;
   const type = typeof state.type === "string" ? state.type : undefined;

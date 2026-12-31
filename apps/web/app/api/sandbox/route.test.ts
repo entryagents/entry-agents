@@ -900,6 +900,30 @@ describe("/api/sandbox lifecycle kicks", () => {
     }
   });
 
+  test("central provisioning refuses reserved personal state without reading or changing a workspace", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    for (const lifecycleState of [
+      "active",
+      "hibernated",
+      "provisioning",
+    ] as const) {
+      sessionRecord.lifecycleState = lifecycleState;
+      sessionRecord.sandboxState = {
+        type: "boxd",
+        machineId: "fixture",
+        machineName: "fixture",
+        personalWorkspace: null,
+      } as typeof sessionRecord.sandboxState;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("Personal workspace requires scoped recovery");
+    }
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+  });
+
   test("central provisioning refuses retained claims outside the exact workflow owner", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");

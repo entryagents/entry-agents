@@ -1,4 +1,5 @@
 import type { SandboxState } from "@entry-agents/sandbox";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import { isSandboxCapacityUnavailableMessage } from "./capacity-error";
 import { isSandboxCapacityQueuedMessage } from "./admission-errors";
 import { isSandboxActive } from "./utils";
@@ -18,6 +19,9 @@ type WorkspaceRow = {
   sandboxProvisioningRunId?: string | null;
   sandboxState?: SandboxState | null;
 };
+export const PERSONAL_WORKSPACE_RECOVERY_NOTICE =
+  "Personal workspace requires scoped recovery. No replacement workspace was started.";
+
 type GateResult = {
   sandboxState: SandboxState;
   waitedForMigration?: boolean;
@@ -39,6 +43,7 @@ export function isVerifiedDemandWorkspace(
   row: WorkspaceRow,
 ): row is WorkspaceRow & { sandboxState: SandboxState } {
   if (
+    hasPersonalWorkspaceMarker(row.sandboxState) ||
     row.status === "archived" ||
     (row.lifecycleState !== "active" && row.lifecycleState != null) ||
     !isSandboxActive(row.sandboxState)
@@ -86,6 +91,10 @@ export function createWorkspaceDemandGate(options: {
         current.lifecycleState === "archived"
       )
         throw new Error("Workspace session is unavailable or archived");
+      if (hasPersonalWorkspaceMarker(current.sandboxState))
+        throw new WorkspaceDemandRecoveryError(
+          PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+        );
       if (
         current.lifecycleState === "migrating" ||
         current.lifecycleState === "hibernating"
@@ -141,6 +150,10 @@ export function createWorkspaceDemandGate(options: {
         // re-read the persisted status, never attach a returned placeholder.
         if (result.status === "skipped") {
           const afterKick = await options.read();
+          if (hasPersonalWorkspaceMarker(afterKick?.sandboxState))
+            throw new WorkspaceDemandRecoveryError(
+              PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+            );
           if (afterKick && isVerifiedDemandWorkspace(afterKick)) continue;
           if (result.reason === "provisioning-status-unknown")
             throw new WorkspaceDemandRecoveryError(
@@ -193,6 +206,13 @@ export function createWorkspaceDemandGate(options: {
     options.checkCancelled();
     if (blocked instanceof WorkspaceDemandRecoveryError) throw blocked;
     const current = await options.read();
+    if (hasPersonalWorkspaceMarker(current?.sandboxState)) {
+      const error = new WorkspaceDemandRecoveryError(
+        PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+      );
+      rememberBlocked(error);
+      throw error;
+    }
     if (hasRetainedLegacyWorkspace(current?.sandboxState)) {
       const error = new WorkspaceDemandRecoveryError();
       rememberBlocked(error);

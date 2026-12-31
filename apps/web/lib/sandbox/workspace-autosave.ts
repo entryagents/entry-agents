@@ -1,4 +1,5 @@
 import "server-only";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { connectSandbox } from "@entry-agents/sandbox";
 import { db } from "@/lib/db/client";
@@ -47,6 +48,7 @@ export async function checkpointBoxdWorkspace(
   const state = current?.sandboxState;
   if (
     !current ||
+    hasPersonalWorkspaceMarker(state) ||
     state?.type !== "boxd" ||
     !("machineId" in state) ||
     !state.machineId

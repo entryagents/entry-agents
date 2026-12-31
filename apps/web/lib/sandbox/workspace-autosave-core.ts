@@ -1,5 +1,8 @@
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
+
 type CheckpointRow = {
   id: string;
+  sandboxState?: unknown;
   status: string;
   projectId: string | null;
   repoOwner: string | null;
@@ -24,6 +27,8 @@ export function canPublishWorkspaceCheckpoint(
 ): boolean {
   return (
     before.length === after.length &&
+    before.every((row) => !hasPersonalWorkspaceMarker(row.sandboxState)) &&
+    after.every((row) => !hasPersonalWorkspaceMarker(row.sandboxState)) &&
     after.every((row) => {
       const old = before.find((s) => s.id === row.id);
       return Boolean(
@@ -66,6 +71,7 @@ export function checkpointWorkspaceScope(row: {
 export function isUnambiguousCheckpointGroup(
   rows: readonly {
     id: string;
+    sandboxState?: unknown;
     projectId?: string | null;
     repoOwner?: string | null;
     repoName?: string | null;
@@ -76,7 +82,9 @@ export function isUnambiguousCheckpointGroup(
   return Boolean(
     selected &&
     rows.every(
-      (r) => checkpointWorkspaceScope(r) === checkpointWorkspaceScope(selected),
+      (r) =>
+        !hasPersonalWorkspaceMarker(r.sandboxState) &&
+        checkpointWorkspaceScope(r) === checkpointWorkspaceScope(selected),
     ),
   );
 }

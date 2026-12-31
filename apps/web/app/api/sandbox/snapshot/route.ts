@@ -1,3 +1,5 @@
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
+import { PERSONAL_WORKSPACE_RECOVERY_NOTICE } from "@/lib/sandbox/workspace-demand-gate";
 import {
   connectSandbox,
   requireSandboxProvider,
@@ -84,6 +86,14 @@ export async function POST(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  if (hasPersonalWorkspaceMarker(sessionRecord.sandboxState))
+    return Response.json(
+      {
+        error: PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+        code: "WORKSPACE_RECOVERY_REQUIRED",
+      },
+      { status: 409 },
+    );
   const sandboxState = sessionRecord.sandboxState;
   if (!sandboxState) {
     return Response.json({ error: "Sandbox not initialized" }, { status: 400 });
@@ -171,6 +181,14 @@ export async function PUT(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  if (hasPersonalWorkspaceMarker(sessionRecord.sandboxState))
+    return Response.json(
+      {
+        error: PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+        code: "WORKSPACE_RECOVERY_REQUIRED",
+      },
+      { status: 409 },
+    );
   if (sessionRecord.lifecycleRunId?.startsWith("verified-cleanup:delete:"))
     return Response.json(
       {

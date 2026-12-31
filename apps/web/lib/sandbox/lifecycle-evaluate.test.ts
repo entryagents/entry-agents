@@ -120,6 +120,25 @@ beforeEach(() => {
 });
 
 describe("evaluateSandboxLifecycle", () => {
+  test("reserved personal state never reaches legacy provider, cleanup or writes", async () => {
+    sessionRecord = makeDueSession();
+    sessionRecord.sandboxState = {
+      ...sessionRecord.sandboxState,
+      type: "boxd",
+      machineId: "fixture",
+      machineName: "fixture",
+      personalWorkspace: null,
+    } as TestSessionRecord["sandboxState"];
+    const result = await evaluateSandboxLifecycle("session-1", "manual-stop");
+    expect(result).toEqual({
+      action: "skipped",
+      reason: "personal-workspace-recovery-required",
+    });
+    expect(spies.cleanupBoxdWorkspace).not.toHaveBeenCalled();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+  });
+
   test("skips hibernation whenever any chat still has an activeStreamId", async () => {
     chatsInSession = [{ id: "chat-1", activeStreamId: "wrun-running-1" }];
 

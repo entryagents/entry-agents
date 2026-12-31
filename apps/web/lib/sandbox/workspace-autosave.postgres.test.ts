@@ -84,7 +84,9 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         return { snapshotUrl: url, bytes: 22 };
       },
     );
+    const realR2SandboxIO = await import("./r2-sandbox-io");
     mock.module("./r2-sandbox-io", () => ({
+      ...realR2SandboxIO,
       saveVerifiedSandboxWorkspaceToR2,
     }));
     try {
@@ -289,6 +291,72 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       expect((await row("rollback-b")).snapshotUrl).toBe(oldSnapshot);
       expect((await row("rollback-a")).activeSandboxCommand).toBeNull();
       expect(mockArchives.has("r2:fixture/p/generation-11")).toBe(true);
+      for (const id of ["marked-a", "marked-b"]) {
+        await sql`insert into sessions(id,user_id,project_id,title,status,sandbox_state,lifecycle_state,snapshot_url,snapshot_created_at,snapshot_size_bytes,last_activity_at) values (${id},'u','p','fixture','completed','{"type":"boxd","machineId":"fixture-reserved","machineName":"fixture-reserved"}'::jsonb,'active',${oldSnapshot},'2026-01-01',11,'2026-01-01')`;
+      }
+      await sql`update sessions set sandbox_state=sandbox_state || '{"personalWorkspace":null}'::jsonb where id='marked-b'`;
+      const beforeMarkerCalls = connectSandbox.mock.calls.length;
+      expect(await checkpointBoxdWorkspace("marked-a")).toBe("busy");
+      expect(await checkpointBoxdWorkspace("marked-b")).toBe("unavailable");
+      expect(connectSandbox.mock.calls.length).toBe(beforeMarkerCalls);
+      expect((await row("marked-a")).snapshotUrl).toBe(oldSnapshot);
+      expect((await row("marked-b")).snapshotUrl).toBe(oldSnapshot);
+      expect((await row("marked-a")).activeSandboxCommand).toBeNull();
+      expect((await row("marked-b")).activeSandboxCommand).toBeNull();
+      // An unknown provider discriminator must not normalize away a
+      // reserved scope marker before real provisioning / demand / lookup.
+      await sql`update sessions set sandbox_state='{"type":"unknown-retired","personalWorkspace":null,"machineId":"fixture-unknown"}'::jsonb where id='marked-b'`;
+      expect((await row("marked-b")).sandboxState as unknown).toEqual({
+        type: "unknown-retired",
+        personalWorkspace: null,
+        machineId: "fixture-unknown",
+      });
+      const { getSessionsByUserId } = await import("@/lib/db/sessions");
+      expect(
+        (await getSessionsByUserId("u", { includeAllKinds: true })).find(
+          (s) => s.id === "marked-b",
+        )?.sandboxState,
+      ).toEqual((await row("marked-b")).sandboxState);
+      const { provisionSessionSandbox } = await import("./provisioning");
+      await expect(
+        provisionSessionSandbox({ sessionId: "marked-b", userId: "u" }),
+      ).rejects.toThrow("Personal workspace requires scoped recovery");
+      const { kickSandboxProvisioningWorkflow } =
+        await import("./provisioning-kick");
+      expect(await kickSandboxProvisioningWorkflow("marked-b")).toEqual({
+        status: "skipped",
+        reason: "provisioning-recovery-required",
+      });
+      const { createWorkspaceDemandGate } =
+        await import("./workspace-demand-gate");
+      let forbiddenDemandCalls = 0;
+      const demand = createWorkspaceDemandGate({
+        read: () => getSessionById("marked-b", { omitCachedDiff: true }),
+        kick: async () => {
+          forbiddenDemandCalls++;
+          return { status: "started" };
+        },
+        readAdmission: async () => {
+          forbiddenDemandCalls++;
+          return null;
+        },
+        touch: async () => {
+          forbiddenDemandCalls++;
+        },
+        sleep: async () => {
+          forbiddenDemandCalls++;
+        },
+        now: Date.now,
+        checkCancelled: () => {},
+        onCapacityBlocked: () => {},
+        onRetainedWorkspaceBlocked: () => {},
+      });
+      await expect(demand()).rejects.toThrow(
+        "Personal workspace requires scoped recovery",
+      );
+      expect(forbiddenDemandCalls).toBe(0);
+      expect(connectSandbox.mock.calls.length).toBe(beforeMarkerCalls);
+      expect((await row("marked-b")).activeSandboxCommand).toBeNull();
     } finally {
       await sql.end();
     }

@@ -1,4 +1,5 @@
 import "server-only";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import {
   connectSandbox,
   inspectExistingBoxdMachine,
@@ -55,6 +56,7 @@ export async function cleanupBoxdWorkspace(
   const state = session?.sandboxState;
   if (
     !session ||
+    hasPersonalWorkspaceMarker(state) ||
     state?.type !== "boxd" ||
     !("machineId" in state) ||
     !state.machineId
@@ -262,6 +264,9 @@ export async function cleanupBoxdWorkspace(
           target.status === "archived")) ||
       (options?.requireArchived && target.status !== "archived")
     )
+      return null;
+    // All aliases of a selected physical machine must remain legacy-only.
+    if (group.some((row) => hasPersonalWorkspaceMarker(row.sandboxState)))
       return null;
     if (await hasOtherOwnerReference(tx)) return null;
     if (await hasSettlementConflict(tx, group)) return null;

@@ -64,6 +64,58 @@ function fixture() {
 }
 
 describe("first real sandbox-tool demand", () => {
+  test("reserved personal roots never touch, kick or connect through the legacy demand gate", async () => {
+    for (const marker of [
+      null,
+      false,
+      {},
+      { ownerId: "other", scope: { kind: "project", id: "other" } },
+    ]) {
+      for (const lifecycleState of [
+        "active",
+        "hibernated",
+        "migrating",
+        "provisioning",
+      ]) {
+        const { state, before } = fixture();
+        state.row.lifecycleState = lifecycleState;
+        state.row.sandboxState = {
+          ...live,
+          personalWorkspace: marker,
+        } as SandboxState;
+        expect(isVerifiedDemandWorkspace(state.row)).toBe(false);
+        await expect(before()).rejects.toThrow(
+          "Personal workspace requires scoped recovery",
+        );
+        await expect(before.checkRetainedControl()).rejects.toThrow(
+          "Personal workspace requires scoped recovery",
+        );
+        expect(state.kicked).toBe(0);
+        expect(state.touched).toBe(0);
+        expect(state.sleeps).toBe(0);
+        expect(state.recoveryStops).toBe(1);
+      }
+    }
+  });
+
+  test("a marked state published while observing a kick never connects", async () => {
+    const { state, before } = fixture();
+    state.kickResult = { status: "skipped", reason: undefined };
+    state.onKick = () => {
+      state.row.sandboxState = {
+        ...live,
+        personalWorkspace: null,
+      } as SandboxState;
+      state.row.lifecycleState = "active";
+    };
+    await expect(before()).rejects.toThrow(
+      "Personal workspace requires scoped recovery",
+    );
+    expect(state.kicked).toBe(1);
+    expect(state.touched).toBe(0);
+    expect(state.recoveryStops).toBe(1);
+  });
+
   test("an existing claim with no admission gets one observation and uses only verified active state", async () => {
     const { state, before } = fixture();
     state.row.sandboxProvisioningRunId = "old-terminal-run";

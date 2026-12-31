@@ -1,5 +1,6 @@
 import type { discoverSkills } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import type { ManagedReviewRunScope } from "@/lib/db/pr-review-closure";
 import type { SessionWithoutCachedDiff } from "@/lib/db/sessions";
 import { IMAGE_UPLOADS_DIR } from "@/lib/sandbox/uploads-gitignore";
@@ -33,7 +34,9 @@ async function cachedSessionSkills(params: {
   sandboxState: SandboxState | null | undefined;
 }): Promise<DiscoveredSkills> {
   const { getCachedSkills } = await import("@/lib/skills-cache");
-  const cached = await getCachedSkills(params.sessionId, params.sandboxState);
+  const cached = hasPersonalWorkspaceMarker(params.sandboxState)
+    ? null
+    : await getCachedSkills(params.sessionId, params.sandboxState);
   const { getBuiltinSkillsMetadata } =
     await import("@entry-agents/agent/builtin-skills");
   const builtins = getBuiltinSkillsMetadata();
@@ -115,6 +118,7 @@ function isLiveChatSandbox(
   session: SessionRecord,
 ): session is SessionRecord & { sandboxState: SandboxState } {
   return (
+    !hasPersonalWorkspaceMarker(session.sandboxState) &&
     (session.lifecycleState === "active" || session.lifecycleState == null) &&
     isSandboxActive(session.sandboxState)
   );
@@ -301,6 +305,7 @@ export async function canStagePrivateWorkspaceImage(params: {
     session.kind === "interactive" &&
     session.status !== "archived" &&
     !session.projectId &&
+    !hasPersonalWorkspaceMarker(session.sandboxState) &&
     (!session.sandboxState || session.sandboxState.type === "boxd") &&
     chats.length === 1 &&
     chats[0]?.id === params.chatId &&
@@ -392,7 +397,7 @@ export async function materializeWorkspaceImagesForChat(params: {
     chats[0]?.id !== params.chatId ||
     getSandboxPlanPolicy(billing?.plan, isAdmin).sharedVm ||
     isSandboxSharedAcrossSessions(session.id, session.sandboxState, siblings) ||
-    Object.hasOwn(params.sandboxState, "personalWorkspace")
+    hasPersonalWorkspaceMarker(params.sandboxState)
   )
     return { staged: false };
   const candidates: { path: string; buffer: Buffer }[] = [];

@@ -80,3 +80,20 @@ test("different projects or unrelated standalone sessions sharing a physical mac
     false,
   );
 });
+
+test("marked alias prevents legacy autosave publication even on the same project", () => {
+  const marked = {
+    ...row,
+    id: "s2",
+    sandboxState: { type: "boxd", personalWorkspace: null },
+  };
+  expect(isUnambiguousCheckpointGroup([row, marked], "s1")).toBe(false);
+  expect(
+    canPublishWorkspaceCheckpoint(
+      [row, { ...row, id: "s2" }],
+      [claimed, marked],
+      "s1",
+      "autosave:owner",
+    ),
+  ).toBe(false);
+});

@@ -1,4 +1,5 @@
 import "server-only";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 
 import {
   connectSandbox,
@@ -289,6 +290,11 @@ export async function evaluateSandboxLifecycle(
   }
 
   const sandboxState = session.sandboxState;
+  if (hasPersonalWorkspaceMarker(sandboxState))
+    return {
+      action: "skipped",
+      reason: "personal-workspace-recovery-required",
+    };
   // The durable workflow's earlier read is not a fence. Validate its exact
   // scope again against the evaluator's independently fetched session before
   // billing, provider selection or cleanup, never retarget a replacement.

@@ -129,6 +129,41 @@ describe("sandbox provider registry", () => {
 });
 
 describe("provider selection reaches the runtime", () => {
+  test("marked personal workspace cannot fall through to the legacy Boxd provider", async () => {
+    let calls = 0;
+    const restore = stubConnect("boxd", async () => {
+      calls++;
+      return fakeSandbox("unexpected");
+    });
+    try {
+      for (const personalWorkspace of [
+        null,
+        false,
+        {},
+        { scope: { kind: "chat", id: "fixture" } },
+      ]) {
+        const state = {
+          type: "boxd",
+          machineId: "fixture",
+          machineName: "fixture",
+          personalWorkspace,
+        } as SandboxState;
+        await expect(connectSandbox(state)).rejects.toThrow(
+          "Personal workspace requires scoped recovery",
+        );
+        await expect(
+          connectSandbox({
+            state,
+            options: { createIfMissing: false, resume: false },
+          }),
+        ).rejects.toThrow("Personal workspace requires scoped recovery");
+      }
+      expect(calls).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
   const restore: Array<() => void> = [];
 
   beforeEach(() => {
