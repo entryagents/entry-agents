@@ -63,6 +63,9 @@ let foreignRow: TestSession | null = null;
 let foreignAppearsDuringArchive = false;
 let expectWorkspaceLeaseRead = false;
 let workspaceLeaseReads = 0;
+let sameOwnerLateRow: TestSession | null = null;
+let injectLateClaimMember = false;
+let suppressReturningFor: "claim" | "persist" | null = null;
 const foreignChecks: Array<{ sql: string; params: unknown[] }> = [];
 function foreignReference(machineId: string): TestSession {
   return {
@@ -141,11 +144,17 @@ const tx = {
             "status",
           ]);
         }
-        const current = row.sandboxState?.machineId;
         return {
           orderBy: () => ({
             for: async (_lock: string) =>
-              current && params.includes(current) ? [structuredClone(row)] : [],
+              [row, sameOwnerLateRow]
+                .filter((candidate): candidate is TestSession =>
+                  Boolean(
+                    candidate?.sandboxState?.machineId &&
+                    params.includes(candidate.sandboxState.machineId),
+                  ),
+                )
+                .map((candidate) => structuredClone(candidate)),
           }),
         };
       },
@@ -153,28 +162,61 @@ const tx = {
   }),
   update: mock((table: unknown) => ({
     set: (patch: Partial<TestSession>) => ({
-      where: async (condition: SQL) => {
-        const { sql, params } = dialect.sqlToQuery(condition);
-        if (
-          sql.includes('"lifecycle_run_id" =') &&
-          !params.includes(row.lifecycleRunId)
-        )
-          return;
-        if (table !== sessions) throw new Error("Unexpected fixture update");
-        if (patch.snapshotUrl) steps.push("persist");
-        if (patch.sandboxState === null) steps.push("clear");
-        if (
-          patch.lifecycleState === "hibernating" &&
-          !patch.lifecycleRunId?.startsWith("verified-cleanup:delete:")
-        )
-          steps.push("claim");
-        Object.assign(row, patch);
-      },
+      where: (condition: SQL) => ({
+        returning: async (fields: Record<string, unknown>) => {
+          expect(Object.keys(fields)).toEqual(["id"]);
+          if (table !== sessions) throw new Error("Unexpected fixture update");
+          const { sql, params } = dialect.sqlToQuery(condition);
+          expect(sql).toContain("->>'machineId' =");
+          expect(params).toContain(USER_ID);
+          expect(sql).toMatch(/"sessions"\."id" (in|=)/);
+          const phase = patch.snapshotUrl
+            ? "persist"
+            : patch.lifecycleState === "hibernating" &&
+                !patch.lifecycleRunId?.startsWith("verified-cleanup:delete:")
+              ? "claim"
+              : null;
+          if (phase === "claim" && injectLateClaimMember) {
+            sameOwnerLateRow = {
+              ...sessionFor(REPLACEMENT_MACHINE),
+              id: "fixture-late-member",
+            };
+          }
+          const members = [row, sameOwnerLateRow].filter(
+            (candidate): candidate is TestSession =>
+              candidate !== null &&
+              params.includes(candidate.id) &&
+              params.includes(candidate.sandboxState?.machineId) &&
+              (!sql.includes('"lifecycle_run_id" =') ||
+                params.includes(candidate.lifecycleRunId)),
+          );
+          if (members.length !== 0) {
+            if (phase) steps.push(phase);
+            if (patch.sandboxState === null) steps.push("clear");
+            for (const member of members) Object.assign(member, patch);
+          }
+          if (phase !== null && suppressReturningFor === phase) {
+            suppressReturningFor = null;
+            return [];
+          }
+          return members.map((member) => ({ id: member.id }));
+        },
+      }),
     }),
   })),
 };
 const transaction = mock(
-  async <T>(callback: (fixtureTx: typeof tx) => Promise<T>) => callback(tx),
+  async <T>(callback: (fixtureTx: typeof tx) => Promise<T>) => {
+    const before = structuredClone(row);
+    const beforeLate = structuredClone(sameOwnerLateRow);
+    try {
+      return await callback(tx);
+    } catch (error) {
+      row = before;
+      if (beforeLate !== null) sameOwnerLateRow = beforeLate;
+      throw error;
+    }
+  },
 );
 mock.module("@/lib/db/client", () => ({
   db: { transaction, update: tx.update },
@@ -252,6 +294,9 @@ describe("verified cleanup exact-machine ownership", () => {
     foreignAppearsDuringArchive = false;
     expectWorkspaceLeaseRead = false;
     workspaceLeaseReads = 0;
+    sameOwnerLateRow = null;
+    injectLateClaimMember = false;
+    suppressReturningFor = null;
     foreignChecks.length = 0;
     steps.length = 0;
     for (const spy of [
@@ -325,6 +370,40 @@ describe("verified cleanup exact-machine ownership", () => {
       if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
       else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
     }
+  });
+
+  test("a late same-owner reference never inherits the checked cleanup claim", async () => {
+    injectLateClaimMember = true;
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "Workspace cleanup claim changed; retaining state",
+    );
+    expect(sameOwnerLateRow).not.toBeNull();
+    expect(sameOwnerLateRow!.lifecycleRunId).toBeNull();
+    expect(sameOwnerLateRow!.lifecycleState).toBe("active");
+    expect(sameOwnerLateRow!.snapshotUrl).toBeNull();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  test("a partial initial claim rolls back before connecting or deleting", async () => {
+    const before = structuredClone(row);
+    suppressReturningFor = "claim";
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "Workspace cleanup write membership changed",
+    );
+    expect(row).toEqual(before);
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  test("a partial receipt write rolls back before provider deletion dispatch", async () => {
+    suppressReturningFor = "persist";
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "Workspace cleanup write membership changed",
+    );
+    expect(row.snapshotUrl).toBeNull();
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(row.lifecycleState).toBe("failed");
+    expect(destroy).not.toHaveBeenCalled();
   });
 
   test("a matching machine keeps the verified archive-before-destroy flow", async () => {
