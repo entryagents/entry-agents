@@ -216,6 +216,8 @@ export function LandingFeatures() {
 }
 
 function UbuntuStagePanel() {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const isInView = useInView(panelRef, { amount: 0.1 });
   const prefersReduced = useReducedMotion() ?? false;
   const [view, setView] = useState<"console" | "preview">("console");
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
@@ -229,27 +231,39 @@ function UbuntuStagePanel() {
       setVisibleLines(TERMINAL_LINES.length);
       return;
     }
-    if (userControlled) return;
+    if (!isInView || userControlled) return;
 
-    const timers: number[] = [];
+    const timers = new Set<number>();
+    const schedule = (callback: () => void, delay: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        callback();
+      }, delay);
+      timers.add(id);
+    };
+    const clearCycle = () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
+    };
     const runCycle = () => {
+      clearCycle();
       setView("console");
       setDevice("desktop");
       setVisibleLines(3);
-      timers.push(window.setTimeout(() => setVisibleLines(4), 900));
-      timers.push(window.setTimeout(() => setVisibleLines(5), 1800));
-      timers.push(window.setTimeout(() => setView("preview"), 3200));
-      timers.push(window.setTimeout(() => setDevice("mobile"), 5000));
-      timers.push(window.setTimeout(() => setDevice("desktop"), 6900));
+      schedule(() => setVisibleLines(4), 900);
+      schedule(() => setVisibleLines(5), 1800);
+      schedule(() => setView("preview"), 3200);
+      schedule(() => setDevice("mobile"), 5000);
+      schedule(() => setDevice("desktop"), 6900);
     };
 
     runCycle();
     const interval = window.setInterval(runCycle, 8400);
     return () => {
-      for (const id of timers) window.clearTimeout(id);
+      clearCycle();
       window.clearInterval(interval);
     };
-  }, [prefersReduced, userControlled]);
+  }, [isInView, prefersReduced, userControlled]);
 
   const handleSelectView = (next: "console" | "preview") => {
     setUserControlled(true);
@@ -258,7 +272,10 @@ function UbuntuStagePanel() {
   };
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)">
+    <div
+      ref={panelRef}
+      className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--l-panel-border) bg-(--l-surface) px-4 py-3 text-xs">
         <div
           role="tablist"
@@ -464,6 +481,8 @@ function UbuntuStagePanel() {
 }
 
 function ContinuityStagePanel() {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const isInView = useInView(panelRef, { amount: 0.1 });
   const prefersReduced = useReducedMotion() ?? false;
   const [activePhase, setActivePhase] = useState(prefersReduced ? 2 : 0);
   const [autoPlay, setAutoPlay] = useState(true);
@@ -473,18 +492,21 @@ function ContinuityStagePanel() {
       setActivePhase(2);
       return;
     }
-    if (!autoPlay) return;
+    if (!isInView || !autoPlay) return;
 
     const timer = window.setInterval(() => {
       setActivePhase((prev) => (prev + 1) % CONTINUITY_PHASES.length);
     }, 2100);
     return () => window.clearInterval(timer);
-  }, [autoPlay, prefersReduced]);
+  }, [autoPlay, isInView, prefersReduced]);
 
   const progressPct = CONTINUITY_PHASES[activePhase]?.progress ?? 100;
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)">
+    <div
+      ref={panelRef}
+      className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)"
+    >
       <div className="flex items-center justify-between gap-2 border-b border-(--l-panel-border) bg-(--l-surface) px-4 py-3 text-xs">
         <span className="inline-flex items-center gap-2 font-medium text-(--l-panel-fg)">
           <Laptop
@@ -583,20 +605,25 @@ function ContinuityStagePanel() {
 }
 
 function WavesStagePanel() {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const isInView = useInView(panelRef, { amount: 0.1 });
   const prefersReduced = useReducedMotion() ?? false;
   const [mode, setMode] = useState<"waves" | "direct">("waves");
   const [userSelected, setUserSelected] = useState(false);
 
   useEffect(() => {
-    if (prefersReduced || userSelected) return;
+    if (!isInView || prefersReduced || userSelected) return;
     const id = window.setInterval(() => {
       setMode((prev) => (prev === "waves" ? "direct" : "waves"));
     }, 5200);
     return () => window.clearInterval(id);
-  }, [prefersReduced, userSelected]);
+  }, [isInView, prefersReduced, userSelected]);
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)">
+    <div
+      ref={panelRef}
+      className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-panel) shadow-(--l-window-shadow)"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--l-panel-border) bg-(--l-surface) px-4 py-3">
         <div
           role="tablist"
