@@ -347,12 +347,57 @@ describe("Vercel Workflow background segment chaining", () => {
     },
   );
 
-  test("actual DB claim exceptions keep existing retry behavior", async () => {
+  test.each([
+    "competing",
+    "unknown",
+    "empty",
+    "cancelled",
+    "same-owner",
+  ] as const)(
+    "exhausted DB claim retries only authorize a positive readback (%s)",
+    async (condition) => {
+      claimDbFailure = true;
+      if (condition === "unknown") claimReadbackUnavailable = true;
+      if (condition === "competing") chatRow.activeStreamId = "wrun_other";
+      if (condition === "empty") chatRow.activeStreamId = null;
+      if (condition === "cancelled") {
+        chatRow.activeStreamId = "wrun_seg_2";
+        chatRow.status = "cancelled";
+      }
+      if (condition === "same-owner") {
+        chatRow.activeStreamId = "wrun_seg_2";
+        chatRow.status = "running";
+      }
+      const chunks: string[] = [];
+      const writable = new WritableStream({
+        write(chunk: { type: string }) {
+          chunks.push(chunk.type);
+        },
+      });
+      const result = await claimActiveStream(
+        "chat-1",
+        "wrun_seg_2",
+        writable as Parameters<typeof claimActiveStream>[2],
+        "asst-1",
+        "wrun_seg_1",
+        { id: "u1", text: "synthetic" },
+      );
+      expect(result).toBe(condition === "same-owner" ? "claimed" : "error");
+      expect(claimAttempts).toBe(3);
+      expect(chunks).toEqual(
+        condition === "same-owner" ? ["start", "data-user-message"] : [],
+      );
+    },
+  );
+
+  test("lost acknowledgement readback must still own run after marker failure", async () => {
     claimDbFailure = true;
-    const chunks: string[] = [];
+    chatRow.activeStreamId = "wrun_seg_2";
+    chatRow.status = "running";
     const writable = new WritableStream({
-      write(chunk: { type: string }) {
-        chunks.push(chunk.type);
+      write() {
+        chatRow.activeStreamId = "wrun_other";
+        throw new Error("synthetic rejected marker");
       },
     });
     const result = await claimActiveStream(
@@ -365,7 +410,7 @@ describe("Vercel Workflow background segment chaining", () => {
     );
     expect(result).toBe("error");
     expect(claimAttempts).toBe(3);
-    expect(chunks).toEqual(["start"]);
+    expect(chatRow.activeStreamId).toBe("wrun_other");
   });
 
   test.each(["error", "conflict"] as const)(
