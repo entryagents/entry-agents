@@ -74,6 +74,15 @@ export function useSandboxAdmission(
     }
   }, [cancelling, data, mutate, sessionId]);
 
+  // A manual observation of uncertainty must not publish a null cache
+  // receipt: the shared SWR settlement effect may invoke lifecycle sync.
+  // Ordinary polling keeps ownership of all queue settlement transitions.
+  const handleObserveUncertainStatus = useCallback(async () => {
+    if (!enabled || data?.status !== "uncertain")
+      throw new Error("Workspace observation no longer available");
+    return fetchWorkspaceAdmission(workspaceAdmissionStatusUrl(sessionId));
+  }, [enabled, data?.status, sessionId]);
+
   return {
     admission: data ?? null,
     statusError: error
@@ -87,5 +96,6 @@ export function useSandboxAdmission(
     recordQueuedStart,
     cancel,
     refresh: mutate,
+    handleObserveUncertainStatus,
   };
 }
