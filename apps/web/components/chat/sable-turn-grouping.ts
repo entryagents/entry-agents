@@ -719,6 +719,18 @@ export function resolveTurnStopNotice(
       });
     case "WORKSPACE_RECOVERY_REQUIRED":
       return expected(resolveWorkspaceRecoveryNotice(source));
+    case "CHAT_RUN_CONCURRENCY_REACHED": {
+      const count = source?.match(
+        /^Up to (\d{1,4}) chats can run at once /,
+      )?.[1];
+      const group = source?.includes("in the same chat group.");
+      return expected({
+        text: "Chat limit reached",
+        detail: count
+          ? `${count} concurrent chats${group ? " in this chat group" : " on your plan"}. Wait for a run to finish.`
+          : "Wait for another chat to finish.",
+      });
+    }
     case "PER_SANDBOX_CONCURRENCY_REACHED": {
       const count = source?.match(
         /^Up to (\d{1,4}) chats can run at once inside the same sandbox\./,

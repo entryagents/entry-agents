@@ -622,12 +622,44 @@ describe("shared stop-notice presentation", () => {
       ),
     ).toMatchObject({ text: "Daily message limit reached", action: "billing" });
   });
+  test("chat-run concurrency stays distinct from a workspace limit", () => {
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "CHAT_RUN_CONCURRENCY_REACHED",
+          turnError:
+            "Up to 6 chats can run at once on your plan. Wait for one to finish.",
+        },
+        false,
+      ),
+    ).toEqual({
+      text: "Chat limit reached",
+      detail: "6 concurrent chats on your plan. Wait for a run to finish.",
+      isHardError: false,
+    });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "CHAT_RUN_CONCURRENCY_REACHED",
+          turnError:
+            "Up to 6 chats can run at once in the same chat group. Wait for one to finish.",
+        },
+        false,
+      ),
+    ).toEqual({
+      text: "Chat limit reached",
+      detail:
+        "6 concurrent chats in this chat group. Wait for a run to finish.",
+      isHardError: false,
+    });
+  });
   test("only trusted account metadata offers billing or usage options", () => {
     for (const code of [
       "SANDBOX_CAPACITY_UNAVAILABLE",
       "WORKSPACE_RECOVERY_REQUIRED",
       "SANDBOX_LIMIT_REACHED",
       "PER_SANDBOX_CONCURRENCY_REACHED",
+      "CHAT_RUN_CONCURRENCY_REACHED",
       "FREE_TIER_TEMPORARILY_DISABLED",
       "SETUP_BLOCKED",
     ] as const) {

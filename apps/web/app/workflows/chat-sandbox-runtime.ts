@@ -1,20 +1,20 @@
 import type { discoverSkills } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
 import type { ManagedReviewRunScope } from "@/lib/db/pr-review-closure";
-import type { getSessionById } from "@/lib/db/sessions";
+import type { SessionWithoutCachedDiff } from "@/lib/db/sessions";
 import { IMAGE_UPLOADS_DIR } from "@/lib/sandbox/uploads-gitignore";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import { isSandboxActive } from "@/lib/sandbox/utils";
 
-type SessionRecord = NonNullable<Awaited<ReturnType<typeof getSessionById>>>;
+type SessionRecord = SessionWithoutCachedDiff;
 type DiscoveredSkills = Awaited<ReturnType<typeof discoverSkills>>;
 
 export type ResolvedChatSandboxRuntime = {
   cancelledReason?: "managed_pr_closed";
   sandboxState?: SandboxState;
   /**
-   * Present only when a live sandbox was actually connected this turn.
-   * Absent when the sandbox is still provisioning, migrating, or failed --
+   * A DB-observed working-directory hint only; not a connection receipt.
+   * Absent when provisioning, migrating, or failed --
    * the turn must not block on any of those, so the agent starts without a
    * workspace and its tools pick one up on their own later.
    */
@@ -63,7 +63,9 @@ async function getReadySessionSandbox(params: {
   managedReview?: ManagedReviewRunScope;
 }): Promise<ReadySessionSandbox> {
   const { getSessionById } = await import("@/lib/db/sessions");
-  const session = await getSessionById(params.sessionId);
+  const session = await getSessionById(params.sessionId, {
+    omitCachedDiff: true,
+  });
   if (!session) {
     throw new Error("Session not found");
   }
@@ -98,80 +100,14 @@ async function getReadySessionSandbox(params: {
     return { session, didSetupWorkspace: false, liveSandbox: false };
   }
 
-  if (session.lifecycleState === "hibernating")
-    throw new Error("Workspace backup in progress; retry shortly");
-
-  let activeSession = session;
-  if (isLiveChatSandbox(activeSession)) {
-    const [
-      { getSessionsByUserId },
-      { isUserAdmin },
-      { getUserBillingState },
-      { getPlanDefinition },
-      { isSandboxSharedAcrossSessions, isReadOnlyReviewSandbox },
-    ] = await Promise.all([
-      import("@/lib/db/sessions"),
-      import("@/lib/db/users"),
-      import("@/lib/billing/credit-ledger"),
-      import("@/lib/billing/plans"),
-      import("@/lib/billing/sandbox-limits"),
-    ]);
-
-    const [isAdmin, userSessions] = await Promise.all([
-      isUserAdmin(params.userId).catch(() => false),
-      getSessionsByUserId(params.userId).catch((error) => {
-        if (isReadOnlyReviewSandbox(activeSession)) throw error;
-        return [];
-      }),
-    ]);
-    if (
-      isReadOnlyReviewSandbox(activeSession) &&
-      isSandboxSharedAcrossSessions(
-        activeSession.id,
-        activeSession.sandboxState,
-        userSessions,
-      )
-    ) {
-      throw new Error(
-        "Read-only review cannot use a shared workspace. Start a new isolated review.",
-      );
-    }
-    const billingState = await getUserBillingState(params.userId, {
-      isAdmin,
-    }).catch(() => null);
-    const isFreeUser =
-      !isAdmin && getPlanDefinition(billingState?.plan).id === "free";
-
-    if (
-      !isFreeUser &&
-      isSandboxSharedAcrossSessions(
-        activeSession.id,
-        activeSession.sandboxState,
-        userSessions,
-      )
-    ) {
-      const { reconcileUserSandboxesOnPlanUpgrade } =
-        await import("@/lib/sandbox/upgrade-reconcile");
-      await reconcileUserSandboxesOnPlanUpgrade(params.userId).catch(() => {});
-      const refreshed = await getSessionById(params.sessionId);
-      if (refreshed) {
-        activeSession = refreshed;
-      }
-    }
-
-    if (isLiveChatSandbox(activeSession)) {
-      return {
-        session: activeSession,
-        didSetupWorkspace: false,
-        liveSandbox: true,
-      };
-    }
-  }
-
+  // Bootstrap is strictly metadata-only. A retained handle or an in-flight
+  // backup is not a reason to block a text answer, reconcile sibling VMs, or
+  // authorize a later workspace side effect. The explicit demand gate owns
+  // active workspace checks, including review isolation.
   return {
-    session: activeSession,
+    session,
     didSetupWorkspace: false,
-    liveSandbox: false,
+    liveSandbox: isLiveChatSandbox(session),
   };
 }
 
@@ -255,8 +191,8 @@ export async function resolveChatSandboxRuntime(params: {
 
   // AGENT-FIRST GUARANTEE: Never wait or block the turn on a slow sandbox
   // connect or container skills discovery before the model can start.
-  // The sandbox is marked active in DB, so return immediately with the
-  // standard workspace directory and branch. Container connection and
+  // An active DB pointer is only a context hint, not physical liveness.
+  // Container connection and
   // execution happen lazily when a tool is called via
   // sandboxLifecycleHooks.beforeCommand(), allowing the model to start
   // streaming tokens immediately upon message send.
@@ -269,83 +205,324 @@ export async function resolveChatSandboxRuntime(params: {
   });
 }
 
-// ── Image attachment offload ────────────────────────────────────────
-//
-// Owner decision (2026-08-12): images attached in chat should never be
-// re-sent to the model as raw multimodal content on every turn (expensive,
-// and most of our current models aren't vision-capable anyway). Instead,
-// write the decoded image once into the session's own sandbox filesystem
-// and hand the agent nothing but the file path -- it already has `read`
-// and `bash` tools to look at the file itself if it needs to.
-
+// Attachment paths are derived before model conversion without touching the
+// provider. Only compact references cross subsequent Workflow steps. Original
+// bytes stay in the exact authorized chat message.
 export type PendingImageAttachment = {
-  /** e.g. "image/png" */
+  messageId: string;
   mediaType: string;
-  /** data: URL, e.g. "data:image/png;base64,...." */
   dataUrl: string;
 };
+export type WorkspaceImageReference = {
+  messageId: string;
+  mediaType: string;
+  path: string;
+};
 
-function extensionForMediaType(mediaType: string): string {
-  const subtype = mediaType.split("/")[1] ?? "bin";
-  // jpeg is the only common mismatch between MIME subtype and conventional extension.
-  return subtype === "jpeg" ? "jpg" : subtype.replace(/[^a-z0-9]/gi, "");
+function decodeImage(image: PendingImageAttachment): Buffer {
+  const prefix = `data:${image.mediaType};base64,`;
+  if (
+    !/^image\/[a-zA-Z0-9.+-]+$/.test(image.mediaType) ||
+    !image.dataUrl.startsWith(prefix)
+  )
+    throw new Error("Unsupported workspace attachment format");
+  return Buffer.from(image.dataUrl.slice(prefix.length), "base64");
+}
+async function deriveImagePath(
+  image: PendingImageAttachment,
+  chatId: string,
+): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  const chatHash = createHash("sha256")
+    .update(chatId)
+    .digest("hex")
+    .slice(0, 24);
+  const hash = createHash("sha256")
+    .update(decodeImage(image))
+    .digest("hex")
+    .slice(0, 24);
+  const subtype = image.mediaType.split("/")[1] ?? "bin";
+  const ext =
+    subtype === "jpeg"
+      ? "jpg"
+      : /^[a-zA-Z0-9]{1,12}$/.test(subtype)
+        ? subtype
+        : "bin";
+  return `${IMAGE_UPLOADS_DIR}/chat-${chatHash}/${hash}.${ext}`;
 }
 
-function decodeImageDataUrl(dataUrl: string): Buffer {
-  const commaIndex = dataUrl.indexOf(",");
-  const base64Payload =
-    commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
-  return Buffer.from(base64Payload, "base64");
-}
-
-/**
- * Writes each attached image into the sandbox (skipping any that are
- * already there) and returns the workspace-relative path for each, in the
- * same order as the input array.
- */
-export async function persistImageAttachmentsToSandbox(params: {
-  sandboxState: SandboxState;
+export async function planWorkspaceImageReferences(params: {
+  chatId: string;
   images: PendingImageAttachment[];
-}): Promise<string[]> {
+}): Promise<WorkspaceImageReference[]> {
   "use step";
+  return Promise.all(
+    params.images.map(async (image) => ({
+      messageId: image.messageId,
+      mediaType: image.mediaType,
+      path: await deriveImagePath(image, params.chatId),
+    })),
+  );
+}
 
-  if (params.images.length === 0) {
-    return [];
-  }
+/** Only invoked from an explicit workspace demand after obtaining a
+ * non-creating, non-resuming sandbox handle for the exact active chat. A
+ * future scoped personal runtime must use a private attachment mount: the
+ * legacy shared fixed root is not an attachment privacy boundary. */
+/** This is a conservative legacy-root eligibility read only, before an
+ * explicit attachment tool can spend VM capacity. The active lease and
+ * project/privacy scope are revalidated again before staging. */
+export async function canStagePrivateWorkspaceImage(params: {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+}): Promise<boolean> {
+  const [
+    { getSessionById, getChatsBySessionId, getSessionsByUserId },
+    { getUserBillingState },
+    { isUserAdmin },
+    { getSandboxPlanPolicy, isSandboxSharedAcrossSessions },
+  ] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/billing/credit-ledger"),
+    import("@/lib/db/users"),
+    import("@/lib/billing/sandbox-limits"),
+  ]);
+  const [session, chats, siblings, admin, billing] = await Promise.all([
+    getSessionById(params.sessionId, { omitCachedDiff: true }),
+    getChatsBySessionId(params.sessionId),
+    getSessionsByUserId(params.userId, { includeAllKinds: true }),
+    isUserAdmin(params.userId),
+    getUserBillingState(params.userId),
+  ]);
+  return Boolean(
+    session &&
+    session.userId === params.userId &&
+    session.kind === "interactive" &&
+    session.status !== "archived" &&
+    !session.projectId &&
+    (!session.sandboxState || session.sandboxState.type === "boxd") &&
+    chats.length === 1 &&
+    chats[0]?.id === params.chatId &&
+    !getSandboxPlanPolicy(billing?.plan, admin).sharedVm &&
+    !isSandboxSharedAcrossSessions(session.id, session.sandboxState, siblings),
+  );
+}
 
-  const [{ createHash }, { connectSandbox }, { ensureUploadsGitignored }] =
-    await Promise.all([
-      import("node:crypto"),
-      import("@entry-agents/sandbox"),
-      import("@/lib/sandbox/uploads-gitignore"),
+export async function materializeWorkspaceImagesForChat(params: {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+  workflowRunId: string;
+  sandboxState: SandboxState;
+  sandbox: import("@entry-agents/sandbox").Sandbox;
+  references: WorkspaceImageReference[];
+  checkCancelled: () => void;
+}): Promise<{ staged: boolean }> {
+  if (!params.references.length) return { staged: true };
+  params.checkCancelled();
+  const [
+    {
+      getSessionById,
+      getChatById,
+      getChatMessageByIdForChat,
+      getSessionsByUserId,
+      getChatsBySessionId,
+    },
+    {
+      getSandboxRuntimeHandle,
+      isSandboxSharedAcrossSessions,
+      getSandboxPlanPolicy,
+    },
+    { getUserBillingState },
+    { isUserAdmin },
+    { ensureUploadsGitignored },
+  ] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/billing/sandbox-limits"),
+    import("@/lib/billing/credit-ledger"),
+    import("@/lib/db/users"),
+    import("@/lib/sandbox/uploads-gitignore"),
+  ]);
+  let generation: number | undefined;
+  let projectId: string | null | undefined;
+  let initialized = false;
+  const assertActive = async () => {
+    params.checkCancelled();
+    const [session, chat] = await Promise.all([
+      getSessionById(params.sessionId, { omitCachedDiff: true }),
+      getChatById(params.chatId),
     ]);
-
-  const sandbox = await connectSandbox(params.sandboxState);
-
-  // Belt-and-suspenders: make sure this directory is gitignored *before*
-  // writing anything into it, so there's no window where an uncommitted
-  // auto-commit step (or the agent's own bash tool) could sweep it up.
-  await ensureUploadsGitignored(sandbox);
-
-  const paths: string[] = [];
-
-  for (const image of params.images) {
-    const buffer = decodeImageDataUrl(image.dataUrl);
-    const hash = createHash("sha256").update(buffer).digest("hex").slice(0, 16);
-    const extension = extensionForMediaType(image.mediaType);
-    const path = `${IMAGE_UPLOADS_DIR}/${hash}.${extension}`;
-
-    const alreadyExists = await sandbox
-      .access(path)
-      .then(() => true)
-      .catch(() => false);
-
-    if (!alreadyExists) {
-      await sandbox.writeFileBuffer(path, buffer);
+    const handle = getSandboxRuntimeHandle(params.sandboxState);
+    if (
+      !session ||
+      session.userId !== params.userId ||
+      session.status === "archived" ||
+      session.lifecycleState !== "active" ||
+      (initialized &&
+        (session.lifecycleVersion !== generation ||
+          session.projectId !== projectId)) ||
+      !chat ||
+      chat.sessionId !== params.sessionId ||
+      chat.activeStreamId !== params.workflowRunId ||
+      !handle ||
+      getSandboxRuntimeHandle(session.sandboxState) !== handle
+    )
+      throw new Error(
+        "The active workspace changed; retry the attachment operation.",
+      );
+    return session;
+  };
+  const session = await assertActive();
+  generation = session.lifecycleVersion;
+  projectId = session.projectId;
+  initialized = true;
+  const [siblings, chats, isAdmin, billing] = await Promise.all([
+    getSessionsByUserId(params.userId, { includeAllKinds: true }),
+    getChatsBySessionId(params.sessionId),
+    isUserAdmin(params.userId),
+    getUserBillingState(params.userId),
+  ]);
+  // Neither a per-chat path nor a shared checkout is a security boundary.
+  // Do not hydrate private images into legacy shared-plan/project roots or a
+  // marked personal VM without a real per-chat attachment mount.
+  if (
+    session.projectId ||
+    chats.length !== 1 ||
+    chats[0]?.id !== params.chatId ||
+    getSandboxPlanPolicy(billing?.plan, isAdmin).sharedVm ||
+    isSandboxSharedAcrossSessions(session.id, session.sandboxState, siblings) ||
+    Object.hasOwn(params.sandboxState, "personalWorkspace")
+  )
+    return { staged: false };
+  const candidates: { path: string; buffer: Buffer }[] = [];
+  const byMessage = new Map<string, WorkspaceImageReference[]>();
+  for (const ref of params.references)
+    byMessage.set(ref.messageId, [
+      ...(byMessage.get(ref.messageId) ?? []),
+      ref,
+    ]);
+  for (const [messageId, refs] of byMessage) {
+    params.checkCancelled();
+    const row = await getChatMessageByIdForChat(messageId, params.chatId);
+    if (!row || row.role !== "user")
+      throw new Error("This chat attachment is unavailable.");
+    const stored = row.parts;
+    const parts = Array.isArray(stored)
+      ? stored
+      : stored &&
+          typeof stored === "object" &&
+          "parts" in stored &&
+          Array.isArray(stored.parts)
+        ? stored.parts
+        : [];
+    const matched = new Set<WorkspaceImageReference>();
+    for (const part of parts) {
+      if (
+        !part ||
+        typeof part !== "object" ||
+        part.type !== "file" ||
+        typeof part.mediaType !== "string" ||
+        typeof part.url !== "string" ||
+        !part.mediaType.startsWith("image/") ||
+        !part.url.startsWith(`data:${part.mediaType};base64,`)
+      )
+        continue;
+      const image = { messageId, mediaType: part.mediaType, dataUrl: part.url };
+      const path = await deriveImagePath(image, params.chatId);
+      for (const ref of refs)
+        if (ref.path === path && ref.mediaType === image.mediaType) {
+          matched.add(ref);
+          const buffer = decodeImage(image);
+          if (buffer.length > 20 * 1024 * 1024)
+            throw new Error(
+              "This chat attachment exceeds the workspace file size limit.",
+            );
+          candidates.push({ path, buffer });
+        }
     }
-
-    paths.push(path);
+    if (matched.size !== refs.length)
+      throw new Error("This chat attachment is unavailable.");
   }
+  await assertActive();
+  await ensureUploadsGitignored(params.sandbox);
+  for (const file of candidates) {
+    await assertActive();
+    const exists = await params.sandbox.access(file.path).then(
+      () => true,
+      () => false,
+    );
+    if (exists) {
+      const stats = await params.sandbox.stat(file.path);
+      if (
+        !stats.isFile() ||
+        stats.size !== file.buffer.length ||
+        !file.buffer.equals(await params.sandbox.readFileBuffer(file.path))
+      )
+        throw new Error(
+          "Existing attachment path contains different bytes; retry from an isolated workspace.",
+        );
+    } else {
+      await params.sandbox.mkdir(
+        file.path.slice(0, file.path.lastIndexOf("/")),
+        { recursive: true },
+      );
+      await params.sandbox.writeFileBuffer(file.path, file.buffer);
+    }
+  }
+  return { staged: true };
+}
 
-  return paths;
+/** Private files remain unavailable on shared legacy roots; ordinary tools
+ * can still work. Do not silently return another chat's same-named bytes. */
+export function restrictUnstagedWorkspaceImages(
+  sandbox: import("@entry-agents/sandbox").Sandbox,
+  refs: WorkspaceImageReference[],
+  checkPrivateScope?: () => Promise<boolean>,
+): import("@entry-agents/sandbox").Sandbox {
+  const paths = new Set(refs.map((ref) => ref.path));
+  return new Proxy(sandbox, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (
+        [
+          "stat",
+          "access",
+          "readFile",
+          "readFileBuffer",
+          "readWorkspaceFile",
+        ].includes(String(key))
+      )
+        return async (path: string, ...args: unknown[]) => {
+          const relative = path.startsWith(target.workingDirectory + "/")
+            ? path.slice(target.workingDirectory.length + 1)
+            : path;
+          if (paths.has(relative)) {
+            const exactDigest = relative.split("/").at(-1)?.split(".")[0];
+            const verifiedPriorFile = await (async () => {
+              if (!checkPrivateScope || !(await checkPrivateScope()))
+                return false;
+              const stats = await target.stat(relative);
+              if (!stats.isFile() || stats.size > 20 * 1024 * 1024)
+                return false;
+              const bytes = await target.readFileBuffer(relative);
+              const { createHash } = await import("node:crypto");
+              return (
+                createHash("sha256")
+                  .update(bytes)
+                  .digest("hex")
+                  .slice(0, 24) === exactDigest
+              );
+            })().catch(() => false);
+            if (!verifiedPriorFile)
+              throw new Error(
+                "This attachment is not a workspace file yet. Use workspace_image_stage for the exact reference if file bytes are needed. Shared or unsupported workspaces require a vision-capable model or an isolated standalone workspace.",
+              );
+          }
+          return value.call(target, path, ...args);
+        };
+      return value.bind(target);
+    },
+  });
 }

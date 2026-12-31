@@ -134,7 +134,8 @@ export type WebAgentMessageMetadata = {
     | "SANDBOX_LIMIT_REACHED"
     | "SANDBOX_CAPACITY_UNAVAILABLE"
     | "WORKSPACE_RECOVERY_REQUIRED"
-    | "PER_SANDBOX_CONCURRENCY_REACHED";
+    | "PER_SANDBOX_CONCURRENCY_REACHED"
+    | "CHAT_RUN_CONCURRENCY_REACHED";
   /**
    * True for synthetic compaction confirmation messages persisted after manual
    * `/compact` so context usage drops immediately without inflating session

@@ -39,6 +39,22 @@ const realDbSessions = await import("@/lib/db/sessions");
 const realDbUserPreferences = await import("@/lib/db/user-preferences");
 const realDbUsers = await import("@/lib/db/users");
 const realChatSandboxRuntime = await import("./chat-sandbox-runtime");
+const realSandbox = await import("@entry-agents/sandbox");
+const workspaceDemandTouch = mock(async () => true);
+const syntheticConnect = mock(
+  async (
+    state: unknown,
+    options?: { createIfMissing?: boolean; resume?: boolean },
+  ) => {
+    if (options?.createIfMissing !== false || options?.resume !== false)
+      throw new Error("Unexpected active connect");
+    return { getState: () => state };
+  },
+);
+mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
+  connectSandbox: syntheticConnect,
+}));
 const realDbMcpServers = await import("@/lib/db/mcp-servers");
 const realDbSecrets = await import("@/lib/db/secrets");
 const realGithubClient = await import("@/lib/github/client");
@@ -65,6 +81,7 @@ type TestResolvedChatSandboxRuntime = {
   sandboxState?: {
     type: "vercel";
     sandboxName: string;
+    sandboxId?: string;
     expiresAt: number;
   };
   workingDirectory?: string;
@@ -84,7 +101,8 @@ function createResolvedChatSandboxRuntime(
     sandboxState: {
       type: "vercel",
       sandboxName: "session_session-1",
-      expiresAt: Date.now() + 60_000,
+      sandboxId: "synthetic-active-1",
+      expiresAt: Date.now() + 3_600_000,
     },
     workingDirectory: "/vercel/sandbox",
     currentBranch: "main",
@@ -96,6 +114,17 @@ function createResolvedChatSandboxRuntime(
     repoName: "repo",
     ...overrides,
   };
+}
+
+function acquireFixtureWorkspace() {
+  simulateWorkspaceToolDemand = "active";
+  testSessionRecord.sandboxState = {
+    type: "boxd",
+    machineName: "synthetic-active",
+    machineId: "synthetic-active-1",
+  };
+  testSessionRecord.lifecycleState = "active";
+  testSessionRecord.lifecycleVersion = 1;
 }
 
 const spies = {
@@ -248,6 +277,11 @@ const spies = {
 };
 
 let testSessionRecord: {
+  sandboxState?: import("@entry-agents/sandbox").SandboxState | null;
+  branch?: string;
+  projectId?: string;
+  lifecycleState?: string;
+  lifecycleVersion?: number;
   kind?: "interactive" | "automation" | "pr_review";
   id: string;
   userId: string;
@@ -257,6 +291,7 @@ let testSessionRecord: {
   repoName: string | null;
   permissionModeOverride?: "ask" | "autoAccept" | "fullAccess" | null;
 };
+let testAliasSessions: (typeof testSessionRecord)[] = [];
 let sessionReadProbe: Array<{ lean: boolean; elapsedMs: number }> | null = null;
 let testChatRecord: {
   id: string;
@@ -300,7 +335,10 @@ let agentPostFinishFaults = 0;
 let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
-let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
+let simulateWorkspaceToolDemand: boolean | "reconnect" | "active" = false;
+let simulateImageStagePath: string | undefined;
+const stagedImageRefs = mock(async (_args: unknown) => ({ staged: true }));
+
 let simulateVercelCliDemand = false;
 let testVercelToken: string | null = null;
 const vercelToolResults: unknown[] = [];
@@ -485,6 +523,16 @@ mock.module("@/app/config", () => ({
           vercelToolResults.push({ workspaceRejected: true });
         }
       }
+      if (simulateImageStagePath) {
+        const tool = (options.extraTools as import("ai").ToolSet | undefined)
+          ?.workspace_image_stage;
+        if (!tool?.execute)
+          throw new Error("Missing explicit attachment stage tool");
+        await tool.execute({ path: simulateImageStagePath } as never, {
+          toolCallId: "stage",
+          messages: [],
+        });
+      }
       if (simulateWorkspaceToolDemand) {
         const gate =
           simulateWorkspaceToolDemand === "reconnect"
@@ -492,7 +540,12 @@ mock.module("@/app/config", () => ({
             : options?.sandboxLifecycleHooks?.beforeCommand;
         if (!gate) throw new Error("Missing workspace demand gate");
         const results = await Promise.allSettled([gate(), gate(), gate()]);
-        if (results.some((r) => r.status !== "rejected"))
+        if (simulateWorkspaceToolDemand === "active") {
+          if (results.some((r) => r.status !== "fulfilled"))
+            throw new Error(
+              "Expected actual workspace demand success: " + inspect(results),
+            );
+        } else if (results.some((r) => r.status !== "rejected"))
           throw new Error("Expected workspace refusal before execution");
       }
       if (agentStreamSetupError) throw agentStreamSetupError;
@@ -684,6 +737,10 @@ const pilotChatModelWrites = mock(
 );
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
+  updateSession: async () => {},
+  touchVerifiedWorkspaceDemand: workspaceDemandTouch,
+  getSessionsByUserId: async () => testAliasSessions,
+
   updateChat: pilotChatModelWrites,
   getChatById: async (_id?: string, options?: { runControlOnly?: boolean }) => {
     if (!chatReadProbe) return testChatRecord;
@@ -764,7 +821,8 @@ mock.module("@/lib/db/platform-settings", () => ({
   setFreeTierModelId: mock(() => Promise.resolve()),
 }));
 
-let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
+let testBillingPlan: "free" | "pro" | "builder_monthly" | "sprint_monthly" =
+  "pro";
 let testBalanceCents = 100_000;
 let testUsageWindowCents = 0;
 let testPurchasedCreditCents = 0;
@@ -822,6 +880,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
 let testConcurrencyCode:
   | "SANDBOX_LIMIT_REACHED"
   | "PER_SANDBOX_CONCURRENCY_REACHED"
+  | "CHAT_RUN_CONCURRENCY_REACHED"
   | null = null;
 mock.module("@/lib/billing/turn-concurrency", () => ({
   checkAndAdmitConcurrentTurn: mock(() =>
@@ -829,7 +888,10 @@ mock.module("@/lib/billing/turn-concurrency", () => ({
       testConcurrencyCode
         ? {
             allowed: false,
-            reason: "Temporary sandbox contention; retry when a slot frees.",
+            reason:
+              testConcurrencyCode === "CHAT_RUN_CONCURRENCY_REACHED"
+                ? "Up to 6 chats can run at once on your plan. Wait for one to finish."
+                : "Temporary sandbox contention; retry when a slot frees.",
             code: testConcurrencyCode,
           }
         : {
@@ -945,7 +1007,8 @@ mock.module("@/lib/db/pr-review-closure", () => ({
 mock.module("./chat-sandbox-runtime", () => ({
   ...realChatSandboxRuntime,
   resolveChatSandboxRuntime: spies.resolveChatSandboxRuntime,
-  persistImageAttachmentsToSandbox: mock(() => Promise.resolve([])),
+  canStagePrivateWorkspaceImage: async () => true,
+  materializeWorkspaceImagesForChat: stagedImageRefs,
 }));
 
 let mockCompactionChanged = false;
@@ -1066,6 +1129,11 @@ beforeEach(() => {
   agentPostFinishFaults = 0;
   testStoredAssistantRow = undefined;
   simulateWorkspaceToolDemand = false;
+  simulateImageStagePath = undefined;
+  stagedImageRefs.mockClear();
+  syntheticConnect.mockClear();
+  workspaceDemandTouch.mockClear();
+  testAliasSessions = [];
   simulateVercelCliDemand = false;
   testVercelToken = null;
   vercelToolResults.length = 0;
@@ -2207,42 +2275,54 @@ describe("runAgentWorkflow", () => {
     expect(agentStreamAttempts).toBeGreaterThan(0);
   });
 
-  test("a same-sandbox admission stop preserves prior tool work and is typed independently of credits", async () => {
-    testConcurrencyCode = "PER_SANDBOX_CONCURRENCY_REACHED";
-    const priorParts = [
-      { type: "text" as const, text: "Previous work is retained." },
-      {
-        type: "tool-bash" as const,
-        state: "output-available" as const,
-        toolCallId: "prior-command",
-        input: { command: "pnpm test" },
-        output: { stdout: "All tests pass", exitCode: 0 },
-      },
-    ];
-    await runAgentWorkflow(
-      makeOptions({
-        messages: [
-          {
-            id: "assistant-1",
-            role: "assistant",
-            parts: priorParts,
-            metadata: {},
-          },
-        ],
-      }),
-    );
-    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
-    expect(agentStreamAttempts).toBe(0);
-    const persisted = spies.persistFinalAssistantMessage.mock.calls[0]?.[1] as {
-      parts: unknown[];
-      metadata?: { turnError?: string; turnErrorCode?: string };
-    };
-    expect(persisted.parts).toEqual(priorParts);
-    expect(persisted.metadata).toMatchObject({
-      turnError: "Temporary sandbox contention; retry when a slot frees.",
-      turnErrorCode: "PER_SANDBOX_CONCURRENCY_REACHED",
-    });
-  });
+  test.each([
+    "PER_SANDBOX_CONCURRENCY_REACHED",
+    "CHAT_RUN_CONCURRENCY_REACHED",
+  ] as const)(
+    "a typed admission stop preserves prior tool work and is independent of credits (%s)",
+    async (code) => {
+      testConcurrencyCode = code;
+      const priorParts = [
+        { type: "text" as const, text: "Previous work is retained." },
+        {
+          type: "tool-bash" as const,
+          state: "output-available" as const,
+          toolCallId: "prior-command",
+          input: { command: "pnpm test" },
+          output: { stdout: "All tests pass", exitCode: 0 },
+        },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [
+            {
+              id: "assistant-1",
+              role: "assistant",
+              parts: priorParts,
+              metadata: {},
+            },
+          ],
+        }),
+      );
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+      const persisted = spies.persistFinalAssistantMessage.mock
+        .calls[0]?.[1] as {
+        parts: unknown[];
+        metadata?: { turnError?: string; turnErrorCode?: string };
+      };
+      expect(persisted.parts).toEqual(priorParts);
+      expect(persisted.metadata).toMatchObject({
+        turnError:
+          code === "CHAT_RUN_CONCURRENCY_REACHED"
+            ? "Up to 6 chats can run at once on your plan. Wait for one to finish."
+            : "Temporary sandbox contention; retry when a slot frees.",
+        turnErrorCode: code,
+      });
+      expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+    },
+  );
 
   test("throws when no messages provided", async () => {
     try {
@@ -6967,6 +7047,7 @@ describe("runAgentWorkflow", () => {
     "sibling-superseded",
     "sibling-owner-lost",
   ] as const)("unconfirmed debit containment: %s", async (scenario) => {
+    acquireFixtureWorkspace();
     testModelDealsConfig.deals = [
       {
         modelId: "gpt-4",
@@ -7376,6 +7457,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("refreshes lifecycle activity before clearing the active stream", async () => {
+    acquireFixtureWorkspace();
     const callOrder: string[] = [];
     spies.refreshLifecycleActivity.mockImplementationOnce(async () => {
       callOrder.push("refresh-lifecycle");
@@ -7505,9 +7587,159 @@ describe("runAgentWorkflow", () => {
     expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
   });
 
-  test("persists sandbox state when sandbox is present", async () => {
-    await runAgentWorkflow(makeOptions());
+  test("ordinary text does not connect or renew even with an active retained hint and auto Git", async () => {
+    testSessionRecord.sandboxState = {
+      type: "boxd",
+      machineName: "synthetic-active",
+      machineId: "synthetic-active-1",
+    };
+    testSessionRecord.lifecycleState = "active";
+    await runAgentWorkflow(
+      makeOptions({ autoCommitEnabled: true, autoCreatePrEnabled: true }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(syntheticConnect).not.toHaveBeenCalled();
+    expect(demandKickCalls).toBe(0);
+    expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    expect(spies.backupSessionWorkspaceStep).not.toHaveBeenCalled();
+    expect(spies.refreshLifecycleActivity).not.toHaveBeenCalled();
+    expect(spies.refreshDiffCache).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+  });
 
+  test.each([true, false])(
+    "explicit Boxd demand keeps compatible project alias and refuses a contradictory checkout (%s)",
+    async (compatible) => {
+      acquireFixtureWorkspace();
+      simulateWorkspaceToolDemand = compatible ? "active" : true;
+      testSessionRecord.branch = "main";
+      testAliasSessions = [
+        {
+          ...testSessionRecord,
+          id: "another",
+          repoName: compatible ? "repo" : "unrelated",
+        },
+      ];
+      await runAgentWorkflow(makeOptions());
+      expect(demandKickCalls).toBe(0);
+      if (compatible) expect(syntheticConnect).toHaveBeenCalled();
+      else {
+        expect(syntheticConnect).not.toHaveBeenCalled();
+        expect(spies.persistSandboxState).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  test.each(["free", "sprint_monthly"] as const)(
+    "legacy compatible unscoped %s existing aliases still execute without allocating",
+    async (plan) => {
+      testBillingPlan = plan;
+      if (plan === "free") {
+        testFreeModelConfig = "fixture/free";
+        testChatRecord.modelId = "fixture/free";
+      }
+      acquireFixtureWorkspace();
+      Object.assign(testSessionRecord, { repoOwner: null, repoName: null });
+      testAliasSessions = [{ ...testSessionRecord, id: "other-unscoped" }];
+      await runAgentWorkflow(
+        makeOptions(
+          plan === "free"
+            ? {
+                inputMessagesPersisted: true,
+                selectedModelId: undefined,
+                modelId: undefined,
+              }
+            : {},
+        ),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      expect(syntheticConnect).toHaveBeenCalled();
+      expect(workspaceDemandTouch).toHaveBeenCalled();
+      expect(demandKickCalls).toBe(0);
+    },
+  );
+
+  test("stale active Boxd pointer cannot renew activity or allocate during real demand", async () => {
+    acquireFixtureWorkspace();
+    simulateWorkspaceToolDemand = true;
+    const original = syntheticConnect.getMockImplementation()!;
+    syntheticConnect.mockImplementation(async () => {
+      throw new Error("Synthetic missing VM");
+    });
+    try {
+      await runAgentWorkflow(makeOptions());
+      expect(syntheticConnect).toHaveBeenCalled();
+      expect(workspaceDemandTouch).not.toHaveBeenCalled();
+      expect(demandKickCalls).toBe(0);
+      expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    } finally {
+      syntheticConnect.mockImplementation(original);
+    }
+  });
+
+  test.each([false, true])(
+    "ordinary tool does not stage historical attachments; explicit image stage uses exactly selected ref (%s)",
+    async (explicit) => {
+      acquireFixtureWorkspace();
+      const old = {
+        id: "old-image",
+        role: "user",
+        parts: [
+          {
+            type: "file",
+            mediaType: "image/png",
+            url: "data:image/png;base64,YQ==",
+          },
+          {
+            type: "file",
+            mediaType: "image/png",
+            url: "data:image/png;base64,Yg==",
+          },
+        ],
+      };
+      const images = old.parts.map((part) => ({
+        messageId: old.id,
+        mediaType: part.mediaType,
+        dataUrl: part.url,
+      }));
+      const refs = await realChatSandboxRuntime.planWorkspaceImageReferences({
+        chatId: "chat-1",
+        images,
+      });
+      if (explicit) {
+        simulateWorkspaceToolDemand = false;
+        simulateImageStagePath = refs[1]!.path;
+      }
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [
+            old,
+            {
+              id: "latest",
+              role: "user",
+              parts: [{ type: "text", text: "Continue" }],
+            },
+          ],
+        }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      if (explicit) {
+        expect(stagedImageRefs).toHaveBeenCalledTimes(1);
+        expect(stagedImageRefs).toHaveBeenCalledWith(
+          expect.objectContaining({ references: [refs[1]] }),
+        );
+      } else expect(stagedImageRefs).not.toHaveBeenCalled();
+      expect(syntheticConnect).toHaveBeenCalled();
+    },
+  );
+
+  test("persists sandbox state after admitted tool demand", async () => {
+    acquireFixtureWorkspace();
+    await runAgentWorkflow(makeOptions());
+    expect(syntheticConnect).toHaveBeenCalled();
+    expect(workspaceDemandTouch).toHaveBeenCalled();
     expect(spies.persistSandboxState).toHaveBeenCalledTimes(1);
   });
 
@@ -7527,6 +7759,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("refreshes diff cache after a write tool runs", async () => {
+    acquireFixtureWorkspace();
     agentStreamParts = [];
     agentResponseMessages = [];
     agentResponse = { messages: agentResponseMessages };
@@ -7546,6 +7779,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("runs auto-commit when enabled and not aborted", async () => {
+    acquireFixtureWorkspace();
     await runAgentWorkflow(
       makeOptions({
         autoCommitEnabled: true,
@@ -7841,6 +8075,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("runs auto PR creation when enabled and not aborted", async () => {
+    acquireFixtureWorkspace();
     await runAgentWorkflow(
       makeOptions({
         autoCommitEnabled: true,
@@ -7862,6 +8097,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("skips optimistic commit streaming when preflight finds no changes", async () => {
+    acquireFixtureWorkspace();
     spies.hasAutoCommitChangesStep.mockImplementationOnce(() =>
       Promise.resolve(false),
     );
@@ -7890,6 +8126,7 @@ describe("runAgentWorkflow", () => {
   ] as const)(
     "post-LLM Git marker %s %s sink failure preserves receipts and never repeats effects",
     async (type, status, commitCalls, prCalls, commitStatus, prStatus) => {
+      acquireFixtureWorkspace();
       failGitMarker = { type, status };
       spies.runAutoCommitStep.mockImplementationOnce(async () => ({
         committed: true,
@@ -7936,6 +8173,7 @@ describe("runAgentWorkflow", () => {
   ] as const)(
     "post-LLM Git marker timeout (%s) holds new actions and preserves durable results",
     async (settlement, type, status, commitCalls, commitStatus) => {
+      acquireFixtureWorkspace();
       let resolvePending!: () => void;
       let rejectPending!: (error: Error) => void;
       const pending = new Promise<void>((resolve, reject) => {
@@ -8016,6 +8254,7 @@ describe("runAgentWorkflow", () => {
   );
 
   test("streams and persists resolved git data parts", async () => {
+    acquireFixtureWorkspace();
     spies.runAutoCommitStep.mockImplementationOnce(() =>
       Promise.resolve({
         committed: true,
@@ -8161,6 +8400,7 @@ describe("runAgentWorkflow", () => {
   });
 
   test("skips auto PR creation when auto-commit does not push the latest commit", async () => {
+    acquireFixtureWorkspace();
     spies.runAutoCommitStep.mockImplementationOnce(() =>
       Promise.resolve({
         committed: true,

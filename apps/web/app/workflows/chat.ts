@@ -235,7 +235,8 @@ import type {
 } from "@/lib/db/workflow-runs";
 import {
   type PendingImageAttachment,
-  persistImageAttachmentsToSandbox,
+  planWorkspaceImageReferences,
+  type WorkspaceImageReference,
   resolveChatSandboxRuntime,
 } from "./chat-sandbox-runtime";
 import {
@@ -457,6 +458,7 @@ type WorkflowAgentOptions = Omit<
   managedReviewScope?: import("@/lib/db/pr-review-closure").ManagedReviewRunScope;
   maxTurnSpendCents?: number;
   spendInputGrowthBytes?: number;
+  workspaceImages?: WorkspaceImageReference[];
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
   permissionModeOverride?: PermissionMode;
   continuationCandidate?: {
@@ -627,39 +629,56 @@ function shouldRefreshDiffCacheForParts(
 // only ever sees the resulting file path -- nothing else, no caption, no
 // restated filename. The agent already has `read`/`bash` tools to look at
 // the file itself if it's relevant to the turn.
+function isUserDataImage(
+  message: WebAgentUIMessage,
+  part: WebAgentUIMessage["parts"][number],
+): part is Extract<WebAgentUIMessage["parts"][number], { type: "file" }> {
+  return (
+    message.role === "user" &&
+    part.type === "file" &&
+    part.mediaType.startsWith("image/") &&
+    part.url.startsWith(`data:${part.mediaType};base64,`)
+  );
+}
 function extractPendingImageAttachments(
   messages: WebAgentUIMessage[],
 ): PendingImageAttachment[] {
-  const images: PendingImageAttachment[] = [];
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type === "file" && part.mediaType.startsWith("image/")) {
-        images.push({ mediaType: part.mediaType, dataUrl: part.url });
-      }
-    }
-  }
-  return images;
+  return messages.flatMap((message) =>
+    message.parts.flatMap((part) =>
+      isUserDataImage(message, part)
+        ? [
+            {
+              messageId: message.id,
+              mediaType: part.mediaType,
+              dataUrl: part.url,
+            },
+          ]
+        : [],
+    ),
+  );
 }
-
 function replaceImageAttachmentsWithPaths(
   messages: WebAgentUIMessage[],
-  paths: string[],
+  refs: WorkspaceImageReference[],
+  directLatest: boolean,
 ): WebAgentUIMessage[] {
-  let pathIndex = 0;
-  return messages.map((message) => {
-    let mutated = false;
-    const parts = message.parts.map((part) => {
-      if (part.type === "file" && part.mediaType.startsWith("image/")) {
-        const path = paths[pathIndex];
-        pathIndex += 1;
-        mutated = true;
-        // Path only -- no other text, per owner instruction.
-        return { type: "text" as const, text: path };
-      }
-      return part;
-    });
-    return mutated ? { ...message, parts } : message;
-  });
+  let index = 0;
+  const latest = messages.findLast((message) => message.role === "user")?.id;
+  return messages.map((message) => ({
+    ...message,
+    parts: message.parts.flatMap<WebAgentUIMessage["parts"][number]>((part) => {
+      if (!isUserDataImage(message, part)) return [part];
+      const ref = refs[index++];
+      if (!ref) return [part];
+      const reference = {
+        type: "text" as const,
+        text: `Chat attachment reference (not a workspace file until explicitly staged): ${ref.path}`,
+      };
+      return directLatest && message.id === latest
+        ? [part, reference]
+        : [reference];
+    }),
+  }));
 }
 
 const convertMessages = async (
@@ -2161,7 +2180,9 @@ async function getSandboxStatusStep(
     status: !state
       ? "missing"
       : canOperateOnSandbox(state)
-        ? "running"
+        ? state.type === "boxd"
+          ? "unverified"
+          : "running"
         : hasResumableSandboxState(state)
           ? "paused"
           : "missing",
@@ -3582,7 +3603,10 @@ export async function runAgentWorkflow(options: Options) {
         : undefined;
     // Reconstruct the normal context even if a candidate exists. Only the
     // actual prepared provider/system/tool configuration can adopt it.
-    const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
+    const modelMessagesPromise: Promise<{
+      modelMessages: ModelMessage[];
+      workspaceImages: WorkspaceImageReference[];
+    }> = (async () => {
       const checkpoint = await checkpointPromise;
       const restored = restoreCheckpointHistory(effectiveMessages, checkpoint);
       const uiMessagesForConversion = restored.messages;
@@ -3600,33 +3624,29 @@ export async function runAgentWorkflow(options: Options) {
       const pendingImageAttachments = extractPendingImageAttachments(
         uiMessagesForConversion,
       );
-      let converted: ModelMessage[];
-      if (pendingImageAttachments.length === 0) {
-        converted = await convertMessages(uiMessagesForConversion);
-      } else {
-        const runtime = await runtimePromise;
-        if (!runtime?.workingDirectory || !runtime.sandboxState) {
-          converted = await convertMessages(uiMessagesForConversion);
-        } else {
-          try {
-            const paths = await persistImageAttachmentsToSandbox({
-              sandboxState: runtime.sandboxState,
-              images: pendingImageAttachments,
-            });
-            const messagesWithPaths = replaceImageAttachmentsWithPaths(
-              uiMessagesForConversion,
-              paths,
-            );
-            converted = await convertMessages(messagesWithPaths);
-          } catch (err) {
-            console.warn(
-              "[workflow] Failed to persist image attachments to sandbox; falling back to direct conversion:",
-              err,
-            );
-            converted = await convertMessages(uiMessagesForConversion);
-          }
-        }
-      }
+      const workspaceImages = pendingImageAttachments.length
+        ? await planWorkspaceImageReferences({
+            chatId: options.chatId,
+            images: pendingImageAttachments,
+          })
+        : [];
+      const catalog = await turnBootstrapPromise;
+      const declared = catalog.modelCostCatalog.find(
+        (m) => m.id === modelRuntime.modelId,
+      )?.capabilities;
+      const directLatest =
+        !declared?.length ||
+        declared.some((cap) =>
+          /^(vision|image|image_input|image-input|multimodal)$/i.test(cap),
+        );
+      const projected = workspaceImages.length
+        ? replaceImageAttachmentsWithPaths(
+            uiMessagesForConversion,
+            workspaceImages,
+            directLatest,
+          )
+        : uiMessagesForConversion;
+      const converted = await convertMessages(projected);
 
       if (checkpointPrefix) {
         while (converted.length > 0 && converted[0]?.role === "tool") {
@@ -3634,18 +3654,18 @@ export async function runAgentWorkflow(options: Options) {
         }
         const combined = [checkpointPrefix, ...converted];
         stripDanglingToolCalls(combined);
-        return combined;
+        return { modelMessages: combined, workspaceImages };
       }
 
       stripDanglingToolCalls(converted);
-      return converted;
+      return { modelMessages: converted, workspaceImages };
     })();
 
     const [
       ,
       turnBootstrap,
       runtime,
-      modelMessages,
+      messageProjection,
       ,
       vercelConnected,
       githubConnected,
@@ -3663,6 +3683,7 @@ export async function runAgentWorkflow(options: Options) {
     telemetry.recordStep("prepareTurnBootstrapStep");
     const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
       turnBootstrap;
+    const { modelMessages, workspaceImages } = messageProjection;
 
     selectedModelId = options.selectedModelId ?? modelRuntime.selectedModelId;
     modelId = continuationModel
@@ -3784,6 +3805,7 @@ export async function runAgentWorkflow(options: Options) {
             },
           }
         : {}),
+      ...(workspaceImages.length ? { workspaceImages } : {}),
       ...(runtime && runtime.skills.length > 0
         ? { skills: runtime.skills }
         : {}),
@@ -3849,7 +3871,8 @@ export async function runAgentWorkflow(options: Options) {
     if (Object.keys(mergedTeamRoleModels).length === 0) {
       delete agentOptions.teamRoleModels;
     }
-    sandboxState = runtime?.workingDirectory ? runtime.sandboxState : undefined;
+    // Startup metadata is not proof that this turn acquired a workspace.
+    // Actual tool demand alone can populate sandboxState below.
 
     const modelMeta =
       typeof agentOptions.model === "object" && agentOptions.model !== null
@@ -4390,6 +4413,13 @@ export async function runAgentWorkflow(options: Options) {
         skipSandboxLifecycle = true;
         sandboxState = undefined;
       }
+      if (
+        !skipSandboxLifecycle &&
+        "resolvedToolSandboxState" in result &&
+        result.resolvedToolSandboxState
+      ) {
+        sandboxState = result.resolvedToolSandboxState;
+      }
       if (!("recoverableStepError" in result && result.recoverableStepError)) {
         pendingAssistantResponse =
           result.responseMessage ?? pendingAssistantResponse;
@@ -4398,12 +4428,6 @@ export async function runAgentWorkflow(options: Options) {
           shouldRefreshDiffCacheForParts(pendingAssistantResponse.parts);
         originalMessagesForStep = [pendingAssistantResponse];
         modelMessages.push(...result.responseMessages);
-        if (
-          "resolvedToolSandboxState" in result &&
-          result.resolvedToolSandboxState
-        ) {
-          sandboxState = result.resolvedToolSandboxState;
-        }
 
         const completedMutationCount = pendingAssistantResponse.parts.filter(
           (part) =>
@@ -6712,6 +6736,7 @@ const runAgentStep = async (
   // try block would be out of scope in the `finally` below, where it
   // needs to be closed regardless of which branch ran.
   let mcpToolSet: Awaited<ReturnType<typeof createMcpToolSet>> | undefined;
+  let lazyStdioTools: import("ai").ToolSet = {};
   let streamWriter: WritableStreamDefaultWriter<UIMessageChunk> | undefined;
   let coalescingWriter:
     | ReturnType<typeof createCoalescingStreamWriter<UIMessageChunk>>
@@ -6974,8 +6999,14 @@ const runAgentStep = async (
     const { createWorkspaceDemandGate, isVerifiedDemandWorkspace } =
       await import("@/lib/sandbox/workspace-demand-gate");
     const prepareWorkspace = createWorkspaceDemandGate({
-      read: async () =>
-        (await import("@/lib/db/sessions")).getSessionById(sessionId),
+      read: async () => {
+        const row = await (
+          await import("@/lib/db/sessions")
+        ).getSessionById(sessionId, { omitCachedDiff: true });
+        if (row && row.userId !== userId)
+          throw new Error("Unauthorized workspace");
+        return row;
+      },
       kick: async () => {
         const { kickSandboxProvisioningWorkflow } =
           await import("@/lib/sandbox/provisioning-kick");
@@ -6987,11 +7018,9 @@ const runAgentStep = async (
         (
           await import("@/lib/db/sandbox-admissions")
         ).getSandboxAdmissionBySessionId({ userId, sessionId }),
-      touch: async () => {
-        await (
-          await import("@/lib/db/sessions")
-        ).updateSession(sessionId, { lastActivityAt: new Date() });
-      },
+      // The DB pointer is not physical evidence. Renew activity only after
+      // the exact passive connection and a fresh admission check below.
+      touch: async () => {},
       sleep: (ms) => delayAbortable(ms, abortController.signal),
       now: () => Date.now(),
       checkCancelled: () => {
@@ -7004,18 +7033,236 @@ const runAgentStep = async (
         workspaceRecoveryBlocked = error.message;
       },
     });
-    const beforeWorkspaceCommand = async () => {
+    const materializedByHandle = new Map<string, Promise<boolean>>();
+    const beforeWorkspaceCommand = async (
+      hooks?: import("@entry-agents/sandbox").SandboxHooks,
+      selectedImage?: WorkspaceImageReference,
+    ) => {
       if (agentOptions.sandboxFreeOnly)
         throw new Error(
           "Sandbox-free run: workspace commands and provisioning are disabled.",
         );
+      const [
+        { getSessionById, getSessionsByUserId },
+        {
+          getSandboxRuntimeHandle,
+          resolveFreeTierSandboxReuse,
+          isReadOnlyReviewSandbox,
+        },
+      ] = await Promise.all([
+        import("@/lib/db/sessions"),
+        import("@/lib/billing/sandbox-limits"),
+      ]);
+      const assertWorkspaceAliasCompatible = async (
+        row: import("@/lib/db/sessions").SessionWithoutCachedDiff | undefined,
+      ) => {
+        if (!row || row.userId !== userId)
+          throw new Error("Unauthorized workspace");
+        const handle = getSandboxRuntimeHandle(row.sandboxState);
+        if (!handle) return;
+        const aliases = (
+          await getSessionsByUserId(userId, { includeAllKinds: true })
+        ).filter(
+          (peer) =>
+            peer.id !== row.id &&
+            getSandboxRuntimeHandle(peer.sandboxState) === handle,
+        );
+        if (!aliases.length) return;
+        if (
+          stepReadOnlyGithub ||
+          isReadOnlyReviewSandbox(row) ||
+          aliases.some(isReadOnlyReviewSandbox)
+        )
+          throw new Error(
+            "Read-only review cannot use a shared workspace. Start a new isolated review.",
+          );
+        // Reuse the established entitlement/compatibility policy. Free and
+        // Sprint legacy unscoped aliases are intentionally compatible; never
+        // invent a new group key or create an alias here. Unsafe mismatches
+        // need the existing idle recovery path, not recency-based mutation.
+        const [{ getUserBillingState }, { isUserAdmin }] = await Promise.all([
+          import("@/lib/billing/credit-ledger"),
+          import("@/lib/db/users"),
+        ]);
+        const [billing, admin] = await Promise.all([
+          getUserBillingState(userId),
+          isUserAdmin(userId),
+        ]);
+        const plan = resolveFreeTierSandboxReuse({
+          currentSessionId: row.id,
+          currentSandboxState: row.sandboxState,
+          currentProjectId: row.projectId,
+          currentRepoOwner: row.repoOwner,
+          currentRepoName: row.repoName,
+          currentBranch: row.branch,
+          requestedProviderType: row.sandboxState!.type,
+          userPlan: billing?.plan,
+          isAdmin: admin,
+          userSessions: aliases,
+        });
+        if (plan.mode === "detach-and-provision-fresh")
+          throw new Error(
+            "This workspace reference is shared with a different checkout. Retry after workspace recovery.",
+          );
+      };
+      const current = await getSessionById(sessionId, { omitCachedDiff: true });
+      if (selectedImage) {
+        const { canStagePrivateWorkspaceImage } =
+          await import("./chat-sandbox-runtime");
+        if (
+          !(await canStagePrivateWorkspaceImage({ userId, sessionId, chatId }))
+        )
+          throw new Error(
+            "This attachment can only be staged in an isolated standalone cloud workspace. Use a vision-capable model to inspect the image.",
+          );
+      }
+      await assertWorkspaceAliasCompatible(current);
       const result = await prepareWorkspace();
+      const admitted = await getSessionById(sessionId, {
+        omitCachedDiff: true,
+      });
+      await assertWorkspaceAliasCompatible(admitted);
+      if (abortController.signal.aborted) throw createAbortError();
+      const { connectSandbox } = await import("@entry-agents/sandbox");
+      const handleFor = (state: SandboxState) =>
+        state.type === "local" && state.rootDir
+          ? `local:${state.rootDir}`
+          : getSandboxRuntimeHandle(state);
+      const expected = handleFor(result.sandboxState);
+      if (
+        !admitted ||
+        !isVerifiedDemandWorkspace(admitted) ||
+        handleFor(admitted.sandboxState) !== expected
+      )
+        throw new Error(
+          "Workspace identity changed; retry from the current workspace.",
+        );
+      // The explicit demand gate alone does not prove a DB-retained machine
+      // physically exists. Obtain only the exact admitted passive connection;
+      // tool provisioning owns any paid restore or creation.
+      const sandbox = await connectSandbox(result.sandboxState, {
+        createIfMissing: false,
+        resume: false,
+        lightweight: true,
+        ...(hooks ? { hooks } : {}),
+      });
+      const observed = sandbox.getState?.();
+      if (
+        !expected ||
+        !observed ||
+        handleFor(observed as SandboxState) !== expected ||
+        (result.sandboxState.type === "boxd" &&
+          (observed as { machineName?: string }).machineName !==
+            result.sandboxState.machineName)
+      )
+        throw new Error(
+          "Workspace identity changed; retry from the current workspace.",
+        );
+      if (abortController.signal.aborted) throw createAbortError();
+      const confirmed = await getSessionById(sessionId, {
+        omitCachedDiff: true,
+      });
+      if (
+        !confirmed ||
+        confirmed.userId !== userId ||
+        !isVerifiedDemandWorkspace(confirmed) ||
+        confirmed.lifecycleVersion !== admitted.lifecycleVersion ||
+        handleFor(confirmed.sandboxState) !== expected
+      )
+        throw new Error(
+          "Workspace identity changed; retry from the current workspace.",
+        );
+      if (result.sandboxState.type === "boxd") {
+        const { touchVerifiedWorkspaceDemand } =
+          await import("@/lib/db/sessions");
+        if (
+          !(await touchVerifiedWorkspaceDemand({
+            sessionId,
+            userId,
+            chatId,
+            workflowRunId,
+            machineId: result.sandboxState.machineId ?? "",
+            machineName: result.sandboxState.machineName ?? "",
+            lifecycleVersion: confirmed.lifecycleVersion,
+          }))
+        )
+          throw new Error(
+            "Workspace ownership changed; retry from the current workspace.",
+          );
+      }
       resolvedToolSandboxState = result.sandboxState;
-      return result;
+      let connectedSandbox = sandbox;
+      if (agentOptions.workspaceImages?.length) {
+        const refs = agentOptions.workspaceImages;
+        if (selectedImage) {
+          const key = expected + ":" + selectedImage.path;
+          let staging = materializedByHandle.get(key);
+          if (!staging) {
+            staging = import("./chat-sandbox-runtime")
+              .then(({ materializeWorkspaceImagesForChat }) =>
+                materializeWorkspaceImagesForChat({
+                  userId,
+                  sessionId,
+                  chatId,
+                  workflowRunId,
+                  sandboxState: result.sandboxState,
+                  sandbox,
+                  references: [selectedImage],
+                  checkCancelled: () => {
+                    if (abortController.signal.aborted)
+                      throw createAbortError();
+                  },
+                }),
+              )
+              .then((out) => out.staged)
+              .catch(() => false);
+            materializedByHandle.set(key, staging);
+          }
+          if (!(await staging))
+            throw new Error(
+              "The selected private attachment could not be staged. Use a vision-capable model or retry in an isolated standalone workspace.",
+            );
+        }
+        const unstaged: WorkspaceImageReference[] = [];
+        for (const ref of refs) {
+          const receipt = materializedByHandle.get(expected + ":" + ref.path);
+          if (!receipt || !(await receipt)) unstaged.push(ref);
+        }
+        if (unstaged.length) {
+          const { restrictUnstagedWorkspaceImages } =
+            await import("./chat-sandbox-runtime");
+          connectedSandbox = restrictUnstagedWorkspaceImages(
+            sandbox,
+            unstaged,
+            () =>
+              import("./chat-sandbox-runtime").then(
+                ({ canStagePrivateWorkspaceImage }) =>
+                  canStagePrivateWorkspaceImage({ userId, sessionId, chatId }),
+              ),
+          );
+        }
+      }
+      if (abortController.signal.aborted) throw createAbortError();
+      const latest = await getSessionById(sessionId, { omitCachedDiff: true });
+      if (
+        !latest ||
+        latest.userId !== userId ||
+        !isVerifiedDemandWorkspace(latest) ||
+        latest.lifecycleVersion !== confirmed.lifecycleVersion ||
+        handleFor(latest.sandboxState) !== expected
+      )
+        throw new Error(
+          "Workspace identity changed; retry from the current workspace.",
+        );
+      return { ...result, connectedSandbox };
     };
     const guardedWorkspaceControl = async <T>(
       action: () => Promise<T>,
     ): Promise<T> => {
+      if (agentOptions.sandboxFreeOnly)
+        throw new Error(
+          "Sandbox-free run: workspace commands and provisioning are disabled.",
+        );
       await prepareWorkspace.checkRetainedControl();
       return action();
     };
@@ -7610,53 +7857,6 @@ const runAgentStep = async (
             ? current.sandboxState
             : null;
         },
-        onSandboxRecovered: async (recoveredSandbox) => {
-          const [{ getSessionById, updateSession }, { isSandboxState }] =
-            await Promise.all([
-              import("@/lib/db/sessions"),
-              import("@/lib/sandbox/utils"),
-            ]);
-          const current = await getSessionById(sessionId);
-          const nextState = recoveredSandbox.getState?.();
-          if (isSandboxState(nextState)) {
-            await updateSession(sessionId, {
-              sandboxState: nextState,
-              lifecycleState: "active",
-              lifecycleError: null,
-            });
-          }
-          if (current) {
-            const [
-              { isR2SnapshotUrl, restoreSandboxWorkspaceFromR2 },
-              { buildWorkspaceArchiveKey, isR2WorkspaceConfigured },
-            ] = await Promise.all([
-              import("@/lib/sandbox/r2-sandbox-io"),
-              import("@/lib/sandbox/r2-workspace"),
-            ]);
-            const candidateSnapshotUrl =
-              current.snapshotUrl && isR2SnapshotUrl(current.snapshotUrl)
-                ? current.snapshotUrl
-                : isR2WorkspaceConfigured()
-                  ? `r2:${buildWorkspaceArchiveKey({
-                      userId: current.userId,
-                      sessionId,
-                      projectId: current.projectId,
-                    })}`
-                  : null;
-            if (candidateSnapshotUrl) {
-              await restoreSandboxWorkspaceFromR2({
-                sandbox: recoveredSandbox,
-                snapshotUrl: candidateSnapshotUrl,
-                expectedUserId: current.userId,
-              }).catch((err) => {
-                console.warn(
-                  `[sandbox-recovery] R2 snapshot restore failed for session ${sessionId}:`,
-                  err,
-                );
-              });
-            }
-          }
-        },
       },
       inboxHooks: {
         checkInbox: async ({ markAsRead = true } = {}) => {
@@ -7870,57 +8070,73 @@ const runAgentStep = async (
           ? [...enabledServers, integrationServer]
           : enabledServers;
         if (combinedServers.length > 0) {
-          let stepMcpSandbox:
-            | Awaited<
-                ReturnType<
-                  typeof import("@entry-agents/sandbox").connectSandbox
-                >
-              >
-            | undefined;
-          if (combinedServers.some((server) => server.transport === "stdio")) {
-            try {
-              const [{ getSessionById }, { connectSandbox }] =
-                await Promise.all([
-                  import("@/lib/db/sessions"),
-                  import("@entry-agents/sandbox"),
-                ]);
-              const currentSession = await getSessionById(sessionId);
-              if (currentSession && isVerifiedDemandWorkspace(currentSession)) {
-                stepMcpSandbox = await connectSandbox(
-                  currentSession.sandboxState,
-                  { createIfMissing: false, resume: false },
-                );
-              }
-            } catch (sandboxErr) {
-              console.warn(
-                `[workflow] Failed to connect sandbox for stdio MCP servers in session ${sessionId}:`,
-                sandboxErr,
-              );
-            }
-          }
-
-          const connectServers = stepMcpSandbox
-            ? combinedServers
-            : combinedServers.filter((server) => server.transport !== "stdio");
-
-          if (connectServers.length < combinedServers.length) {
-            console.info(
-              `[workflow] Deferring stdio MCP server connection until sandbox is active in session ${sessionId}.`,
+          // HTTP/SSE connection discovery remains unchanged. Stdio discovery
+          // starts a workspace process, so expose explicit lazy tools instead
+          // of touching any VM at model-step setup (even DB-active retentions).
+          const connectServers = combinedServers.filter(
+            (server) => server.transport !== "stdio",
+          );
+          const stdioServers = combinedServers.filter(
+            (server) => server.transport === "stdio",
+          );
+          const { createMcpToolSet: loadMcpToolSet } =
+            await import("@entry-agents/agent");
+          if (connectServers.length)
+            mcpToolSet = await loadMcpToolSet(
+              connectServers,
+              stepSecretRedactor ? { secretRedactor: stepSecretRedactor } : {},
             );
+          else mcpToolSet = undefined;
+          if (stdioServers.length && !agentOptions.sandboxFreeOnly) {
+            const { createLazyStdioTools } =
+              await import("@/lib/mcp/lazy-stdio-tools");
+            lazyStdioTools = createLazyStdioTools({
+              servers: stdioServers,
+              redact: (value) => stepSecretRedactor?.redact(value) ?? value,
+              connect: async (server) => {
+                const { connectedSandbox } = await beforeWorkspaceCommand({
+                  onCommandStart:
+                    fullAgentOptions.sandboxLifecycleHooks?.onCommandStart,
+                  onCommandEnd:
+                    fullAgentOptions.sandboxLifecycleHooks?.onCommandEnd,
+                });
+                const result = await loadMcpToolSet([server], {
+                  sandbox: connectedSandbox,
+                  ...(stepSecretRedactor
+                    ? { secretRedactor: stepSecretRedactor }
+                    : {}),
+                });
+                const match = rawEnabledServers.find(
+                  (config) => config.name === server.name,
+                );
+                if (match) {
+                  const failure = result.failures[0];
+                  const { shouldRecordMcpConnectionSuccess } =
+                    await import("@/lib/mcp/connection-cooldown");
+                  if (
+                    failure ||
+                    shouldRecordMcpConnectionSuccess(
+                      stepNumber,
+                      match.lastConnectionError,
+                    )
+                  )
+                    await recordMcpServerConnectionResult(
+                      match.id,
+                      failure?.error ?? null,
+                      result.toolsByServer?.[server.name]?.map((item) => ({
+                        name: item.name,
+                        ...(item.description
+                          ? { description: item.description }
+                          : {}),
+                      })),
+                      match.configUpdatedAt,
+                    ).catch(() => {});
+                }
+                return result;
+              },
+            });
           }
 
-          if (connectServers.length > 0) {
-            const { createMcpToolSet: loadMcpToolSet } =
-              await import("@entry-agents/agent");
-            mcpToolSet = await loadMcpToolSet(connectServers, {
-              ...(stepMcpSandbox ? { sandbox: stepMcpSandbox } : {}),
-              ...(stepSecretRedactor
-                ? { secretRedactor: stepSecretRedactor }
-                : {}),
-            });
-          } else {
-            mcpToolSet = undefined;
-          }
           if (mcpToolSet && mcpToolSet.failures.length > 0) {
             console.warn(
               `[workflow] ${mcpToolSet.failures.length} MCP server(s) failed to connect for user ${userId}:`,
@@ -8005,9 +8221,44 @@ const runAgentStep = async (
       }
     }
 
+    let imageStageTools: import("ai").ToolSet = {};
+    if (
+      agentOptions.workspaceImages?.length &&
+      !agentOptions.sandboxFreeOnly &&
+      !stepReadOnlyGithub
+    ) {
+      const [{ tool }, { z }] = await Promise.all([
+        import("ai"),
+        import("zod"),
+      ]);
+      imageStageTools = {
+        workspace_image_stage: tool({
+          description:
+            "Stage one exact private attachment reference from this chat into an isolated workspace only when the task needs its file bytes. Use the reference printed in the chat. Do not stage unrelated attachments merely to inspect the conversation.",
+          inputSchema: z.object({ path: z.string().min(1).max(256) }),
+          needsApproval: (_input, context) =>
+            ((
+              context.experimental_context as
+                | { permissionMode?: string }
+                | undefined
+            )?.permissionMode ?? "ask") === "ask",
+          execute: async ({ path }) => {
+            const reference = agentOptions.workspaceImages?.find(
+              (ref) => ref.path === path,
+            );
+            if (!reference)
+              throw new Error("Unknown attachment reference in this chat.");
+            await beforeWorkspaceCommand(undefined, reference);
+            return { path: reference.path, staged: true };
+          },
+        }),
+      };
+    }
     const mergedExtraTools: import("ai").ToolSet = {
       ...mcpToolSet?.tools,
+      ...lazyStdioTools,
       ...composioMetaTools,
+      ...imageStageTools,
     };
     if (Object.keys(mergedExtraTools).length > 0) {
       fullAgentOptions.extraTools = mergedExtraTools;
@@ -9623,6 +9874,7 @@ const runAgentStep = async (
         stepWasAborted: false,
         checkpointPersisted: shouldPersistErrorCheckpoint,
         recoverableStepError: recoverableErrorText,
+        ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         recoveryAction: "sanitize" as const,
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
@@ -10121,6 +10373,7 @@ const runAgentStep = async (
             ? "No output generated by provider"
             : errorWithStepTiming.message,
         ...(recoveryAction ? { recoveryAction } : {}),
+        ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,

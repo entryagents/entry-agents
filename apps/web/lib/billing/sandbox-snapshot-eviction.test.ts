@@ -362,7 +362,7 @@ describe("100-scenario sandbox snapshot, eviction, reuse & concurrency matrix", 
         if (activeRunCount >= maxPerSandbox) {
           expect(decision.allowed).toBe(false);
           if (!decision.allowed) {
-            expect(decision.code).toBe("PER_SANDBOX_CONCURRENCY_REACHED");
+            expect(decision.code).toBe("CHAT_RUN_CONCURRENCY_REACHED");
           }
         } else {
           expect(decision.allowed).toBe(true);

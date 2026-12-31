@@ -128,7 +128,7 @@ async function resolveSandboxForOperation(
   // retry bookkeeping from the model.
   const commandGate: SandboxCommandGateResult | undefined =
     context?.sandboxLifecycleHooks
-      ? await context.sandboxLifecycleHooks.beforeCommand()
+      ? await context.sandboxLifecycleHooks.beforeCommand(hooks)
       : context?.sandbox
         ? { sandboxState: context.sandbox.state }
         : undefined;
@@ -143,10 +143,14 @@ async function resolveSandboxForOperation(
     throw new Error(workspacePendingError(toolName));
   }
 
-  const sandbox = await connectSandbox(
-    commandGate.sandboxState,
-    hooks ? { hooks, createIfMissing: false, resume: false } : undefined,
-  );
+  const sandbox =
+    commandGate.connectedSandbox ??
+    (await connectSandbox(
+      commandGate.sandboxState,
+      hooks
+        ? { hooks, createIfMissing: false, resume: false, lightweight: true }
+        : undefined,
+    ));
 
   const prevId =
     "machineId" in commandGate.sandboxState
