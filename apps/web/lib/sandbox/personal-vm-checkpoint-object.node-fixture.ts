@@ -94,6 +94,7 @@ test(
         | "wrong-digest"
         | "short-body"
         | "short-chunked"
+        | "unframed-exact"
         | "chunked-excess"
         | "held"
         | "chunked-exact";
@@ -149,6 +150,7 @@ test(
           mode !== "chunked-excess" &&
           mode !== "chunked-exact" &&
           mode !== "short-chunked" &&
+          mode !== "unframed-exact" &&
           mode !== "held"
         ) {
           headers["content-length"] =
@@ -164,6 +166,11 @@ test(
           response.on("close", () => clearTimeout(timer));
         } else if (mode === "short-chunked") {
           response.end(object.bytes.subarray(0, 5));
+        } else if (mode === "unframed-exact") {
+          response.flushHeaders();
+          response.write(object.bytes);
+          const timer = setTimeout(() => response.destroy(), 20);
+          response.on("close", () => clearTimeout(timer));
         } else if (mode === "chunked-excess") {
           hold(response);
           response.write(object.bytes);
@@ -280,6 +287,7 @@ test(
         "wrong-digest",
         "short-body",
         "short-chunked",
+        "unframed-exact",
         "chunked-excess",
       ];
       for (const rejected of rejectedModes) {
