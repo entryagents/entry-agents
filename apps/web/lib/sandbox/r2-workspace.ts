@@ -644,7 +644,9 @@ export async function r2VerifyObjectDigestBoundedTransport(
           response.on("end", () => {
             if (settled) return;
             finish(
-              bytes === expectedBytes && hash.digest("hex") === expectedSha256,
+              response.complete &&
+                bytes === expectedBytes &&
+                hash.digest("hex") === expectedSha256,
             );
           });
         },
