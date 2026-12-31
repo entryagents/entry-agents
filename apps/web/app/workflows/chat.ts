@@ -19,6 +19,10 @@ import {
   estimatedHistoryTokens,
   restoreCheckpointHistory,
   selectContinuationAssistant,
+  selectPersistedContinuationOrigin,
+  isPersistedAssistantCompactionNotice,
+  matchesContinuationOriginPolicy,
+  type ContinuationOriginPolicy,
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
 import {
@@ -283,6 +287,9 @@ type Options = {
   startupPreflightOrdering?: "owner-first-v1";
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
+  /** Server-owned exact original user identity carried across segment handoffs. */
+  continuationOriginUserId?: string;
+  continuationOriginPolicy?: ContinuationOriginPolicy;
   segmentHandoffIntentId?: string;
   continuationModelProjection?: ContinuationModelProjection;
   turnStartedAt?: number;
@@ -1562,6 +1569,25 @@ function hasGuidedFrontendWorkflowTrigger(
   return extractPlainText(message.parts)
     .toLowerCase()
     .includes(GUIDED_FRONTEND_WORKFLOW_TRIGGER_PHRASE);
+}
+
+function classifyContinuationOriginPolicy(
+  user: WebAgentUIMessage,
+  guidedMessage: WebAgentUIMessage | undefined = user,
+): ContinuationOriginPolicy {
+  const text =
+    user.parts
+      ?.filter(
+        (p): p is { type: "text"; text: string } =>
+          p.type === "text" && typeof p.text === "string",
+      )
+      .map((p) => p.text)
+      .join("\n") ?? "";
+  return {
+    version: 1,
+    planMode: /^\/plan(?:-mode)?(?:\s|$)/i.test(text.trimStart()),
+    guidedTrigger: hasGuidedFrontendWorkflowTrigger(guidedMessage),
+  };
 }
 
 function getSetupErrorMessage(error: unknown, isRepeatFailure = false): string {
@@ -3199,7 +3225,55 @@ export async function runAgentWorkflow(options: Options) {
       ? await loadContinuationMessagesStep(options.chatId)
       : options.messages;
 
-  const effectiveMessages = effectiveCompactionHistory(resolvedMessages);
+  const isPersistedContinuation =
+    options.isContinuationSegment && options.messages.length === 0;
+  const continuationOrigin = isPersistedContinuation
+    ? selectPersistedContinuationOrigin(
+        resolvedMessages,
+        options.assistantId,
+        options.continuationOriginUserId,
+      )
+    : undefined;
+  const observedOriginPolicy = continuationOrigin
+    ? classifyContinuationOriginPolicy(continuationOrigin)
+    : undefined;
+  const originPolicyConfirmed =
+    observedOriginPolicy !== undefined &&
+    (options.continuationOriginUserId === undefined &&
+    options.continuationOriginPolicy === undefined
+      ? // Old unmarked handoffs cannot attest Build permission. Only the
+        // read-only Plan policy is safe to retain from direct adjacency.
+        observedOriginPolicy.planMode === true
+      : typeof options.continuationOriginUserId === "string" &&
+        matchesContinuationOriginPolicy(
+          observedOriginPolicy,
+          options.continuationOriginPolicy,
+        ));
+  if (
+    isPersistedContinuation &&
+    (!continuationOrigin || !originPolicyConfirmed)
+  ) {
+    // No authenticated original user turn: stop before claim/preflight so
+    // no model or sandbox action proceeds under a guessed write policy.
+    // The predecessor may already have transferred this exact stream slot.
+    // Clear only this child's ownership and billing lease, never a successor.
+    await Promise.allSettled([
+      clearActiveStream(options.chatId, workflowRunId),
+      releaseUserBillingTurnStep(options.userId, workflowRunId),
+      closeStream(writable),
+    ]);
+    throw new Error("Continuation turn origin could not be confirmed");
+  }
+  // An admitted continuation still owns only its active assistant's turn.
+  // A later queued user row must not enter its model projection or policy.
+  const effectiveMessages = isPersistedContinuation
+    ? resolvedMessages
+        .slice(
+          0,
+          resolvedMessages.findIndex((m) => m.id === options.assistantId) + 1,
+        )
+        .filter((m) => !isPersistedAssistantCompactionNotice(m))
+    : effectiveCompactionHistory(resolvedMessages);
   const latestMessage = selectContinuationAssistant(
     effectiveMessages,
     options.isContinuationSegment ? options.assistantId : undefined,
@@ -3799,23 +3873,17 @@ export async function runAgentWorkflow(options: Options) {
     // user with the preference disabled can still opt in per-turn, but
     // there's no way to accidentally disable someone else's standing
     // preference via message text.
-    const guidedFrontendWorkflow =
-      modelRuntime.guidedFrontendWorkflowEnabled ||
-      hasGuidedFrontendWorkflowTrigger(latestMessage);
     const latestUserMessage =
+      continuationOrigin ??
       [...options.messages].toReversed().find((m) => m.role === "user") ??
       latestMessage;
-    const latestUserText =
-      latestUserMessage?.parts
-        ?.filter(
-          (p): p is { type: "text"; text: string } =>
-            p.type === "text" && typeof p.text === "string",
-        )
-        .map((p) => p.text)
-        .join("\n") ?? "";
-    const planMode = /^\/plan(?:-mode)?(?:\s|$)/i.test(
-      latestUserText.trimStart(),
+    const originPolicy = classifyContinuationOriginPolicy(
+      latestUserMessage,
+      continuationOrigin ?? latestMessage,
     );
+    const guidedFrontendWorkflow =
+      modelRuntime.guidedFrontendWorkflowEnabled || originPolicy.guidedTrigger;
+    const planMode = originPolicy.planMode;
     const mergedTeamRoleModels = {
       ...modelRuntime.agentOptions.teamRoleModels,
       ...options.agentOptions?.teamRoleModels,
@@ -4043,6 +4111,12 @@ export async function runAgentWorkflow(options: Options) {
             currentWorkflowRunId: workflowRunId,
             modelCreditTariff: modelRuntime.modelCreditTariff,
             billedTurnSpendMicros,
+            ...(latestUserMessage?.role === "user"
+              ? {
+                  continuationOriginUserId: latestUserMessage.id,
+                  continuationOriginPolicy: originPolicy,
+                }
+              : {}),
             assistantId,
             pendingAssistantResponse: {
               ...pendingAssistantResponse,
@@ -5193,6 +5267,12 @@ export async function runAgentWorkflow(options: Options) {
           currentWorkflowRunId: workflowRunId,
           modelCreditTariff: modelRuntime.modelCreditTariff,
           billedTurnSpendMicros,
+          ...(latestUserMessage?.role === "user"
+            ? {
+                continuationOriginUserId: latestUserMessage.id,
+                continuationOriginPolicy: originPolicy,
+              }
+            : {}),
           assistantId,
           pendingAssistantResponse: {
             ...pendingAssistantResponse,
