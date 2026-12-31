@@ -6,6 +6,10 @@ import {
 } from "ai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { gatewayCacheUsageMetadataExtractor } from "./gateway-cache-metadata";
+import {
+  convertGatewayChatUsage,
+  gatewayChatUsageReceiptMiddleware,
+} from "./gateway-chat-usage";
 import { nativeResponsesCacheReceiptMiddleware } from "./native-responses-cache";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -454,9 +458,13 @@ export function sharedProvider(
       headers: attributionHeaders,
       includeUsage: true,
       metadataExtractor: gatewayCacheUsageMetadataExtractor,
+      convertUsage: convertGatewayChatUsage,
     });
 
-    model = openCodeZen.chatModel(modelId);
+    model = wrapLanguageModel({
+      model: openCodeZen.chatModel(modelId),
+      middleware: gatewayChatUsageReceiptMiddleware,
+    });
   }
 
   const providerOptions = getProviderOptionsForModel(
