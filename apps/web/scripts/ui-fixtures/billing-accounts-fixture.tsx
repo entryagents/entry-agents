@@ -239,9 +239,7 @@ window.fetch = Object.assign(
         now.getUTCMonth() - (monthlyStatus === "wrong-period" ? 1 : 0);
       return Response.json({
         userId: quoteAccount,
-        start: new Date(
-          Date.UTC(now.getUTCFullYear(), month, 1),
-        ).toISOString(),
+        start: new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString(),
         end: new Date(
           Date.UTC(now.getUTCFullYear(), month + 1, 1),
         ).toISOString(),
