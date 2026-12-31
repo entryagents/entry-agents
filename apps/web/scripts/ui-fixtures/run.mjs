@@ -124,7 +124,17 @@ async function startServer() {
 async function runCase(origin, surface, viewport, theme, state, check) {
   const name = `${surface}-${viewport.name}-${theme}-${state}`;
   if (match && !name.includes(match)) return;
-  const page = await createPage(browser, origin, viewport);
+  const syntheticImages =
+    state === "web-search-image-mode"
+      ? {
+          "https://images.example.com/a.png":
+            "iVBORw0KGgoAAAANSUhEUgAAAUAAAAC0CAIAAABqhmJGAAAERklEQVR4nO3TAQmAAADEQJsYwiBmMYGVjGiKZzAGF2E7zvuN2PdcETvwwjKFF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZeoH4MWfVA6jPSkAAAAASUVORK5CYII=",
+          "https://images.example.com/b.png":
+            "iVBORw0KGgoAAAANSUhEUgAAAUAAAAC0CAIAAABqhmJGAAAERklEQVR4nO3TAQmAAADEQJsYwiBmMYGVjGiKZzAGF2E7zvuN2PdcETvwwjKFF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZaqB5fDCMtXAcnhhmWpgObywTDWwHF5YphpYDi8sUw0shxeWqQaWwwvLVAPL4YVlqoHl8MIy1cByeGGZamA5vLBMNbAcXlimGlgOLyxTDSyHF5apBpbDC8tUA8vhhWWqgeXwwjLVwHJ4YZlqYDm8sEw1sBxeWKYaWA4vLFMNLIcXlqkGlsMLy1QDy+GFZeoH4MWfVA6jPSkAAAAASUVORK5CYII=",
+          "https://images.example.com/c.png": null,
+        }
+      : {};
+  const page = await createPage(browser, origin, viewport, syntheticImages);
   let error;
   try {
     const query = new URLSearchParams({
@@ -1733,6 +1743,60 @@ async function managedParityCheck(page, viewport, theme, state, name) {
   }
   await capture(page, name);
   return snap;
+}
+
+async function webSearchImageCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Load previews')",
+  );
+  assert.equal(
+    page.syntheticImageRequests.length,
+    0,
+    "historical image results must not automatically contact publishers",
+  );
+  await page.evaluate(
+    "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Load previews').click()",
+  );
+  await page.wait(
+    "document.querySelector('img[alt=\"Synthetic A\"]')?.naturalWidth===320 && document.querySelector('img[alt=\"Synthetic B\"]')?.naturalWidth===320",
+  );
+  await page.wait(
+    "document.querySelector('[aria-label=\"Web image results\"]')?.textContent.includes('Preview unavailable')",
+  );
+  const metrics = await page.evaluate(
+    `(()=>{const g=document.querySelector('[aria-label="Web image results"]'),a=g.children[0].getBoundingClientRect(),b=g.children[1].getBoundingClientRect();return {twoColumns:a.top===b.top&&b.left>a.left,imgs:[...g.querySelectorAll('img')].map(i=>({src:i.getAttribute('src'),fit:getComputedStyle(i).objectFit,referrer:i.referrerPolicy,cors:i.crossOrigin,loading:i.loading})),links:[...g.querySelectorAll('a')].map(a=>a.getAttribute('href')),fallback:g.textContent.includes('Preview unavailable'),overflow:document.documentElement.scrollWidth>innerWidth,answer:document.body.textContent.includes('Here are the source images.')}})()`,
+  );
+  assert.equal(metrics.twoColumns, true);
+  assert.equal(metrics.imgs.length, 2);
+  assert.ok(
+    metrics.imgs.every(
+      (i) =>
+        i.src.startsWith("https://images.example.com/") &&
+        i.fit === "contain" &&
+        i.referrer === "no-referrer" &&
+        i.cors === "anonymous" &&
+        i.loading === "lazy",
+    ),
+  );
+  assert.deepEqual(metrics.links, [
+    "https://publisher.example.com/page-a",
+    "https://publisher.example.com/page-b",
+    "https://publisher.example.com/page-c",
+  ]);
+  assert.equal(metrics.fallback, true);
+  assert.equal(metrics.overflow, false);
+  assert.equal(metrics.answer, true);
+  assert.equal(page.syntheticImageRequests.length, 3);
+  assert.ok(
+    page.syntheticImageRequests.every(
+      (r) =>
+        !Object.keys(r.headers).some((k) =>
+          ["referer", "cookie", "authorization"].includes(k.toLowerCase()),
+        ),
+    ),
+  );
+  await capture(page, name);
+  return metrics;
 }
 
 async function transcriptCheck(page, viewport, theme, state, name) {
@@ -5354,6 +5418,16 @@ try {
           state,
           managedParityCheck,
         );
+  for (const viewport of [viewports[0], viewports[2]])
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "transcript",
+        viewport,
+        theme,
+        "web-search-image-mode",
+        webSearchImageCheck,
+      );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"]) {
       for (const state of [
