@@ -18,6 +18,10 @@ import {
   resolveWorkspaceRecoveryNotice,
   type WorkspaceRecoveryReportKind,
 } from "./workspace-recovery-policy";
+import {
+  WORKSPACE_CAPACITY_FOLLOW_UP,
+  WORKSPACE_CAPACITY_TITLE,
+} from "@/components/sandbox/workspace-admission-presentation";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
@@ -714,8 +718,8 @@ export function resolveTurnStopNotice(
     }
     case "SANDBOX_CAPACITY_UNAVAILABLE":
       return expected({
-        text: "Workspace capacity unavailable",
-        detail: "Retry when capacity is available.",
+        text: WORKSPACE_CAPACITY_TITLE,
+        detail: WORKSPACE_CAPACITY_FOLLOW_UP,
       });
     case "WORKSPACE_RECOVERY_REQUIRED":
       return expected(resolveWorkspaceRecoveryNotice(source));

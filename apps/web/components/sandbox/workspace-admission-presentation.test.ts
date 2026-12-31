@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  hasCurrentWorkspaceCapacityStop,
   resolveChatWorkspaceActivity,
   resolveChatWorkspaceAdmissionPresentation,
 } from "./workspace-admission-presentation";
@@ -77,5 +78,72 @@ describe("workspace admission placement", () => {
       startingInTranscript: false,
       showAdmissionNotice: true,
     });
+  });
+});
+
+describe("current workspace capacity stop", () => {
+  const capacityStop = {
+    latestMessage: {
+      role: "assistant" as const,
+      metadata: { turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE" as const },
+    },
+    hasSandbox: false,
+    isBusy: false,
+    hasAdmission: false,
+    lifecycle: {
+      isCreatingSandbox: false,
+      isRestoringSnapshot: false,
+      isReconnectingSandbox: false,
+      isServerRestoring: false,
+      isHibernatingUi: false,
+      isServerMigrating: false,
+      isCompacting: false,
+      isReconnecting: false,
+      hasRestoreError: false,
+      hasSandboxCreateError: false,
+      hasQueuedWork: false,
+    },
+  };
+
+  test("explains an inactive workspace from the latest assistant receipt", () => {
+    expect(hasCurrentWorkspaceCapacityStop(capacityStop)).toBe(true);
+  });
+
+  test.each([
+    { hasSandbox: true },
+    { isBusy: true },
+    { hasAdmission: true },
+    { latestMessage: undefined },
+    { latestMessage: { role: "user" as const } },
+    {
+      latestMessage: {
+        role: "assistant" as const,
+        metadata: { turnError: "Workspace capacity unavailable" },
+      },
+    },
+  ])("does not display a stale or inferred capacity stop: %p", (change) => {
+    expect(
+      hasCurrentWorkspaceCapacityStop({ ...capacityStop, ...change }),
+    ).toBe(false);
+  });
+  test.each([
+    "isCreatingSandbox",
+    "isRestoringSnapshot",
+    "isReconnectingSandbox",
+    "isServerRestoring",
+    "isHibernatingUi",
+    "isServerMigrating",
+    "isCompacting",
+    "isReconnecting",
+    "hasRestoreError",
+    "hasSandboxCreateError",
+    "hasQueuedWork",
+  ] as const)("hides an old capacity stop during %s", (blocker) => {
+    expect(
+      hasCurrentWorkspaceCapacityStop({
+        ...capacityStop,
+        lifecycle: { ...capacityStop.lifecycle, [blocker]: true },
+      }),
+    ).toBe(false);
   });
 });

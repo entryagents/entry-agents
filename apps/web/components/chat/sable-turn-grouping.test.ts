@@ -536,7 +536,7 @@ describe("shared stop-notice presentation", () => {
     );
     expect(notice).toMatchObject({
       text: "Workspace capacity unavailable",
-      detail: "Retry when capacity is available.",
+      detail: "Send a follow-up when capacity is available.",
       isHardError: false,
     });
     expect(notice?.syntheticPartIndex).toBeUndefined();
