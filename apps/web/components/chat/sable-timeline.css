@@ -1189,3 +1189,44 @@
     opacity: 0.6;
   }
 }
+
+/* Full-width web chat only (the parent omits the container when a workspace
+ * is open). Every workspace split and mobile keep their
+ * existing rhythm and controls. Reading and composition share the same axis. */
+.entry-chat-reading {
+  container: entry-chat-reading / inline-size;
+}
+
+@container entry-chat-reading (min-width: 900px) {
+  .entry-chat-reading-scroll {
+    padding-inline: 16px;
+    scrollbar-gutter: stable both-edges;
+  }
+  .entry-chat-reading-column,
+  .entry-chat-reading-composer {
+    max-width: 48rem;
+  }
+  .entry-chat-reading-column {
+    padding-inline: 0;
+    padding-block: 24px;
+  }
+  .entry-chat-reading-input {
+    padding-bottom: 16px;
+  }
+  .entry-chat-message-feed {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .entry-chat-message-feed > :not(:last-child) {
+    margin-block: 0;
+  }
+  .entry-chat-user-row {
+    padding-block: 2px;
+  }
+  .entry-chat-response-footer {
+    border-top-width: 0;
+    padding-top: 2px;
+    margin-top: 6px;
+  }
+}
