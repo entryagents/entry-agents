@@ -1,3 +1,4 @@
+import { publicImagePageUrl, publicImageSourceUrl } from "../web-image-results";
 import { tool } from "ai";
 import { z } from "zod";
 import {
@@ -41,6 +42,12 @@ export const searchInputSchema = z
         "Single search query alias if not passing queries[] (normalized into queries[]).",
       ),
     objective: searchObjectiveField,
+    mode: z
+      .literal("images")
+      .optional()
+      .describe(
+        "Set images only when the user specifically asks to find or see real web images. Omit for ordinary text search.",
+      ),
   })
   .refine(
     (value) =>
@@ -80,6 +87,16 @@ const searchOutputSchema = z.union([
   z.object({
     success: z.literal(true),
     results: z.array(searchResultSchema),
+    images: z
+      .array(
+        z.object({
+          imageUrl: z.string(),
+          sourcePageUrl: z.string(),
+          sourceTitle: z.string(),
+          alt: z.string().optional(),
+        }),
+      )
+      .optional(),
   }),
   z.object({
     success: z.literal(false),
@@ -94,11 +111,52 @@ USAGE:
 - Search public information only; never include credentials, private repository contents or personal data.
 - Use for anything needing current information, a documentation page, or research outside your training data.
 - Provide 1-3 concise search queries (3-6 words each) and, ideally, an objective describing what you're trying to find.
-- Returns up to ${MAX_RESULTS} ranked results with short excerpts -- read a result's full page with web_fetch or agent-browser if the excerpt isn't enough.`,
+- Returns up to ${MAX_RESULTS} ranked results with short excerpts -- read a result's full page with web_fetch or agent-browser if the excerpt isn't enough.
+- When the user asks to see real web images, set mode: "images". Source-attributed image results appear in the chat gallery; do not re-embed image URLs as Markdown or replace missing images with generated ones. If no images are returned, explain that and give relevant source links.`,
   inputSchema: searchInputSchema,
   outputSchema: searchOutputSchema,
+  toModelOutput: ({ output }) => {
+    if (output.success && Array.isArray(output.images)) {
+      // The UI tool receipt owns publisher image URLs and opt-in loading.
+      // Keep them out of model context to avoid accidental Markdown re-embedding.
+      const withoutUrl = (value: string | null) =>
+        value && /https?:\/\//i.test(value) ? null : value;
+      const imageAliases = new Set(
+        output.images.map(({ imageUrl }) => publicImageSourceUrl(imageUrl)),
+      );
+      const isSourcePage = (value: string) => {
+        const page = publicImagePageUrl(value);
+        return Boolean(page && !imageAliases.has(page));
+      };
+      const images = output.images.filter(({ sourcePageUrl }) =>
+        isSourcePage(sourcePageUrl),
+      );
+      return {
+        type: "json" as const,
+        value: {
+          success: true,
+          results: output.results
+            .filter(({ url }) => isSourcePage(url))
+            .map(({ url, title, publish_date }) => ({
+              url,
+              title: withoutUrl(title),
+              publish_date: withoutUrl(publish_date),
+            })),
+          images: images.map(({ sourcePageUrl, sourceTitle, alt }) => ({
+            sourcePageUrl,
+            sourceTitle:
+              withoutUrl(sourceTitle) ?? new URL(sourcePageUrl).hostname,
+            ...(alt && withoutUrl(alt) ? { alt } : {}),
+          })),
+          imageCount: images.length,
+        },
+      };
+    }
+    // The previous AI SDK default for JSON result objects is identical.
+    return { type: "json" as const, value: output };
+  },
   execute: async (
-    { queries, query, objective },
+    { queries, query, objective, mode },
     { abortSignal, experimental_context },
   ) => {
     const normalizedQueries = normalizeWebSearchQueries({ queries, query });
@@ -114,7 +172,7 @@ USAGE:
         : {}
     ) as { secrets?: RuntimeSecret[]; secretRedactor?: SecretRedactor };
     return executeWebSearch(
-      { queries: normalizedQueries, objective },
+      { queries: normalizedQueries, objective, mode },
       readWebSearchConfig(process.env),
       abortSignal,
       fetch,

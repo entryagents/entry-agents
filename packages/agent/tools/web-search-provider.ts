@@ -1,3 +1,7 @@
+import {
+  parseExaImageResults,
+  type WebImageResult,
+} from "../web-image-results";
 import type { SecretRedactor } from "../lib/secret-redactor";
 import { discardWebBody, readBoundedWebBody } from "./web-fetch-safety";
 
@@ -45,7 +49,7 @@ export const MAX_RESULTS = 8;
 
 type Route = "parallel" | "exa-lite" | "exa-auto";
 type Policy = Route | "dynamic";
-type SearchInput = { queries: string[]; objective?: string };
+type SearchInput = { queries: string[]; objective?: string; mode?: "images" };
 type SearchConfig = {
   policy: Policy;
   maxCostMicroUsd: number;
@@ -61,7 +65,7 @@ type SearchResult = {
 };
 type SearchFetch = (url: string, options: RequestInit) => Promise<Response>;
 type SearchOutput =
-  | { success: true; results: SearchResult[] }
+  | { success: true; results: SearchResult[]; images?: WebImageResult[] }
   | { success: false; error: string };
 
 // Public list prices, not a credit balance or invoice. Charge the *attempt* to
@@ -112,6 +116,14 @@ export function planWebSearch(
 ): Route[] {
   const affordable = (route: Route) =>
     supportsRoute(route, config) && ROUTE_COST[route] <= config.maxCostMicroUsd;
+  if (input.mode === "images") {
+    // Explicit image searches use one documented Exa Auto request. Never
+    // upgrade a Lite-only policy or fall back to text search silently.
+    return (config.policy === "exa-auto" || config.policy === "dynamic") &&
+      affordable("exa-auto")
+      ? ["exa-auto"]
+      : [];
+  }
   if (config.policy === "parallel") {
     return affordable("parallel") ? ["parallel"] : [];
   }
@@ -256,7 +268,10 @@ function requestBody(route: Route, input: SearchInput) {
     ...(objective ? { objective } : {}),
     type: route === "exa-lite" ? "lite" : "auto",
     numResults: MAX_RESULTS,
-    contents: { highlights: true },
+    contents:
+      input.mode === "images"
+        ? { highlights: true, extras: { imageLinks: 3, richImageLinks: 3 } }
+        : { highlights: true },
   };
 }
 
@@ -290,7 +305,9 @@ export async function executeWebSearch(
     return {
       success: false,
       error:
-        "Web search is not configured or its search budget is unavailable.",
+        input.mode === "images"
+          ? "Web image search requires Exa Auto access and an available search budget."
+          : "Web search is not configured or its search budget is unavailable.",
     };
   }
 
@@ -343,14 +360,21 @@ export async function executeWebSearch(
         lastError = "Search response exceeded its size limit.";
         continue;
       }
-      const results = normalizeResults(JSON.parse(rawText), route, sensitive);
+      const payload = JSON.parse(rawText);
+      const results = normalizeResults(payload, route, sensitive);
       if (signal.aborted) break;
       if (results === null) {
         lastError = "Search returned an invalid response.";
         continue;
       }
       if (results.length > 0 || route === routes.at(-1)) {
-        return { success: true, results };
+        return {
+          success: true,
+          results,
+          ...(input.mode === "images"
+            ? { images: parseExaImageResults(payload, sensitive) }
+            : {}),
+        };
       }
       // Empty valid results: try the alternative once, within the same budget.
       lastError = "Search returned no results.";

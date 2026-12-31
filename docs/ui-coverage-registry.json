@@ -29,9 +29,9 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 357,
+    "componentFiles": 358,
     "modalHosts": 72,
-    "renderers": 23,
+    "renderers": 24,
     "railTabs": 8
   },
   "routeGroups": [
@@ -711,6 +711,7 @@
         "components/tool-call/renderers/team-board-renderer.tsx",
         "components/tool-call/renderers/todo-renderer.tsx",
         "components/tool-call/renderers/visualize-tool-renderer.tsx",
+        "components/tool-call/renderers/web-image-gallery.tsx",
         "components/tool-call/renderers/write-renderer.tsx"
       ]
     },
@@ -1471,6 +1472,7 @@
         "components/tool-call/renderers/team-board-renderer.tsx",
         "components/tool-call/renderers/todo-renderer.tsx",
         "components/tool-call/renderers/visualize-tool-renderer.tsx",
+        "components/tool-call/renderers/web-image-gallery.tsx",
         "components/tool-call/renderers/write-renderer.tsx"
       ]
     },

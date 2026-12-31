@@ -12,6 +12,7 @@
     "./cache-usage": "./cache-usage.ts",
     "./cache-write-lifetimes": "./cache-write-lifetimes.ts",
     "./gateway-protocol": "./gateway-protocol.ts",
+    "./web-image-results": "./web-image-results.ts",
     "./plugins/schema": "./plugins/types.ts",
     "./tool-message-pairing": "./context-management/tool-message-pairing.ts",
     "./telemetry/speed-tracker": "./telemetry/speed-tracker.ts"

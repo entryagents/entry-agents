@@ -1,3 +1,4 @@
+import { parseExaImageResults } from "@entry-agents/agent/web-image-results";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
 import { SessionRow } from "@/components/sidebar/session-row";
@@ -64,6 +65,65 @@ const reasoning = Array.from(
   (_, i) => `Reasoning fixture line ${i}: inspect evidence before deciding.`,
 ).join("\n");
 function messages(state: string): WebAgentUIMessage[] {
+  if (state === "web-search-image-mode") {
+    const raw = {
+      results: [
+        {
+          url: "https://publisher.example.com/page-a",
+          title: "Source A",
+          extras: {
+            richImageLinks: [
+              { url: "https://images.example.com/a.png", alt: "Synthetic A" },
+            ],
+          },
+        },
+        {
+          url: "https://publisher.example.com/page-b",
+          title: "Source B",
+          extras: {
+            richImageLinks: [
+              { url: "https://images.example.com/b.png", alt: "Synthetic B" },
+            ],
+          },
+        },
+        {
+          url: "https://publisher.example.com/page-c",
+          title: "Source C",
+          extras: { imageLinks: ["https://images.example.com/c.png"] },
+        },
+      ],
+    };
+    return [
+      {
+        id: "user",
+        role: "user",
+        parts: [{ type: "text", text: "Find web images" }],
+      },
+      {
+        id: "assistant",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-web_search",
+            toolCallId: "image-search",
+            state: "output-available",
+            input: { query: "Fixture images", mode: "images" },
+            output: {
+              success: true,
+              results: raw.results.map((r) => ({
+                url: r.url,
+                title: r.title,
+                excerpts: [],
+                publish_date: null,
+              })),
+              images: parseExaImageResults(raw, () => false),
+            },
+          },
+          { type: "text", text: "Here are the source images." },
+        ],
+      } as WebAgentUIMessage,
+    ];
+  }
   return [
     { id: "user", role: "user", parts: [{ type: "text", text: longPrompt }] },
     {

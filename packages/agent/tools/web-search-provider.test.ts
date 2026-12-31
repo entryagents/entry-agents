@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { webSearchTool } from "./web-search";
 import { createSecretRedactor } from "../lib/secret-redactor";
 import {
   executeWebSearch,
@@ -570,5 +571,270 @@ describe("public search credential preflight and bounded response", () => {
       ).success,
     ).toBe(true);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("explicit Exa image mode", () => {
+  test("model receives source metadata but no publisher image URL; text JSON output stays identical", async () => {
+    const text = {
+      success: true as const,
+      results: [
+        {
+          url: "https://source.example.com",
+          title: "Source",
+          publish_date: null,
+          excerpts: ["Original excerpt"],
+        },
+      ],
+    };
+    expect(
+      await webSearchTool.toModelOutput?.({
+        toolCallId: "text",
+        input: { query: "text" },
+        output: text,
+      }),
+    ).toEqual({ type: "json", value: text });
+    const image = {
+      ...text,
+      images: [
+        {
+          sourcePageUrl: "https://source.example.com",
+          sourceTitle: "Source",
+          imageUrl: "https://images.example.com/private.png",
+          alt: "Fixture",
+        },
+      ],
+    };
+    const output = await webSearchTool.toModelOutput?.({
+      toolCallId: "img",
+      input: { query: "images", mode: "images" },
+      output: image,
+    });
+    expect(output).toEqual({
+      type: "json",
+      value: {
+        success: true,
+        results: [
+          {
+            url: "https://source.example.com",
+            title: "Source",
+            publish_date: null,
+          },
+        ],
+        images: [
+          {
+            sourcePageUrl: "https://source.example.com",
+            sourceTitle: "Source",
+            alt: "Fixture",
+          },
+        ],
+        imageCount: 1,
+      },
+    });
+    expect(JSON.stringify(output)).not.toContain(image.images[0]!.imageUrl);
+  });
+
+  test("historical direct image and non-raster image aliases cannot leak through source metadata", async () => {
+    const direct = "https://images.example.com/direct.png";
+    const alias = "https://images.example.com/raw";
+    const page = "https://source.example.com/gallery";
+    const projected = await webSearchTool.toModelOutput?.({
+      toolCallId: "aliases",
+      input: { query: "images", mode: "images" },
+      output: {
+        success: true,
+        results: [direct, alias, page].map((url) => ({
+          url,
+          title: "Source",
+          publish_date: direct,
+          excerpts: [alias],
+        })),
+        images: [
+          { imageUrl: direct, sourcePageUrl: direct, sourceTitle: "Direct" },
+          { imageUrl: alias, sourcePageUrl: alias, sourceTitle: "Alias" },
+          {
+            imageUrl: direct,
+            sourcePageUrl: page,
+            sourceTitle: "Page",
+            alt: direct,
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(projected)).not.toContain(direct);
+    expect(JSON.stringify(projected)).not.toContain(alias);
+    expect(projected).toEqual({
+      type: "json",
+      value: {
+        success: true,
+        results: [{ url: page, title: "Source", publish_date: null }],
+        images: [{ sourcePageUrl: page, sourceTitle: "Page" }],
+        imageCount: 1,
+      },
+    });
+  });
+
+  const input = {
+    queries: ["Flight simulator screenshots"],
+    mode: "images" as const,
+  };
+  test("one Exa Auto request with documented extras and actual source-attributed image metadata", async () => {
+    const calls: unknown[] = [];
+    const result = await executeWebSearch(
+      input,
+      readWebSearchConfig({
+        ...keys,
+        WEB_SEARCH_POLICY: "dynamic",
+        WEB_SEARCH_MAX_COST_MICRO_USD: "7000",
+      }),
+      undefined,
+      async (url, options) => {
+        calls.push({
+          url,
+          body: JSON.parse(String(options.body)),
+          redirect: options.redirect,
+        });
+        return Response.json({
+          results: [
+            {
+              url: "https://source.example.com/gallery",
+              title: "Publisher A",
+              highlights: ["Actual source"],
+              image: "https://source.example.com/og.png",
+              extras: {
+                richImageLinks: [
+                  {
+                    url: "https://images.example.com/flight.png",
+                    alt: "Flight simulator",
+                  },
+                ],
+                imageLinks: [
+                  "https://images.example.com/flight.png",
+                  "https://images.example.com/second.jpg",
+                  "https://127.0.0.1/internal.png",
+                  "https://images.example.com/icon.svg",
+                  "https://images.example.com/private.png?token=fake-exa",
+                ],
+              },
+            },
+          ],
+        });
+      },
+    );
+    expect(calls).toEqual([
+      {
+        url: "https://api.exa.ai/search",
+        body: {
+          query: "Flight simulator screenshots",
+          type: "auto",
+          numResults: 8,
+          contents: {
+            highlights: true,
+            extras: { imageLinks: 3, richImageLinks: 3 },
+          },
+        },
+        redirect: "error",
+      },
+    ]);
+    expect(result).toEqual({
+      success: true,
+      results: [
+        {
+          url: "https://source.example.com/gallery",
+          title: "Publisher A",
+          publish_date: null,
+          excerpts: ["Actual source"],
+        },
+      ],
+      images: [
+        {
+          imageUrl: "https://images.example.com/flight.png",
+          sourcePageUrl: "https://source.example.com/gallery",
+          sourceTitle: "Publisher A",
+          alt: "Flight simulator",
+        },
+        {
+          imageUrl: "https://images.example.com/second.jpg",
+          sourcePageUrl: "https://source.example.com/gallery",
+          sourceTitle: "Publisher A",
+        },
+      ],
+    });
+  });
+  test("never calls or silently upgrades unavailable/underbudget policies; errors never fall back", async () => {
+    for (const policy of ["parallel", "exa-lite", "exa-auto", "dynamic"]) {
+      for (const budget of ["0", "6999"]) {
+        let calls = 0;
+        const result = await executeWebSearch(
+          input,
+          readWebSearchConfig({
+            ...keys,
+            WEB_SEARCH_POLICY: policy,
+            WEB_SEARCH_MAX_COST_MICRO_USD: budget,
+          }),
+          undefined,
+          async () => {
+            calls++;
+            return Response.json({ results: [] });
+          },
+        );
+        expect(calls).toBe(0);
+        expect(result.success).toBe(false);
+      }
+    }
+    for (const policy of ["parallel", "exa-lite"]) {
+      let calls = 0;
+      const refused = await executeWebSearch(
+        input,
+        readWebSearchConfig({
+          ...keys,
+          WEB_SEARCH_POLICY: policy,
+          WEB_SEARCH_MAX_COST_MICRO_USD: "8000",
+        }),
+        undefined,
+        async () => {
+          calls++;
+          return Response.json({ results: [] });
+        },
+      );
+      expect(refused.success).toBe(false);
+      expect(calls).toBe(0);
+    }
+    const config = readWebSearchConfig({
+      ...keys,
+      WEB_SEARCH_POLICY: "dynamic",
+      WEB_SEARCH_MAX_COST_MICRO_USD: "8000",
+    });
+    let calls = 0;
+    expect(
+      await executeWebSearch(input, config, undefined, async () => {
+        calls++;
+        return new Response("private key", { status: 429 });
+      }),
+    ).toEqual({ success: false, error: "Search failed (HTTP 429)." });
+    expect(calls).toBe(1);
+    expect(
+      await executeWebSearch(input, config, undefined, async () =>
+        Response.json({
+          results: [
+            {
+              url: "https://source.example.com/page",
+              image: "https://images.example.com/representative.png",
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      success: true,
+      results: [
+        {
+          url: "https://source.example.com/page",
+          title: null,
+          publish_date: null,
+          excerpts: [],
+        },
+      ],
+      images: [],
+    });
   });
 });

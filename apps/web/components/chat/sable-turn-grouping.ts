@@ -450,6 +450,18 @@ function isAlwaysVisibleShowTool(part: WebAgentUIToolPart): boolean {
   ) {
     return true;
   }
+  if (toolName === "web_search" && part.state === "output-available") {
+    const input = part.input as { mode?: unknown } | undefined;
+    const output = part.output as
+      | { success?: unknown; images?: unknown }
+      | undefined;
+    if (
+      input?.mode === "images" &&
+      output?.success === true &&
+      Array.isArray(output.images)
+    )
+      return true;
+  }
   if (toolName === "show_widget") {
     const inp =
       typeof part.input === "object" && part.input !== null

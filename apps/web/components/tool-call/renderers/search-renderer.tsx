@@ -1,9 +1,12 @@
 "use client";
 
+import { publicImagePageUrl } from "@entry-agents/agent/web-image-results";
+
 import { Globe, Search } from "lucide-react";
 import { useState } from "react";
 import type { ToolRendererProps } from "@/app/lib/render-tool";
 import { ToolLayout } from "../tool-layout";
+import { WebImageGallery } from "./web-image-gallery";
 
 function hostOf(url: string): string {
   try {
@@ -47,7 +50,23 @@ export function SearchRenderer({
     queries.length > 0 ? queries.join(" • ") : (input?.objective ?? "...");
 
   const output = part.state === "output-available" ? part.output : undefined;
-  const results = output?.success === true ? output.results : undefined;
+  const imageMode = input?.mode === "images";
+  const results =
+    output?.success === true
+      ? imageMode
+        ? Array.isArray(output.results)
+          ? output.results.filter(
+              (result) => result && publicImagePageUrl(result.url),
+            )
+          : []
+        : output.results
+      : undefined;
+  const images =
+    output?.success === true && imageMode
+      ? Array.isArray(output.images)
+        ? output.images
+        : []
+      : undefined;
   const outputError =
     output?.success === false ? (output.error ?? "Search failed") : undefined;
 
@@ -56,9 +75,11 @@ export function SearchRenderer({
     : state;
 
   const meta =
-    results !== undefined
-      ? `${results.length} ${results.length === 1 ? "site" : "sites"}`
-      : undefined;
+    imageMode && images !== undefined
+      ? `${images.length} ${images.length === 1 ? "image" : "images"}`
+      : results !== undefined
+        ? `${results.length} ${results.length === 1 ? "site" : "sites"}`
+        : undefined;
 
   const visibleResults =
     results && !showAll ? results.slice(0, INITIAL_VISIBLE_PILLS) : results;
@@ -81,7 +102,11 @@ export function SearchRenderer({
               title={result.title || result.url}
               className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-border/60 bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
             >
-              <SiteFavicon host={host} />
+              {imageMode ? (
+                <Globe className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <SiteFavicon host={host} />
+              )}
               <span className="truncate">
                 {host || result.title || result.url}
               </span>
@@ -102,7 +127,7 @@ export function SearchRenderer({
 
   return (
     <ToolLayout
-      name="Search"
+      name={imageMode ? "Image search" : "Search"}
       icon={<Search className="h-3.5 w-3.5" />}
       summary={summary}
       summaryClassName="font-mono"
@@ -111,6 +136,8 @@ export function SearchRenderer({
       expandedContent={expandedContent}
       onApprove={onApprove}
       onDeny={onDeny}
-    />
+    >
+      {images !== undefined ? <WebImageGallery images={images} /> : null}
+    </ToolLayout>
   );
 }
