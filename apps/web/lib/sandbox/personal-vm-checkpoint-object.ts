@@ -6,8 +6,11 @@
 import {
   personalArchiveKey,
   type PersonalArchivePointer,
-} from "./personal-vm-restore-intent";
-import { r2VerifyObjectDigest, type R2Config } from "./r2-workspace";
+} from "./personal-vm-restore-intent.ts";
+import {
+  r2VerifyObjectDigestBoundedTransport,
+  type R2Config,
+} from "./r2-workspace.ts";
 
 const MAX_R2_VERIFY_BYTES = 2_147_483_647;
 
@@ -57,11 +60,11 @@ export async function verifyPersonalCheckpointObject(
   } catch {
     return null;
   }
-  // Reuse the actual streaming SigV4 verifier: status 200, required write-id
+  // Use the dedicated native Node streaming SigV4 verifier: status 200, required write-id
   // metadata, explicit byte limit, exact SHA-256, no redirects. HEAD or ETag
   // alone is insufficient. This receipt must not be confused with a trusted
   // archive format/ownership attestation or a durable publication witness.
-  return (await r2VerifyObjectDigest(
+  return (await r2VerifyObjectDigestBoundedTransport(
     config,
     pointer.key,
     pointer.bytes,
