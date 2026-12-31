@@ -3,6 +3,7 @@ import {
   claimModelCreditNotice,
   createModelCreditToastOwnership,
   getModelCreditNotice,
+  resolveModelCreditUsageDisplay,
   type ModelCreditValues,
 } from "./model-credit-notice";
 
@@ -212,5 +213,109 @@ describe("model credit toast ownership", () => {
     ownership.claim("account-c", first);
     ownership.unmount(first);
     expect(dismissed).toBe(3);
+  });
+});
+
+describe("independent model and billing receipt display", () => {
+  const billing = {
+    userId: "fixture-user",
+    plan: "builder_monthly",
+    creditBalanceCents: 1000,
+  };
+  test("same account and plan show quote only for equal current spendable balance", () => {
+    const quote = notice()!;
+    expect(resolveModelCreditUsageDisplay(quote, billing)).toEqual({
+      showNotice: true,
+      showQuote: true,
+    });
+    for (const creditBalanceCents of [
+      0,
+      120,
+      1100,
+      undefined,
+      NaN,
+      Infinity,
+      3.5,
+    ]) {
+      expect(
+        resolveModelCreditUsageDisplay(quote, {
+          ...billing,
+          creditBalanceCents,
+        }),
+      ).toEqual({ showNotice: true, showQuote: false });
+    }
+    expect(resolveModelCreditUsageDisplay(quote, undefined)).toEqual({
+      showNotice: true,
+      showQuote: false,
+    });
+    expect(
+      resolveModelCreditUsageDisplay(notice({ creditBalanceCents: 0 })!, {
+        ...billing,
+        creditBalanceCents: -50,
+      }),
+    ).toEqual({ showNotice: true, showQuote: true });
+  });
+  test("different account, plan, or malformed plan cannot show a stale rate", () => {
+    const quote = notice()!;
+    for (const receipt of [
+      { ...billing, userId: "other" },
+      { ...billing, plan: "free" },
+      { ...billing, plan: "unknown" },
+      { ...billing, plan: undefined },
+      { ...billing, userId: undefined },
+    ]) {
+      expect(resolveModelCreditUsageDisplay(quote, receipt)).toEqual({
+        showNotice: false,
+        showQuote: false,
+      });
+    }
+    const legacy = notice({ planId: "entry" })!;
+    expect(
+      resolveModelCreditUsageDisplay(legacy, { ...billing, plan: "goat" }),
+    ).toEqual({ showNotice: true, showQuote: true });
+  });
+  test("failed refresh retains negative plan evidence, never authorizes money", () => {
+    const quote = notice()!;
+    expect(resolveModelCreditUsageDisplay(quote, billing, false)).toEqual({
+      showNotice: true,
+      showQuote: false,
+    });
+    for (const receipt of [
+      { ...billing, plan: "free" },
+      { ...billing, userId: "other" },
+      { ...billing, plan: "unknown" },
+      undefined,
+    ]) {
+      expect(resolveModelCreditUsageDisplay(quote, receipt, false)).toEqual({
+        showNotice: false,
+        showQuote: false,
+      });
+      expect(
+        resolveModelCreditUsageDisplay(notice({}, "free")!, receipt, false),
+      ).toEqual({
+        showNotice: false,
+        showQuote: false,
+      });
+    }
+  });
+  test("zero-cost rate shows no balance quote; only matching plan keeps known free rate", () => {
+    const free = notice({}, "free")!;
+    expect(resolveModelCreditUsageDisplay(free, undefined)).toEqual({
+      showNotice: true,
+      showQuote: true,
+    });
+    expect(
+      resolveModelCreditUsageDisplay(free, {
+        ...billing,
+        creditBalanceCents: 12,
+      }),
+    ).toEqual({ showNotice: true, showQuote: true });
+    expect(
+      resolveModelCreditUsageDisplay(free, { ...billing, plan: "free" }),
+    ).toEqual({ showNotice: false, showQuote: false });
+    expect(resolveModelCreditUsageDisplay(null, billing)).toEqual({
+      showNotice: false,
+      showQuote: false,
+    });
   });
 });

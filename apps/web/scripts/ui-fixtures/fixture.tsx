@@ -374,7 +374,7 @@ function ComposerBody() {
         await mutate("/api/auth/info");
       },
       fixtureSetBillingMode: async (
-        mode: "error" | "recovered" | "wrongAccount",
+        mode: "error" | "recovered" | "wrongAccount" | "newPlan",
         refresh: boolean,
       ) => {
         fixtureBillingMode = mode;
@@ -383,6 +383,9 @@ function ComposerBody() {
             () => undefined,
           );
       },
+      fixtureRefreshModelCredit: async () => await mutate("/api/models"),
+      fixtureRefreshBillingCredit: async () =>
+        await mutate(["/api/billing/me", fixtureAuthAccount]),
       fixtureSetAuthError: async (failed: boolean) => {
         fixtureAuthError = failed;
         await mutate("/api/auth/info").catch(() => undefined);
@@ -643,8 +646,12 @@ let fixtureCreditBalance: number | null = 320;
 let fixtureCreditAccount = "fixture-credit-owner";
 let fixtureAuthAccount: string | null = "fixture-credit-owner";
 let fixtureAuthError = false;
-let fixtureBillingMode: "initial" | "error" | "recovered" | "wrongAccount" =
-  "initial";
+let fixtureBillingMode:
+  | "initial"
+  | "error"
+  | "recovered"
+  | "wrongAccount"
+  | "newPlan" = "initial";
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
   localStorage.removeItem("entry:model-credit-notice:v1:second-credit-owner");
@@ -775,7 +782,9 @@ window.fetch = Object.assign(
 
     if (state.startsWith("credit-notice")) {
       if (
-        state === "credit-notice-usage-retry" &&
+        ["credit-notice-usage-retry", "credit-notice-quote-freshness"].includes(
+          state,
+        ) &&
         url.pathname === "/api/billing/me"
       ) {
         if (fixtureBillingMode === "error")
@@ -791,6 +800,15 @@ window.fetch = Object.assign(
               : fixtureAuthAccount,
           detectedCurrency: "USD",
           planName: "Builder",
+          plan:
+            fixtureBillingMode === "newPlan"
+              ? "sprint_monthly"
+              : "builder_monthly",
+          creditBalanceCents:
+            state === "credit-notice-quote-freshness" &&
+            fixtureBillingMode !== "initial"
+              ? 120
+              : 320,
           usageWindows: {
             mode: "rolling",
             fiveHour: { usedCents: used, limitCents: 400 },
@@ -805,6 +823,8 @@ window.fetch = Object.assign(
           userId: fixtureAuthAccount,
           detectedCurrency: "USD",
           planName: "Builder",
+          plan: "builder_monthly",
+          creditBalanceCents: fixtureCreditBalance ?? 0,
           usageWindows: null,
           sandboxUsage: null,
         });
