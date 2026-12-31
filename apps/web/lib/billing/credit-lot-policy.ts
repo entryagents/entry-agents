@@ -64,12 +64,32 @@ export function allocateSpend(
   amountCents: number,
   now: Date,
 ): SpendAllocation {
+  return allocateLots(
+    lots.filter((l) => l.expiresAt.getTime() > now.getTime()),
+    amountCents,
+  );
+}
+
+/**
+ * Reconcile against a balance that was already debited, not a new spend.
+ * Include expired lots in FEFO order: otherwise an already-accounted expired
+ * grant would be charged again while consuming unrelated live purchased credit.
+ */
+export function allocateReconciliation(
+  lots: SpendableLot[],
+  excessCents: number,
+): SpendAllocation {
+  return allocateLots(lots, excessCents);
+}
+
+function allocateLots(
+  lots: SpendableLot[],
+  amountCents: number,
+): SpendAllocation {
   let left = Math.max(0, amountCents);
   const takes: { id: string; cents: number }[] = [];
   const ordered = lots
-    .filter(
-      (l) => l.remainingCents > 0 && l.expiresAt.getTime() > now.getTime(),
-    )
+    .filter((l) => l.remainingCents > 0)
     .sort(compareLotsForSpend);
   for (const lot of ordered) {
     if (left <= 0) break;

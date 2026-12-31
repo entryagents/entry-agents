@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  allocateReconciliation,
   allocateSpend,
   expiryForNewLot,
   FREE_CREDIT_TTL_DAYS,
@@ -66,6 +67,42 @@ describe("allocateSpend (FEFO)", () => {
     );
     expect(r.takes).toEqual([{ id: "y", cents: 40 }]);
     expect(r.overflowCents).toBe(60);
+  });
+});
+
+describe("reconcile already-accounted debits", () => {
+  test("expired lots are consumed before unrelated unexpired lots", () => {
+    const lots = [
+      lot("old", "plan", 100, -1),
+      lot("paid", "purchased", 50, 20),
+    ];
+    expect(allocateReconciliation(lots, 100)).toEqual({
+      takes: [{ id: "old", cents: 100 }],
+      overflowCents: 0,
+    });
+    // A genuine new debit must still never consume expired lots.
+    expect(allocateSpend(lots, 100, now)).toEqual({
+      takes: [{ id: "paid", cents: 50 }],
+      overflowCents: 50,
+    });
+  });
+
+  test("reconciles every positive cent of drift, including exact expiry boundary", () => {
+    for (let expired = 0; expired <= 15; expired++) {
+      for (let live = 0; live <= 15; live++) {
+        const lots = [
+          lot("paid", "purchased", live, 1),
+          lot("old", "plan", expired, 0),
+        ];
+        for (let excess = 0; excess <= expired + live; excess++) {
+          const result = allocateReconciliation(lots, excess);
+          const taken = new Map(result.takes.map((t) => [t.id, t.cents]));
+          expect(result.overflowCents).toBe(0);
+          expect(taken.get("old") ?? 0).toBe(Math.min(expired, excess));
+          expect(taken.get("paid") ?? 0).toBe(Math.max(0, excess - expired));
+        }
+      }
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import type { db } from "@/lib/db/client";
 import { creditLots, creditTransactions, users } from "@/lib/db/schema";
 import {
+  allocateReconciliation,
   allocateSpend,
   type CreditLotKind,
   expiryForNewLot,
@@ -199,10 +200,9 @@ export async function prepareLots(
         });
       }
     } else {
-      const { takes } = allocateSpend(
+      const { takes } = allocateReconciliation(
         lots.map(toSpendable),
         sum - expected,
-        now,
       );
       for (const t of takes) {
         await tx
