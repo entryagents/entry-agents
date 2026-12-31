@@ -30,6 +30,7 @@ export type { Source, FileEntry, SandboxStatus } from "./types.ts";
 export {
   connectSandbox,
   type ConnectOptions,
+  type BoxdExistingIdentity,
   type SandboxConnectConfig,
 } from "./factory.ts";
 

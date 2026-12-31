@@ -154,6 +154,112 @@ describe("connectBoxd stability", () => {
     expect(methods).not.toContain("machines.exec");
   });
 
+  test("admitted existing identity is checked before any paid wake or provider mutation", async () => {
+    const exact = {
+      machineId: "vm_1",
+      machineName: "entry-test",
+      allocatedVcpus: 1,
+    };
+    const state = { machineId: "vm_1", machineName: "entry-test" };
+    const originalGet = fakeClient.machines.get;
+    machineStatus = "hibernated";
+    let checks = 0;
+    const beforeWake = async () => {
+      checks++;
+    };
+    for (const changed of [
+      { id: "wrong" },
+      { name: "wrong" },
+      {
+        resources: {
+          vcpu: 2,
+          memoryBytes: 4 * 1024 ** 3,
+          diskBytes: 20 * 1024 ** 3,
+        },
+      },
+    ]) {
+      fakeClient.machines.get = async (id) => ({
+        ...(await originalGet(id)),
+        ...changed,
+      });
+      calls.length = 0;
+      await expect(
+        connectBoxd(state, {
+          lightweight: true,
+          boxdExistingIdentity: exact,
+          boxdBeforeExistingWake: beforeWake,
+        }),
+      ).rejects.toThrow("identity or allocated size changed");
+      expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+      expect(checks).toBe(0);
+    }
+    fakeClient.machines.get = originalGet;
+    calls.length = 0;
+    await expect(
+      connectBoxd(state, { lightweight: true, boxdExistingIdentity: exact }),
+    ).rejects.toThrow("no fresh admission check");
+    expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+    await expect(
+      connectBoxd(state, {
+        lightweight: true,
+        boxdExistingIdentity: exact,
+        boxdBeforeExistingWake: async () => {
+          throw new Error("admission revoked");
+        },
+      }),
+    ).rejects.toThrow("admission revoked");
+    expect(calls.map((c) => c.method)).toEqual([
+      "machines.get",
+      "machines.get",
+    ]);
+    for (const [status, method] of [
+      ["stopped", "machines.start"],
+      ["hibernated", "machines.wake"],
+      ["suspended", "machines.resume"],
+    ]) {
+      calls.length = 0;
+      machineStatus = status;
+      await connectBoxd(state, {
+        lightweight: true,
+        boxdExistingIdentity: exact,
+        boxdBeforeExistingWake: async (observed) => {
+          expect(observed).toEqual(exact);
+          expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+          calls.push({ method: "admission.rechecked", args: [] });
+        },
+      });
+      expect(calls.map((c) => c.method)).toEqual([
+        "machines.get",
+        "admission.rechecked",
+        method,
+        "machines.waitUntilReady",
+      ]);
+    }
+    calls.length = 0;
+    machineStatus = "running";
+    await connectBoxd(state, {
+      lightweight: true,
+      boxdExistingIdentity: exact,
+      boxdBeforeExistingWake: beforeWake,
+    });
+    expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+    expect(checks).toBe(0);
+    calls.length = 0;
+    machineStatus = "hibernated";
+    // Higher-tier aliases also recheck, in case entitlement changed while
+    // the provider lookup was in flight, without imposing a fixed vCPU size.
+    await expect(
+      connectBoxd(state, {
+        lightweight: true,
+        boxdBeforeExistingWake: async (observed) => {
+          expect(observed).toEqual(exact);
+          throw new Error("plan changed");
+        },
+      }),
+    ).rejects.toThrow("plan changed");
+    expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+  });
+
   test("full connect warns on failed idle setting; next full connect retries only unapplied setting", async () => {
     const originalGet = fakeClient.machines.get;
     const originalSuspend = fakeClient.machines.setAutoSuspendTimeout;

@@ -2,13 +2,14 @@ import "server-only";
 import type {
   BoxdAllocationScope,
   BoxdCreatedCandidate,
+  BoxdExistingIdentity,
 } from "@entry-agents/sandbox";
 import {
   dispatchArchiveEvidence,
   dispatchDigest,
   type SandboxDispatchEvidence,
 } from "@/lib/sandbox/dispatch-evidence";
-import { and, eq, gt, lte, inArray } from "drizzle-orm";
+import { and, eq, gt, lte, inArray, sql } from "drizzle-orm";
 import { db } from "./client";
 import {
   type NewSession,
@@ -22,6 +23,9 @@ import {
   getSandboxPlanPolicy,
   getSandboxRuntimeHandle,
   hasSandboxAdmissionWriter,
+  isPersonalBoxdVmPlan,
+  isReadOnlyReviewSandbox,
+  resolveFreeTierSandboxReuse,
 } from "@/lib/billing/sandbox-limits";
 import {
   assessSandboxAdmission,
@@ -109,7 +113,11 @@ export function sandboxWorkspacePublicationFence(
 }
 
 function matchesReservationWorkspace(
-  session: typeof sessions.$inferSelect,
+  session: WorkspaceIdentity &
+    Pick<
+      typeof sessions.$inferSelect,
+      "status" | "lifecycleState" | "lifecycleVersion"
+    >,
   reservation: SandboxWorkspacePublicationFence,
 ): boolean {
   return (
@@ -123,6 +131,19 @@ function matchesReservationWorkspace(
     sandboxAdmissionWorkspaceFingerprint(session) ===
       reservation.workspaceFingerprint
   );
+}
+
+function effectiveSandboxAdmissionPlan(
+  user: Pick<
+    typeof users.$inferSelect,
+    "plan" | "isAdmin" | "billingCycleAnchor"
+  >,
+  now: number,
+) {
+  return !user.isAdmin &&
+    shouldAutoRevertToFree(user.plan, user.billingCycleAnchor, now)
+    ? "free"
+    : user.plan;
 }
 
 /** All fresh allocation ingress must use this transaction BEFORE provider IO.
@@ -178,11 +199,7 @@ export async function requestSandboxAdmission(input: {
       );
     }
     const now = new Date();
-    const effectivePlan =
-      !user.isAdmin &&
-      shouldAutoRevertToFree(user.plan, user.billingCycleAnchor, now.getTime())
-        ? "free"
-        : user.plan;
+    const effectivePlan = effectiveSandboxAdmissionPlan(user, now.getTime());
     const policy = getSandboxPlanPolicy(effectivePlan, user.isAdmin);
     await tx
       .delete(sandboxAdmissions)
@@ -815,6 +832,287 @@ export async function publishSandboxAdmission(
   });
 }
 
+type WorkspaceAdmissionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type WorkspaceSandboxState = NonNullable<NewSession["sandboxState"]>;
+
+/** Legacy payloads can carry two conflicting physical handles. A name alone
+ * or generic fallback sandboxId is not authoritative Boxd membership. */
+function isExactBoxdPhysicalIdentity(
+  state: WorkspaceSandboxState | null | undefined,
+  expectedHandle: string | null,
+  machineName: string,
+): boolean {
+  if (
+    state?.type !== "boxd" ||
+    typeof state.machineId !== "string" ||
+    !state.machineId.trim() ||
+    state.machineId !== state.machineId.trim() ||
+    `boxd:${state.machineId}` !== expectedHandle ||
+    state.machineName !== machineName ||
+    typeof machineName !== "string" ||
+    !machineName.trim() ||
+    machineName !== machineName.trim()
+  )
+    return false;
+  const legacy = (state as unknown as Record<string, unknown>).sandboxId;
+  return legacy === undefined || legacy === state.machineId;
+}
+
+const publicationFields = {
+  id: sessions.id,
+  userId: sessions.userId,
+  status: sessions.status,
+  kind: sessions.kind,
+  readOnlyGithub: sessions.readOnlyGithub,
+  projectId: sessions.projectId,
+  repoOwner: sessions.repoOwner,
+  repoName: sessions.repoName,
+  cloneUrl: sessions.cloneUrl,
+  branch: sessions.branch,
+  isNewBranch: sessions.isNewBranch,
+  prNumber: sessions.prNumber,
+  sandboxState: sessions.sandboxState,
+  snapshotUrl: sessions.snapshotUrl,
+  activeSandboxCommand: sessions.activeSandboxCommand,
+  sandboxProvisioningRunId: sessions.sandboxProvisioningRunId,
+  lifecycleState: sessions.lifecycleState,
+  lifecycleRunId: sessions.lifecycleRunId,
+  lifecycleVersion: sessions.lifecycleVersion,
+};
+
+/** Identical eligibility at passive preflight and publication: owner lock
+ * first, then the relevant session rows in stable ID order, never cached diff
+ * payloads. No provider calls within the transaction. A read-only preflight
+ * observes eligibility but is not a durable cross-worker wake grant. */
+async function lockExistingSandboxEligibility(
+  tx: WorkspaceAdmissionTx,
+  fence: SandboxWorkspacePublicationFence,
+  state: WorkspaceSandboxState,
+  source?: SandboxWorkspacePublicationFence,
+  expectedWaitingQueueId?: string,
+): Promise<false | { boxdIdentity?: BoxdExistingIdentity }> {
+  const expectedHandle = source
+    ? source.expectedRuntimeHandle
+    : fence.expectedRuntimeHandle;
+  if (
+    getSandboxRuntimeHandle(state) !== expectedHandle ||
+    (state.type === "boxd" && !expectedHandle) ||
+    (source &&
+      (source.userId !== fence.userId ||
+        source.sessionId === fence.sessionId ||
+        !expectedHandle))
+  )
+    return false;
+  const [user] = await tx
+    .select({
+      id: users.id,
+      plan: users.plan,
+      isAdmin: users.isAdmin,
+      billingCycleAnchor: users.billingCycleAnchor,
+    })
+    .from(users)
+    .where(eq(users.id, fence.userId))
+    .for("update");
+  if (!user) return false;
+  const effectivePlan = effectiveSandboxAdmissionPlan(user, Date.now());
+  const personal = Boolean(
+    source &&
+    state.type === "boxd" &&
+    isPersonalBoxdVmPlan(effectivePlan, user.isAdmin),
+  );
+  const inventory = await tx
+    .select(publicationFields)
+    .from(sessions)
+    .where(
+      personal
+        ? eq(sessions.userId, fence.userId)
+        : and(
+            eq(sessions.userId, fence.userId),
+            inArray(
+              sessions.id,
+              source ? [fence.sessionId, source.sessionId] : [fence.sessionId],
+            ),
+          ),
+    )
+    .orderBy(sessions.id)
+    .for("update");
+  const target = inventory.find((row) => row.id === fence.sessionId);
+  if (!target || !matchesReservationWorkspace(target, fence)) return false;
+  if (source) {
+    const owner = inventory.find((row) => row.id === source.sessionId);
+    if (!owner || !matchesReservationWorkspace(owner, source)) return false;
+    if (personal) {
+      // A new personal-VM alias shares the owner's one *physical* slot,
+      // not an abstract project slot. Revalidate eligibility after any
+      // plan change, under the same owner lock as allocation dispatch.
+      // Existing reconnects deliberately retain their old ownership so
+      // a downgrade cannot silently stop active work.
+      const canUseLegacyRoot = (
+        candidate: Parameters<
+          typeof resolveFreeTierSandboxReuse
+        >[0]["userSessions"][number],
+      ) => {
+        const reuse = resolveFreeTierSandboxReuse({
+          currentSessionId: target.id,
+          currentReviewIsolation: isReadOnlyReviewSandbox(target),
+          currentSandboxState: target.sandboxState,
+          currentProjectId: target.projectId,
+          currentRepoOwner: target.repoOwner,
+          currentRepoName: target.repoName,
+          currentBranch: target.branch,
+          requestedProviderType: "boxd",
+          userPlan: effectivePlan,
+          isAdmin: user.isAdmin,
+          userSessions: [candidate],
+        });
+        return (
+          reuse.mode === "attach-existing" &&
+          reuse.sourceSessionId === candidate.id
+        );
+      };
+      if (
+        !canUseLegacyRoot(owner) ||
+        state.type !== "boxd" ||
+        !state.machineName ||
+        !isExactBoxdPhysicalIdentity(
+          state,
+          expectedHandle,
+          state.machineName,
+        ) ||
+        !isExactBoxdPhysicalIdentity(
+          owner.sandboxState,
+          expectedHandle,
+          state.machineName,
+        ) ||
+        state.allocatedVcpus !== 1
+      )
+        return false;
+
+      // Existing cross-owner aliases are an observed conflict, never a
+      // reason to expose another account's identity or data. This read
+      // alone cannot prevent an uninstrumented future publisher.
+      const [foreignAlias] = await tx
+        .select({ conflict: sql<boolean>`true` })
+        .from(sessions)
+        .where(
+          sql`${sessions.userId} <> ${fence.userId} AND ${sessions.sandboxState}->>'type' = 'boxd' AND (${sessions.sandboxState}->>'machineId' = ${state.machineId} OR ${sessions.sandboxState}->>'sandboxId' = ${state.machineId} OR ${sessions.sandboxState}->>'machineName' = ${state.machineName})`,
+        )
+        .limit(1);
+      if (foreignAlias) return false;
+
+      const allocations = await tx
+        .select({
+          sessionId: sandboxAdmissions.sessionId,
+          status: sandboxAdmissions.status,
+        })
+        .from(sandboxAdmissions)
+        .where(eq(sandboxAdmissions.userId, fence.userId));
+      if (allocations.some((row) => row.status !== "waiting")) return false;
+      const waiting = new Set(allocations.map((row) => row.sessionId));
+      for (const row of inventory) {
+        const current = row.sandboxState;
+        // A known desktop/local runtime does not hold a remote Boxd slot.
+        // A nameless/untyped provisioning writer remains uncertain.
+        if (current?.type === "local") continue;
+        const handle = getSandboxRuntimeHandle(current);
+        // A retained archived handle still occupies capacity. Unknown
+        // physical identities and old workers cannot be inferred absent.
+        if (handle && (handle !== expectedHandle || !canUseLegacyRoot(row)))
+          return false;
+        if (
+          current?.type === "boxd" &&
+          ((!handle && current.machineName) ||
+            (handle &&
+              (!isExactBoxdPhysicalIdentity(
+                current,
+                expectedHandle,
+                state.machineName,
+              ) ||
+                (current.allocatedVcpus !== undefined &&
+                  current.allocatedVcpus !== 1))))
+        )
+          return false;
+        if (
+          handle &&
+          (row.lifecycleRunId?.startsWith("verified-cleanup:") ||
+            ["hibernating", "migrating", "restoring", "provisioning"].includes(
+              row.lifecycleState ?? "",
+            ))
+        )
+          return false;
+        if (
+          row.id !== target.id &&
+          !handle &&
+          !waiting.has(row.id) &&
+          hasSandboxAdmissionWriter(row)
+        )
+          return false;
+      }
+    }
+  }
+  const [allocation] = await tx
+    .select({
+      id: sandboxAdmissions.id,
+      status: sandboxAdmissions.status,
+      expiresAt: sandboxAdmissions.expiresAt,
+    })
+    .from(sandboxAdmissions)
+    .where(
+      and(
+        eq(sandboxAdmissions.sessionId, fence.sessionId),
+        eq(sandboxAdmissions.userId, fence.userId),
+      ),
+    )
+    .for("update");
+  if (
+    expectedWaitingQueueId
+      ? !(
+          allocation?.id === expectedWaitingQueueId &&
+          allocation.status === "waiting" &&
+          allocation.expiresAt.getTime() > Date.now()
+        )
+      : Boolean(allocation)
+  )
+    return false;
+  // The adapter revalidates the exact observed provider identity before
+  // start/wake/resume. This is not an authorization token for deletion.
+  if (
+    personal &&
+    state.type === "boxd" &&
+    state.machineId &&
+    state.machineName
+  ) {
+    return {
+      boxdIdentity: {
+        machineId: state.machineId,
+        machineName: state.machineName,
+        allocatedVcpus: 1,
+      },
+    };
+  }
+  return {};
+}
+
+/** Passively reject a known-invalid alias before token setup or Boxd wake.
+ * This does not reserve a new VM and cannot authorize a provider mutation on
+ * the basis of a stale read. Publication must recheck under the same locks. */
+export async function preflightExistingSandboxAlias(
+  fence: SandboxWorkspacePublicationFence,
+  state: WorkspaceSandboxState,
+  source: SandboxWorkspacePublicationFence,
+  expectedWaitingQueueId?: string,
+): Promise<false | { boxdIdentity?: BoxdExistingIdentity }> {
+  return db.transaction((tx) =>
+    lockExistingSandboxEligibility(
+      tx,
+      fence,
+      state,
+      source,
+      expectedWaitingQueueId,
+    ),
+  );
+}
+
 /** Reconnect/attach does not allocate capacity but it may not publish a stale
  * physical handle or destination. Check both target and source under the same
  * per-user lock; an in-flight fresh allocation must never be overwritten. */
@@ -824,64 +1122,11 @@ export async function publishExistingSandbox(
   source?: SandboxWorkspacePublicationFence,
 ): Promise<typeof sessions.$inferSelect | undefined> {
   const state = data.sandboxState;
-  const expectedHandle = source
-    ? source.expectedRuntimeHandle
-    : fence.expectedRuntimeHandle;
-  if (
-    !state ||
-    data.lifecycleVersion !== fence.expectedLifecycleVersion + 1 ||
-    getSandboxRuntimeHandle(state) !== expectedHandle ||
-    (state.type === "boxd" && !expectedHandle) ||
-    (source &&
-      (source.userId !== fence.userId ||
-        source.sessionId === fence.sessionId ||
-        !expectedHandle))
-  )
+  if (!state || data.lifecycleVersion !== fence.expectedLifecycleVersion + 1)
     return undefined;
   return db.transaction(async (tx) => {
-    const [user] = await tx
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.id, fence.userId))
-      .for("update");
-    if (!user) return undefined;
-    const [target] = await tx
-      .select()
-      .from(sessions)
-      .where(
-        and(
-          eq(sessions.id, fence.sessionId),
-          eq(sessions.userId, fence.userId),
-        ),
-      )
-      .for("update");
-    if (!target || !matchesReservationWorkspace(target, fence))
+    if (!(await lockExistingSandboxEligibility(tx, fence, state, source)))
       return undefined;
-    if (source) {
-      const [owner] = await tx
-        .select()
-        .from(sessions)
-        .where(
-          and(
-            eq(sessions.id, source.sessionId),
-            eq(sessions.userId, fence.userId),
-          ),
-        )
-        .for("update");
-      if (!owner || !matchesReservationWorkspace(owner, source))
-        return undefined;
-    }
-    const [allocation] = await tx
-      .select({ status: sandboxAdmissions.status })
-      .from(sandboxAdmissions)
-      .where(
-        and(
-          eq(sandboxAdmissions.sessionId, fence.sessionId),
-          eq(sandboxAdmissions.userId, fence.userId),
-        ),
-      )
-      .for("update");
-    if (allocation) return undefined;
     const [published] = await tx
       .update(sessions)
       .set({ ...data, updatedAt: new Date() })

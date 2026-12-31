@@ -52,6 +52,69 @@ describe("resolveFreeTierSandboxReuse", () => {
     }
   });
 
+  test("personal Boxd new alias requires exact explicit project and checkout", () => {
+    const candidate = {
+      id: "existing",
+      status: "running",
+      sandboxState: boxdState("vm"),
+      projectId: "project-A",
+      repoOwner: "org",
+      repoName: "repo",
+      branch: "main",
+    };
+    for (const userPlan of ["free", "sprint_weekly", "sprint_monthly"]) {
+      const input = {
+        currentSessionId: "new",
+        currentSandboxState: null,
+        currentProjectId: "project-A",
+        currentRepoOwner: "org",
+        currentRepoName: "repo",
+        currentBranch: "main",
+        requestedProviderType: "boxd",
+        userPlan,
+        userSessions: [candidate],
+      };
+      expect(resolveFreeTierSandboxReuse(input).mode).toBe("attach-existing");
+      expect(
+        resolveFreeTierSandboxReuse({ ...input, currentProjectId: "project-B" })
+          .mode,
+      ).toBe("provision-first");
+      expect(
+        resolveFreeTierSandboxReuse({ ...input, currentRepoName: null }).mode,
+      ).toBe("provision-first");
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...input,
+          userSessions: [{ ...candidate, repoOwner: null }],
+        }).mode,
+      ).toBe("provision-first");
+      expect(
+        resolveFreeTierSandboxReuse({ ...input, currentBranch: null }).mode,
+      ).toBe("provision-first");
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...input,
+          userSessions: [{ ...candidate, branch: null }],
+        }).mode,
+      ).toBe("provision-first");
+    }
+    // Dedicated plans retain their existing project/repo policy.
+    for (const userPlan of ["builder_monthly", "scale_monthly"]) {
+      expect(
+        resolveFreeTierSandboxReuse({
+          currentSessionId: "new",
+          currentSandboxState: null,
+          currentProjectId: "project-A",
+          currentRepoOwner: "org",
+          currentRepoName: "repo",
+          requestedProviderType: "boxd",
+          userPlan,
+          userSessions: [candidate],
+        }).mode,
+      ).toBe("attach-existing");
+    }
+  });
+
   test("free user reuses sandbox from an archived chat if not deleted", () => {
     const archivedBoxd = boxdState("mach_archived_1");
     const res = resolveFreeTierSandboxReuse({

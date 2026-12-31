@@ -12,6 +12,14 @@ export type { SandboxStatus };
 export type { SandboxState } from "./state.ts";
 export type { DriveMountConfig };
 
+/** Exact existing Boxd physical identity established by a server-side
+ * account admission preflight; evidence only, never deletion authority. */
+export type BoxdExistingIdentity = {
+  machineId: string;
+  machineName: string;
+  allocatedVcpus: number;
+};
+
 /**
  * Base connect options for all sandbox types.
  *
@@ -72,6 +80,14 @@ export interface ConnectOptions {
   resume?: boolean;
   /** Whether to create the named sandbox when it does not already exist */
   createIfMissing?: boolean;
+  /** Exact known existing physical machine, checked before any provider wake. */
+  boxdExistingIdentity?: BoxdExistingIdentity;
+  /** Recheck ownership after provider discovery and immediately before a paid wake. */
+  boxdBeforeExistingWake?: (
+    observed: Omit<BoxdExistingIdentity, "allocatedVcpus"> & {
+      allocatedVcpus: number | null;
+    },
+  ) => Promise<void>;
   /** Durable receipt hooks for admitted Boxd creates. They must complete
    * before dispatch and before any setup on a successfully created machine. */
   boxdAllocationEvidence?: {

@@ -12,6 +12,7 @@ import {
   markSandboxAdmissionUncertain,
   publishSandboxAdmission,
   publishExistingSandbox,
+  preflightExistingSandboxAlias,
   sandboxWorkspacePublicationFence,
   sandboxAdmissionWorkspaceFingerprint,
   getSandboxAdmissionBySessionId,
@@ -31,6 +32,7 @@ import {
   DEFAULT_SANDBOX_PROVIDER,
   requireSandboxProvider,
   type Sandbox,
+  type BoxdExistingIdentity,
   type SandboxProvider,
   type SandboxState,
   type Source,
@@ -369,6 +371,27 @@ export async function provisionSessionSandbox(params: {
     ? sandboxWorkspacePublicationFence(sourceSession)
     : undefined;
 
+  const preflightAlias = async (expectedWaitingQueueId?: string) => {
+    if (provider.id !== "boxd" || reuseDecision.mode !== "attach-existing")
+      return;
+    const preflight =
+      sourceFence &&
+      (await preflightExistingSandboxAlias(
+        publicationFence,
+        reuseDecision.targetState,
+        sourceFence,
+        expectedWaitingQueueId,
+      ));
+    if (!preflight)
+      throw new Error(
+        "Workspace changed before sandbox connection; retry from current workspace state",
+      );
+    return preflight.boxdIdentity;
+  };
+  // Check before any provider work (including setup-token minting) or queue
+  // cancellation. A valid waiting queue can pass only with its exact ID.
+  await preflightAlias(params.expectedQueueId);
+
   if (
     mustRetainBoxdWorkspace({
       state: session.sandboxState,
@@ -510,6 +533,7 @@ export async function provisionSessionSandbox(params: {
     stateOverride: SandboxState | null | undefined,
     createIfMissing: boolean,
     preserveExistingWorkspace = false,
+    boxdExistingIdentity?: BoxdExistingIdentity,
   ) => {
     const state = await buildSandboxState(session, stateOverride);
     if (
@@ -554,6 +578,33 @@ export async function provisionSessionSandbox(params: {
           drives: getSandboxDriveConfig(session.id),
         }),
         createIfMissing,
+        ...(provider.id === "boxd" &&
+        reuseDecision.mode === "attach-existing" &&
+        preserveExistingWorkspace &&
+        !createIfMissing
+          ? {
+              ...(boxdExistingIdentity ? { boxdExistingIdentity } : {}),
+              // Check even a higher-tier alias immediately before a paid wake:
+              // the plan could expire/downgrade after the first preflight. A
+              // higher plan that is still eligible retains its existing policy.
+              boxdBeforeExistingWake: async (
+                observed: Omit<BoxdExistingIdentity, "allocatedVcpus"> & {
+                  allocatedVcpus: number | null;
+                },
+              ) => {
+                const fresh = await preflightAlias();
+                if (
+                  fresh &&
+                  (fresh.machineId !== observed.machineId ||
+                    fresh.machineName !== observed.machineName ||
+                    fresh.allocatedVcpus !== observed.allocatedVcpus)
+                )
+                  throw new Error(
+                    "Workspace changed before sandbox wake; retry from current workspace state",
+                  );
+              },
+            }
+          : {}),
         ...(state.type === "boxd" && createIfMissing && admissionReservation
           ? {
               boxdAllocationEvidence: {
@@ -648,10 +699,15 @@ export async function provisionSessionSandbox(params: {
         // An attach error (including a timeout) is not proof that the source
         // VM is gone. Never clear another session's pointer or fall back to a
         // new allocation that did not pass admission.
+        // Recheck after potentially slow token setup, immediately before
+        // the provider call. Publication will check again; this is a passive
+        // preflight, not a durable grant across the external call.
+        const exact = await preflightAlias();
         sandbox = await connectWithOptions(
           reuseDecision.targetState,
           false,
           true,
+          exact,
         );
         reusedExistingWorkspace = true;
         stateOverrideForFallback = reuseDecision.targetState;
