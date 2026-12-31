@@ -32,7 +32,7 @@ import { useGitPanel } from "./git-panel-context";
 
 /**
  * Inline-editable session title ported 1:1 from Sable's `TitleName`.
- * Plain text at rest with soft hover highlight; double-click or keyboard Enter/Space opens rename.
+ * Plain text at rest with soft hover highlight; single tap/click or native keyboard activation opens rename.
  */
 function TitleName({
   sessionId,
@@ -49,22 +49,27 @@ function TitleName({
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const committedRef = useRef(false);
 
-  const commit = useCallback(async () => {
-    if (committedRef.current) return;
-    committedRef.current = true;
-    const trimmed = value.trim();
-    setEditing(false);
-    if (!trimmed || trimmed === title) {
-      setValue(title);
-      return;
-    }
-    try {
-      await onRename(trimmed);
-    } catch {
-      setValue(title);
-      toast.error("Failed to rename session");
-    }
-  }, [value, title, onRename]);
+  const commit = useCallback(
+    async (restoreFocus = false) => {
+      if (committedRef.current) return;
+      committedRef.current = true;
+      const trimmed = value.trim();
+      setEditing(false);
+      if (restoreFocus)
+        requestAnimationFrame(() => titleButtonRef.current?.focus());
+      if (!trimmed || trimmed === title) {
+        setValue(title);
+        return;
+      }
+      try {
+        await onRename(trimmed);
+      } catch {
+        setValue(title);
+        toast.error("Failed to rename session");
+      }
+    },
+    [value, title, onRename],
+  );
 
   const startEdit = useCallback(() => {
     committedRef.current = false;
@@ -87,9 +92,10 @@ function TitleName({
         onChange={(e) => setValue(e.target.value)}
         onBlur={() => void commit()}
         onKeyDown={(e) => {
+          if (isImeComposing(e.nativeEvent)) return;
           if (e.key === "Enter") {
             e.preventDefault();
-            void commit();
+            void commit(true);
           } else if (e.key === "Escape") {
             e.preventDefault();
             committedRef.current = true;
@@ -108,13 +114,7 @@ function TitleName({
       key={sessionId}
       type="button"
       className="topbar-name truncate"
-      onDoubleClick={startEdit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          startEdit();
-        }
-      }}
+      onClick={startEdit}
     >
       {title}
     </button>

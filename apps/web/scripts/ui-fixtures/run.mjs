@@ -1995,6 +1995,80 @@ async function transcriptCheck(page, viewport, theme, state, name) {
   }
   return metrics;
 }
+async function headerRenameCheck(page, _viewport, _theme, _state, name) {
+  const title = ".sable-topbar button.topbar-name";
+  const input = 'input[aria-label="Session title"]';
+  const field = `document.querySelector(${JSON.stringify(input)})`;
+  const calls = () =>
+    page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='header-rename').map(c=>c[1])",
+    );
+  await page.wait(`document.querySelector(${JSON.stringify(title)})`);
+  await focus(page, title);
+  await press(page, "Enter");
+  await page.wait(field);
+  await page.evaluate(`(${field}).select()`);
+  await page.send("Input.insertText", { text: "新しいプロジェクト" });
+  for (const composing of [true, false]) {
+    for (const key of ["Enter", "Escape"]) {
+      const defaultAllowed = await page.evaluate(
+        `(${field}).dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},isComposing:${composing},keyCode:${composing ? 0 : 229},bubbles:true,cancelable:true}))`,
+      );
+      assert.equal(
+        defaultAllowed,
+        true,
+        "IME candidate keys must keep native defaults",
+      );
+      await page.wait(field);
+      assert.deepEqual(await calls(), [], "IME candidate keys cannot rename");
+      equal(
+        await page.evaluate(`(${field}).value`),
+        "新しいプロジェクト",
+        "IME keeps the draft",
+      );
+    }
+  }
+  await press(page, "Enter");
+  await page.wait(`!document.querySelector(${JSON.stringify(input)})`);
+  await page.wait(`document.activeElement.matches(${JSON.stringify(title)})`);
+  assert.deepEqual(
+    await calls(),
+    ["新しいプロジェクト"],
+    "Normal Enter commits exactly once",
+  );
+  // Native single-click/assistive activation, rather than a double-click.
+  await page.evaluate(
+    `document.querySelector(${JSON.stringify(title)}).click()`,
+  );
+  await page.wait(field);
+  await page.evaluate(`(${field}).select()`);
+  await page.send("Input.insertText", { text: "Discard this draft" });
+  await press(page, "Escape");
+  await page.wait(`document.activeElement.matches(${JSON.stringify(title)})`);
+  assert.deepEqual(await calls(), ["新しいプロジェクト"]);
+  assert.equal(
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(title)}).textContent`,
+    ),
+    "新しいプロジェクト",
+  );
+  // Blurring to another control saves without stealing its focus.
+  await focus(page, title);
+  await press(page, "Enter");
+  await page.wait(field);
+  await page.evaluate(`(${field}).select()`);
+  await page.send("Input.insertText", { text: "Final title" });
+  const workspace = '.sable-topbar [aria-label="Show workspace"]';
+  await focus(page, workspace);
+  await page.wait(`!document.querySelector(${JSON.stringify(input)})`);
+  await page.wait(
+    `document.activeElement.matches(${JSON.stringify(workspace)})`,
+  );
+  assert.deepEqual(await calls(), ["新しいプロジェクト", "Final title"]);
+  await capture(page, name);
+  return { renameCalls: await calls() };
+}
+
 async function workspaceHeaderCheck(page, viewport, _theme, _state, name) {
   const show = '.sable-topbar [aria-label="Show workspace"]';
   const hide = '.sable-topbar [aria-label="Hide workspace"]';
@@ -4959,6 +5033,14 @@ try {
   }
   for (const viewport of viewports) {
     for (const theme of ["light", "dark"]) {
+      await runCase(
+        origin,
+        "usage-check",
+        viewport,
+        theme,
+        "header-rename",
+        headerRenameCheck,
+      );
       for (const state of ["repair-transport-idle", "repair-billing-busy"]) {
         await runCase(
           origin,

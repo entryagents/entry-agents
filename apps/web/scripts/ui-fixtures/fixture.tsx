@@ -297,6 +297,9 @@ function UsageCheckBody() {
   );
 }
 function UsageCheckFixture() {
+  const [sessionTitle, setSessionTitle] = useState(
+    "Build Multi-Creator Video Platform",
+  );
   return (
     <SWRConfig
       value={{
@@ -312,7 +315,7 @@ function UsageCheckFixture() {
             value={{
               session: {
                 id: "fixture-session",
-                title: "Build Multi-Creator Video Platform",
+                title: sessionTitle,
                 repoName: null,
                 repoOwner: null,
                 cloneUrl: null,
@@ -332,7 +335,10 @@ function UsageCheckFixture() {
               switchChat: noop,
               deleteChat: async () => {},
               renameChat: async () => {},
-              renameSessionTitle: async () => {},
+              renameSessionTitle: async (title) => {
+                calls.push(["header-rename", title]);
+                setSessionTitle(title);
+              },
             }}
           >
             <UsageCheckBody />
