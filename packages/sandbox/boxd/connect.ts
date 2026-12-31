@@ -29,6 +29,7 @@ import {
   proveLegacyDeletedBoxdReference,
 } from "./delete-receipt.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
+import { configureBoxdIdlePolicy } from "./idle-policy.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
 export class BoxdSizeVerificationError extends Error {
@@ -561,15 +562,20 @@ export async function connectBoxd(
     );
   }
 
-  const suspendSeconds = options?.autoSuspendSeconds ?? 180;
-  const hibernateSeconds = options?.autoHibernateSeconds ?? 600;
-
   if (!isLightweight) {
-    // Ensure every Boxd machine automatically suspends and hibernates on the plan's aggressive schedule.
-    await Promise.allSettled([
-      client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
-      client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
-    ]);
+    // Provider network-idle suspension/hibernation is only a fallback
+    // cost control. Entry retains its verified archive-and-delete lifecycle.
+    // Configure before the guest readiness probe, preserving the existing
+    // fallback even when a boot or resume fails.
+    await configureBoxdIdlePolicy(
+      client.machines,
+      machine,
+      {
+        suspendAfter: options?.autoSuspendSeconds ?? 180,
+        hibernateAfter: options?.autoHibernateSeconds ?? 600,
+      },
+      (message) => console.warn(message),
+    );
   }
 
   const wasAlreadyRunning = machine.status === "running";
