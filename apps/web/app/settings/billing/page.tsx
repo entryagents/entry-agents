@@ -565,7 +565,7 @@ export default function SettingsBillingPage() {
                     monthlyRetryTickets.current.has(key)
                   )
                     return;
-                  const ticket = Symbol();
+                  const ticket = Symbol("monthly retry");
                   monthlyRetryTickets.current.set(key, ticket);
                   void refreshMonthly()
                     .catch(() => {})
