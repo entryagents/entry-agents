@@ -1,3 +1,4 @@
+import { verifyStagedStartupPreflightGateStep } from "./startup-preflight-gate";
 import {
   shouldApplyPlanWindows,
   shouldMonitorPlanLimits,
@@ -278,6 +279,8 @@ type Options = {
   >;
   assistantId?: string;
   inputMessagesPersisted?: boolean;
+  /** Internal dormant direct-ingress sequencing marker, never a client field. */
+  startupPreflightOrdering?: "owner-first-v1";
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
   segmentHandoffIntentId?: string;
@@ -3117,6 +3120,38 @@ export async function runAgentWorkflow(options: Options) {
     classifyManagedOccurrenceRunEntry(options, workflowRunId).kind !== "legacy"
   )
     return;
+  const ownerFirstPreflight = options.startupPreflightOrdering !== undefined;
+  if (ownerFirstPreflight) {
+    const incoming = options.messages.at(-1);
+    // Only a fresh direct user turn with no prior preparation may opt into
+    // this dormant seam. Continuations and managed producers use their own
+    // admission contracts. Never let a malformed marker fall back to legacy.
+    if (
+      options.startupPreflightOrdering !== "owner-first-v1" ||
+      options.inputMessagesPersisted ||
+      options.isContinuationSegment ||
+      options.previousWorkflowRunId !== undefined ||
+      options.segmentHandoffIntentId !== undefined ||
+      options.unattended ||
+      options.automationId ||
+      options.automationRunId ||
+      options.prReviewRunId ||
+      options.readOnlyGithub ||
+      incoming?.role !== "user" ||
+      !incoming.id
+    )
+      return;
+    if (
+      (await verifyStagedStartupPreflightGateStep({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        chatId: options.chatId,
+        workflowRunId,
+        userMessageId: incoming.id,
+      })) !== true
+    )
+      return;
+  }
   const writable = getWritable<UIMessageChunk>();
 
   let admittedSegmentDigest: string | undefined;
@@ -3182,13 +3217,16 @@ export async function runAgentWorkflow(options: Options) {
 
   // Observe rejection immediately while the run claims the stream slot.
   // The owning run checks it before any inference or sandbox work.
-  const inputMessagesPersistPromise =
+  const startInputMessagesPersist = () =>
     options.inputMessagesPersisted || options.isContinuationSegment
       ? Promise.resolve({ ok: true } as const)
       : persistInputMessages(options.chatId, resolvedMessages).then(
           () => ({ ok: true }) as const,
           (error: unknown) => ({ ok: false, error }) as const,
         );
+  const preclaimInput = ownerFirstPreflight
+    ? undefined
+    : startInputMessagesPersist();
   const initialTeamRoleModels =
     options.teamRoleModels ?? options.agentOptions?.teamRoleModels;
   const latestPromptText = Array.isArray(latestMessage.parts)
@@ -3209,46 +3247,51 @@ export async function runAgentWorkflow(options: Options) {
             : {}),
         }
       : undefined;
-  const modelRuntimePromise = resolveChatModelRuntime({
-    userId: options.userId,
-    sessionId: options.sessionId,
-    chatId: options.chatId,
-    requestUrl: options.requestUrl,
-    authSession: options.authSession,
-    workflowRunId,
-    ...(latestPromptText ? { latestPromptText } : {}),
-    ...(!options.isContinuationSegment &&
-    latestMessage.role === "user" &&
-    !options.unattended &&
-    !options.prReviewRunId &&
-    !options.automationRunId &&
-    !options.automationId &&
-    !options.readOnlyGithub
-      ? {
-          observeInitialAutoDecision: true as const,
-          ...(!options.agentOptions?.model
-            ? { allowNativeSnapPilot: true as const }
-            : {}),
-        }
-      : {}),
-    ...(continuationModel ? { continuationModel } : {}),
-    ...(options.isContinuationSegment && options.modelCreditTariff
-      ? { modelCreditTariff: options.modelCreditTariff }
-      : {}),
-    ...(options.isContinuationSegment && !options.modelCreditTariff
-      ? { legacyContinuation: true }
-      : {}),
-    ...(options.overrideModelId !== undefined
-      ? { overrideModelId: options.overrideModelId }
-      : {}),
-    ...(options.overrideReasoningEffort !== undefined
-      ? { overrideReasoningEffort: options.overrideReasoningEffort }
-      : {}),
-    ...(initialTeamRoleModels && Object.keys(initialTeamRoleModels).length > 0
-      ? { teamRoleModels: initialTeamRoleModels }
-      : {}),
-  });
-  // Self-register this workflow's runId onto the chat as the very first step.
+  const startModelRuntime = () =>
+    resolveChatModelRuntime({
+      userId: options.userId,
+      sessionId: options.sessionId,
+      chatId: options.chatId,
+      requestUrl: options.requestUrl,
+      authSession: options.authSession,
+      workflowRunId,
+      ...(latestPromptText ? { latestPromptText } : {}),
+      ...(!options.isContinuationSegment &&
+      latestMessage.role === "user" &&
+      !options.unattended &&
+      !options.prReviewRunId &&
+      !options.automationRunId &&
+      !options.automationId &&
+      !options.readOnlyGithub
+        ? {
+            observeInitialAutoDecision: true as const,
+            ...(!options.agentOptions?.model
+              ? { allowNativeSnapPilot: true as const }
+              : {}),
+          }
+        : {}),
+      ...(continuationModel ? { continuationModel } : {}),
+      ...(options.isContinuationSegment && options.modelCreditTariff
+        ? { modelCreditTariff: options.modelCreditTariff }
+        : {}),
+      ...(options.isContinuationSegment && !options.modelCreditTariff
+        ? { legacyContinuation: true }
+        : {}),
+      ...(options.overrideModelId !== undefined
+        ? { overrideModelId: options.overrideModelId }
+        : {}),
+      ...(options.overrideReasoningEffort !== undefined
+        ? { overrideReasoningEffort: options.overrideReasoningEffort }
+        : {}),
+      ...(initialTeamRoleModels && Object.keys(initialTeamRoleModels).length > 0
+        ? { teamRoleModels: initialTeamRoleModels }
+        : {}),
+    });
+  const preclaimModel = ownerFirstPreflight ? undefined : startModelRuntime();
+  // Self-register the workflow before agent-loop work. The dormant marked
+  // protocol also defers the effectful input/model preflight until this claim.
+  // Legacy unmarked histories preserve their original preflight ordering.
+  // Self-register this workflow's runId onto the chat.
   // The HTTP POST handler also writes this (via compareAndSetChatActiveStreamId
   // after `start()` returns), but that write is best-effort and can be lost
   // when the client disconnects early and the function is torn down before
@@ -3294,10 +3337,11 @@ export async function runAgentWorkflow(options: Options) {
   if (activeStreamClaim === "conflict") {
     // Another workflow claimed the slot (or the chat was already stopped)
     // while this run was queued or starting. Do not enter the agent loop;
-    // input persistence and model-selection preflight already started above.
+    // legacy input persistence and model-selection preflight may already
+    // have started; the dormant marked path defers both.
     await Promise.allSettled([
-      inputMessagesPersistPromise,
-      modelRuntimePromise,
+      preclaimInput,
+      preclaimModel,
       cancelWorkflowRunStep(workflowRunId).catch(() => {}),
       releaseUserBillingTurnStep(options.userId, workflowRunId).catch(() => {}),
     ]);
@@ -3305,23 +3349,27 @@ export async function runAgentWorkflow(options: Options) {
     return;
   }
 
-  if (activeStreamClaim === "error") {
+  if (
+    activeStreamClaim === "error" ||
+    (ownerFirstPreflight && activeStreamClaim !== "claimed")
+  ) {
     // No positive stream ownership receipt, so never enter the agent loop,
-    // persist agent-loop assistant output, or run sandbox tools. Effectful
-    // input/model-selection preflight has already started; settle it before
-    // releasing this run's exact billing slot.
+    // persist agent-loop assistant output, or run sandbox tools. Settle any
+    // already-started legacy effectful preflight before releasing this run's
+    // exact billing slot; marked owner-first preflight has not started.
     // Unlike conflict cancellation, throw a terminal failure only after
     // local cleanup; self-cancellation could interrupt that cleanup.
-    await Promise.allSettled([
-      inputMessagesPersistPromise,
-      modelRuntimePromise,
-    ]);
+    await Promise.allSettled([preclaimInput, preclaimModel]);
     await releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
       () => {},
     );
     await closeStream(writable).catch(() => {});
     throw new Error("Chat run ownership could not be confirmed. Try again.");
   }
+
+  const inputMessagesPersistPromise =
+    preclaimInput ?? startInputMessagesPersist();
+  const modelRuntimePromise = preclaimModel ?? startModelRuntime();
 
   let selectedModelId: string | undefined =
     options.selectedModelId ?? undefined;
