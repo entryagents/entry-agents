@@ -216,7 +216,7 @@ describe("connectBoxd stability", () => {
       ["stopped", "machines.start"],
       ["hibernated", "machines.wake"],
       ["suspended", "machines.resume"],
-    ]) {
+    ] as const) {
       calls.length = 0;
       machineStatus = status;
       await connectBoxd(state, {
