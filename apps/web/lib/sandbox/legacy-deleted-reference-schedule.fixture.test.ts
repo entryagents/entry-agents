@@ -6,6 +6,7 @@ const previous = {
   endpoint: process.env.BOXD_BASE_URL,
 };
 const sessions = new Proxy({}, { get: (_, key) => String(key) });
+const chats = new Proxy({}, { get: (_, key) => String(key) });
 let queried = 0;
 let bound = 0;
 const one = {
@@ -34,7 +35,7 @@ mock.module("drizzle-orm", () => ({
   and: (...x: unknown[]) => x,
   sql: (s: TemplateStringsArray, ...x: unknown[]) => [s, x],
 }));
-mock.module("@/lib/db/schema", () => ({ sessions }));
+mock.module("@/lib/db/schema", () => ({ chats, sessions }));
 mock.module("@/lib/db/client", () => ({
   db: {
     select: (fields: Record<string, unknown>) => {

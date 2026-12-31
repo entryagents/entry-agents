@@ -68,6 +68,12 @@ export async function settleLegacyDeletedReference(
       .where(whereMachine)
       .orderBy(sessions.id)
       .for("update");
+    // Only the precise single-owner stale aggregate state is exceptional.
+    // Sharing/alias groups keep the original running-status restriction.
+    const runningHibernated =
+      rows.length === 1 &&
+      rows[0]?.status === "running" &&
+      rows[0]?.lifecycleState === "hibernated";
     const now = Date.now();
     if (
       rows.length > 256 ||
@@ -87,7 +93,7 @@ export async function settleLegacyDeletedReference(
           ("sandboxId" in state &&
             state.sandboxId &&
             state.sandboxId !== machineId) ||
-          row.status === "running" ||
+          (row.status === "running" && !runningHibernated) ||
           row.activeSandboxCommand ||
           row.sandboxProvisioningRunId ||
           row.lifecycleRunId ||
@@ -126,6 +132,39 @@ export async function settleLegacyDeletedReference(
       .where(inArray(sandboxAdmissions.sessionId, ids))
       .limit(1);
     if (reservation) return null;
+    // For the newly admitted stale aggregate, lock every bounded child
+    // chat and retain its exact terminal evidence through provider proof.
+    // The session FOR UPDATE above also fences new FK-linked chat insertion.
+    // A current owner can never be inferred terminal from the session label.
+    if (runningHibernated) {
+      const terminalChats = await tx
+        .select({
+          id: chats.id,
+          status: chats.status,
+          activeStreamId: chats.activeStreamId,
+          lastSettledStreamId: chats.lastSettledStreamId,
+          runStatusUpdatedAt: chats.runStatusUpdatedAt,
+          assistantCheckpointRevision: chats.assistantCheckpointRevision,
+        })
+        .from(chats)
+        .where(eq(chats.sessionId, sessionId))
+        .orderBy(chats.id)
+        .limit(257)
+        .for("update");
+      if (
+        terminalChats.length > 256 ||
+        !terminalChats.some((chat) =>
+          ["completed", "failed", "cancelled"].includes(chat.status),
+        ) ||
+        terminalChats.some(
+          (chat) =>
+            chat.activeStreamId !== null ||
+            !["idle", "completed", "failed", "cancelled"].includes(chat.status),
+        )
+      )
+        return null;
+      return { rows, terminalChats };
+    }
     const [active] = await tx
       .select({ id: chats.id })
       .from(chats)
@@ -144,13 +183,13 @@ export async function settleLegacyDeletedReference(
         ),
       )
       .limit(1);
-    return active ? null : rows;
+    return active ? null : { rows, terminalChats: null };
   };
   const before = await db.transaction(readGroup);
   if (!before) return false;
   const since = Math.max(
     Date.now() - HISTORY_MS,
-    before.reduce(
+    before.rows.reduce(
       (oldest, row) => Math.min(oldest, row.createdAt.getTime()),
       Date.now(),
     ),
@@ -167,7 +206,7 @@ export async function settleLegacyDeletedReference(
     const current = await readGroup(tx);
     if (!current || JSON.stringify(current) !== JSON.stringify(before))
       return false;
-    for (const row of current) {
+    for (const row of current.rows) {
       const changed = await tx
         .update(sessions)
         .set({

@@ -3,7 +3,7 @@ import { and, sql } from "drizzle-orm";
 import { startLegacyDeletedReferenceReconciliation } from "@/lib/release-admission/start";
 import { archiveSandboxStopWorkflow } from "@/app/workflows/archive-sandbox-stop";
 import { db } from "@/lib/db/client";
-import { sessions } from "@/lib/db/schema";
+import { chats, sessions } from "@/lib/db/schema";
 import type { ScheduledLegacyDeletedReference } from "./legacy-deleted-reference";
 
 /** Bounded existing maintenance: no inline provider lookup on admission or
@@ -30,7 +30,29 @@ export async function scheduleLegacyDeletedReferences(): Promise<number> {
         sql`NULLIF(${sessions.sandboxState}->>'machineId','') IS NOT NULL`,
         sql`NULLIF(${sessions.sandboxState}->>'machineName','') IS NOT NULL`,
         sql`${sessions.sandboxState}->>'machineId' <> ${host}`,
-        sql`${sessions.status} <> 'running'`,
+        // A stale aggregate "running" status must not strand a genuinely
+        // terminal hibernated reference. This is candidate selection only;
+        // settlement repeats the evidence under the exact owner/group locks.
+        sql`(
+          ${sessions.status} <> 'running'
+          OR (
+            ${sessions.status} = 'running'
+            AND ${sessions.lifecycleState} = 'hibernated'
+            AND EXISTS (
+              SELECT 1 FROM ${chats}
+              WHERE ${chats.sessionId} = ${sessions.id}
+              AND ${chats.status} IN ('completed','failed','cancelled')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ${chats}
+              WHERE ${chats.sessionId} = ${sessions.id}
+              AND (
+                ${chats.activeStreamId} IS NOT NULL
+                OR ${chats.status} NOT IN ('idle','completed','failed','cancelled')
+              )
+            )
+          )
+        )`,
         sql`${sessions.lifecycleRunId} IS NULL`,
         sql`${sessions.activeSandboxCommand} IS NULL`,
         sql`${sessions.sandboxProvisioningRunId} IS NULL`,
