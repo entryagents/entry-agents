@@ -22,12 +22,22 @@ let chatRecord: {
 let sessionRecord: {
   id: string;
   userId: string;
+  sandboxState?: { type: "boxd"; machineId: string };
+  lifecycleVersion?: number;
 } | null = {
   id: "session-1",
   userId: "user-1",
 };
 
 let cancelShouldThrow = false;
+let callbacks: Array<() => Promise<void>> = [];
+const realNextServer = await import("next/server");
+mock.module("next/server", () => ({
+  ...realNextServer,
+  after: (callback: () => Promise<void>) => {
+    callbacks.push(callback);
+  },
+}));
 
 const spies = {
   cancel: mock(() => {
@@ -49,7 +59,22 @@ const spies = {
   setChatRunStatus: mock(() => Promise.resolve(true)),
   markLinkedRunCancelledForChat: mock(() => Promise.resolve()),
   releaseUserBillingTurn: mock(() => Promise.resolve()),
+  kickSharedTerminal: mock(async (_event: unknown) => {}),
+  captureTerminal: mock(async (_event: unknown) => [
+    {
+      id: "session-1",
+      lifecycleVersion: 9,
+      lastActivity: "fixture",
+      deadline: "fixture",
+    },
+  ]),
 };
+mock.module("@/lib/sandbox/shared-terminal-lifecycle", () => ({
+  captureSharedTerminalBeforeSettlement: spies.captureTerminal,
+}));
+mock.module("@/lib/sandbox/lifecycle-kick", () => ({
+  runKickSharedTerminalLifecycleWorkflow: spies.kickSharedTerminal,
+}));
 
 mock.module("@/lib/automations/runner", () => ({
   markLinkedRunCancelledForChat: spies.markLinkedRunCancelledForChat,
@@ -121,6 +146,7 @@ beforeEach(() => {
     activeStreamId: "wrun_active-123",
   };
   cancelShouldThrow = false;
+  callbacks = [];
   Object.values(spies).forEach((s) => s.mockClear());
 });
 
@@ -217,6 +243,51 @@ describe("POST /api/chat/[chatId]/stop", () => {
       "wrun_active-123",
       null,
     );
+  });
+
+  test("successful Boxd stop returns before the exact terminal candidate callback", async () => {
+    sessionRecord = {
+      id: "session-1",
+      userId: "user-1",
+      sandboxState: { type: "boxd", machineId: "fixture-vm" },
+      lifecycleVersion: 9,
+    };
+    const { POST } = await routeModulePromise;
+    expect((await POST(createStopRequest(), routeContext)).ok).toBe(true);
+    expect(callbacks).toHaveLength(1);
+    expect(spies.kickSharedTerminal).not.toHaveBeenCalled();
+    await callbacks[0]!();
+    expect(spies.kickSharedTerminal).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      userId: "user-1",
+      machineId: "fixture-vm",
+      lifecycleVersion: 9,
+      chatId: "chat-1",
+      workflowRunId: "wrun_active-123",
+      terminalActivity: [
+        {
+          id: "session-1",
+          lifecycleVersion: 9,
+          lastActivity: "fixture",
+          deadline: "fixture",
+        },
+      ],
+    });
+    expect(spies.captureTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  test("failed stream-owner CAS does not queue terminal cleanup", async () => {
+    sessionRecord = {
+      id: "session-1",
+      userId: "user-1",
+      sandboxState: { type: "boxd", machineId: "fixture-vm" },
+      lifecycleVersion: 9,
+    };
+    spies.compareAndSetChatActiveStreamId.mockResolvedValueOnce(false);
+    const { POST } = await routeModulePromise;
+    expect((await POST(createStopRequest(), routeContext)).ok).toBe(true);
+    expect(callbacks).toHaveLength(0);
+    expect(spies.kickSharedTerminal).not.toHaveBeenCalled();
   });
 
   test("guards the cancelled write on the stream-owning run", async () => {

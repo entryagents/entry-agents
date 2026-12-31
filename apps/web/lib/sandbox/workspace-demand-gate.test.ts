@@ -19,6 +19,7 @@ function fixture() {
       lifecycleState: null as string | null,
       lifecycleError: null as string | null,
       lifecycleRunId: null as string | null,
+      lifecycleVersion: undefined as number | undefined,
       sandboxProvisioningRunId: null as string | null,
       sandboxState: null as SandboxState | null,
     },
@@ -64,6 +65,54 @@ function fixture() {
 }
 
 describe("first real sandbox-tool demand", () => {
+  test("only the exact non-host canary handle carries machine eligibility", async () => {
+    const keys = [
+      "ENTRY_ENABLE_VERIFIED_BOXD_DELETE",
+      "ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID",
+      "ENTRY_HOSTING_BOXD_MACHINE_ID",
+    ] as const;
+    const old = keys.map((key) => process.env[key]);
+    try {
+      const { state, before } = fixture();
+      state.row.lifecycleState = "active";
+      state.row.lifecycleVersion = 7;
+      state.row.sandboxState = live;
+      delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+      expect((await before()).sharedTerminalMachineEligible).toBeUndefined();
+      process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE = "isolated-canary";
+      process.env.ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID = "different";
+      expect((await before()).sharedTerminalMachineEligible).toBeUndefined();
+      process.env.ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID = live.machineId;
+      delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+      expect((await before()).sharedTerminalMachineEligible).toBe(true);
+      process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = live.machineId;
+      expect((await before()).sharedTerminalMachineEligible).toBeUndefined();
+    } finally {
+      keys.forEach((key, i) => {
+        if (old[i] === undefined) delete process.env[key];
+        else process.env[key] = old[i];
+      });
+    }
+  });
+
+  test("returns the exact sandbox generation observed with the tool-demand handle", async () => {
+    const { state, before } = fixture();
+    state.row.lifecycleState = "active";
+    state.row.lifecycleVersion = 7;
+    state.row.sandboxState = live;
+    expect(await before()).toEqual({
+      sandboxState: live,
+      sandboxLifecycleVersion: 7,
+    });
+    state.row.lifecycleVersion = 8;
+    expect(await before()).toEqual({
+      sandboxState: live,
+      sandboxLifecycleVersion: 8,
+    });
+    state.row.lifecycleVersion = undefined;
+    expect(await before()).toEqual({ sandboxState: live });
+  });
+
   test("an existing claim with no admission gets one observation and uses only verified active state", async () => {
     const { state, before } = fixture();
     state.row.sandboxProvisioningRunId = "old-terminal-run";

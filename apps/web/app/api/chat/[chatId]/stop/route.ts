@@ -1,4 +1,5 @@
 import { getRun } from "workflow/api";
+import { after } from "next/server";
 import {
   requireAuthenticatedUser,
   requireOwnedChatById,
@@ -97,6 +98,29 @@ export async function POST(request: Request, context: RouteContext) {
     // Best-effort — don't block cancellation if persistence fails.
   }
 
+  // Observe the exact group before settlement, while this stream still
+  // owns the chat. A later background callback must never sample fresh
+  // workspace activity and call it evidence from the cancelled run.
+  const original = chatContext.sessionRecord;
+  const terminalEvent =
+    original?.sandboxState?.type === "boxd" && original.sandboxState.machineId
+      ? {
+          sessionId: original.id,
+          userId: authResult.userId,
+          machineId: original.sandboxState.machineId,
+          lifecycleVersion: original.lifecycleVersion,
+          chatId,
+          workflowRunId: activeStreamId,
+        }
+      : null;
+  const terminalActivity = terminalEvent
+    ? await import("@/lib/sandbox/shared-terminal-lifecycle")
+        .then(({ captureSharedTerminalBeforeSettlement }) =>
+          captureSharedTerminalBeforeSettlement(terminalEvent),
+        )
+        .catch(() => null)
+    : null;
+
   // 1. Durably mark the chat as cancelled in the database FIRST.
   // This serves as an immediate cooperative stop signal picked up
   // by startStopMonitor and step loops within ~1000ms. Guarded on the run
@@ -154,27 +178,34 @@ export async function POST(request: Request, context: RouteContext) {
   // cancellation succeeds or the run is definitively gone. Leaving activeStreamId
   // intact on transient errors preserves ownership for retry and reconciliation.
   let cancelError: unknown = null;
+  let clearedTerminalStream = false;
   try {
     const run = getRun(activeStreamId);
     await run.cancel({ cancelReason: "User stopped chat run" });
-    await compareAndSetChatActiveStreamId(chatId, activeStreamId, null).catch(
-      (err: unknown) => {
-        console.error(
-          `[workflow] Failed to clear activeStreamId for chat ${chatId}:`,
-          err,
-        );
-      },
-    );
+    clearedTerminalStream = await compareAndSetChatActiveStreamId(
+      chatId,
+      activeStreamId,
+      null,
+    ).catch((err: unknown) => {
+      console.error(
+        `[workflow] Failed to clear activeStreamId for chat ${chatId}:`,
+        err,
+      );
+      return false;
+    });
   } catch (error) {
     if (isDefinitelyGoneRunError(error)) {
-      await compareAndSetChatActiveStreamId(chatId, activeStreamId, null).catch(
-        (err: unknown) => {
-          console.error(
-            `[workflow] Failed to clear activeStreamId for gone run on chat ${chatId}:`,
-            err,
-          );
-        },
-      );
+      clearedTerminalStream = await compareAndSetChatActiveStreamId(
+        chatId,
+        activeStreamId,
+        null,
+      ).catch((err: unknown) => {
+        console.error(
+          `[workflow] Failed to clear activeStreamId for gone run on chat ${chatId}:`,
+          err,
+        );
+        return false;
+      });
     } else {
       cancelError = error;
       console.warn(
@@ -202,6 +233,38 @@ export async function POST(request: Request, context: RouteContext) {
     );
   }
 
+  // A cancellation acknowledgement alone is not process-quiescence proof.
+  // Only a successful owner-guarded stream settlement schedules a candidate;
+  // the scheduler rereads all durable writers and the normal backup/delete
+  // gate still decides whether anything can be stopped.
+  if (clearedTerminalStream && terminalEvent) {
+    const event = {
+      ...terminalEvent,
+      ...(terminalActivity ? { terminalActivity } : {}),
+    };
+    // Workflow start verification can stall; the HTTP stop acknowledgement
+    // must not wait for it. The exact CAS and consumer checks happen in the
+    // callback, and existing lifecycle schedulers remain available on loss.
+    try {
+      after(async () => {
+        try {
+          const { runKickSharedTerminalLifecycleWorkflow } =
+            await import("@/lib/sandbox/lifecycle-kick");
+          await runKickSharedTerminalLifecycleWorkflow(event);
+        } catch (error) {
+          console.warn(
+            "[workflow] Failed to schedule terminal workspace candidate",
+            error,
+          );
+        }
+      });
+    } catch (error) {
+      console.warn(
+        "[workflow] Unable to arrange terminal workspace callback",
+        error,
+      );
+    }
+  }
   return Response.json({ success: true });
 }
 

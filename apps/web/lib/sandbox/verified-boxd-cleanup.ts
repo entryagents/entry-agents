@@ -41,6 +41,9 @@ export async function cleanupBoxdWorkspace(
       userId: string;
       runId: string;
       lifecycleVersion: number;
+      /** Immediate shared-plan cleanup must recheck its original activity and
+       * durable consumers inside the actual claim/receipt transaction. */
+      sharedTerminalActivity?: import("@/lib/db/sessions").BoxdSharedTerminalActivityProof;
     };
     /** Admission may settle an already-dispatched exact marker only. */
     settleOnly?: {
@@ -68,6 +71,11 @@ export async function cleanupBoxdWorkspace(
   )
     return false;
   const expectedLifecycle = options?.expectedLifecycle;
+  const isSharedTerminal =
+    expectedLifecycle?.runId.startsWith("lifecycle-boxd-v2:last-worker:") ===
+    true;
+  if (isSharedTerminal !== Boolean(expectedLifecycle?.sharedTerminalActivity))
+    return false;
   if (
     expectedLifecycle &&
     (!options?.expectedMachineId ||
@@ -176,10 +184,22 @@ export async function cleanupBoxdWorkspace(
   // The admission retry holds the owner lock before the existing group lock,
   // matching fresh admission's ordering. The read-only settlement must not
   // clear a handle with an unbound alias or pending reservation.
+  const sharedTerminalGuard = isSharedTerminal
+    ? await import("./shared-terminal-lifecycle")
+    : undefined;
+  const scope = { sessionId, userId: session.userId, machineId };
   const lockSettlementOwner = async (
     tx: Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0],
+    requireSharedPlan = true,
   ) => {
-    if (!options?.settleOnly) return true;
+    if (sharedTerminalGuard && requireSharedPlan)
+      return (
+        (await sharedTerminalGuard.lockSharedTerminalCleanupOwner(
+          tx,
+          scope,
+        )) === "shared"
+      );
+    if (!options?.settleOnly && !sharedTerminalGuard) return true;
     const [owner] = await tx
       .select({ id: users.id })
       .from(users)
@@ -242,6 +262,21 @@ export async function cleanupBoxdWorkspace(
       .limit(1);
     return Boolean(admission);
   };
+  const hasSharedTerminalConflict = async (
+    tx: Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0],
+    group: readonly CleanupRow[],
+  ) => {
+    if (!sharedTerminalGuard) return false;
+    if (!state.machineName || !expectedLifecycle?.sharedTerminalActivity)
+      return true;
+    return sharedTerminalGuard.hasSharedTerminalCleanupConflict(
+      tx,
+      scope,
+      state.machineName,
+      group.map((row) => row.id),
+      expectedLifecycle.sharedTerminalActivity,
+    );
+  };
   const activeStatuses = ["queued", "running", "sleeping", "resuming"] as const;
   const acquire = await db.transaction(async (tx) => {
     if (!(await lockSettlementOwner(tx))) return null;
@@ -265,6 +300,7 @@ export async function cleanupBoxdWorkspace(
       return null;
     if (await hasOtherOwnerReference(tx)) return null;
     if (await hasSettlementConflict(tx, group)) return null;
+    if (await hasSharedTerminalConflict(tx, group)) return null;
     if (
       pendingDelete &&
       group.some(
@@ -345,7 +381,7 @@ export async function cleanupBoxdWorkspace(
     finish = false,
   ) => {
     const committed = await db.transaction(async (tx) => {
-      if (!(await lockSettlementOwner(tx)))
+      if (!(await lockSettlementOwner(tx, Boolean(snapshot))))
         throw new Error("Workspace cleanup owner changed; retaining state");
       const group = await tx
         .select(cleanupFields)
@@ -404,6 +440,10 @@ export async function cleanupBoxdWorkspace(
       )
         throw new Error("Workspace became active; retaining state");
       if (snapshot) {
+        if (await hasSharedTerminalConflict(tx, group))
+          throw new Error(
+            "Shared terminal cleanup activity or consumers changed; retaining state",
+          );
         if (!preparation)
           throw new Error("Provider deletion scope was not captured");
         const createdAt = new Date();

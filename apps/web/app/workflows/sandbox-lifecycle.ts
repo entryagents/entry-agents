@@ -194,7 +194,7 @@ export async function sandboxLifecycleWorkflow(
 
     const now = Date.now();
     const wakeAtMs = Math.max(
-      decision.wakeAtMs,
+      reason === "shared-last-worker-finished" ? now : decision.wakeAtMs,
       now + SANDBOX_LIFECYCLE_MIN_SLEEP_MS,
     );
     await sleep(new Date(wakeAtMs));

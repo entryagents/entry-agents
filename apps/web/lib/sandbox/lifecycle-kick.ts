@@ -198,6 +198,42 @@ export async function runKickSandboxLifecycleWorkflow(input: {
   await startLifecycleRun(input.sessionId, input.reason, runId, boxdScope);
 }
 
+/** A terminal event may schedule one immediate shared-VM candidate only.
+ * Existing workflow leases stay owned. An immediate candidate uses only an
+ * empty alias slot; waking a sleeping owner needs a durable wake protocol.
+ * The normal cleanup gate is not changed. */
+export async function runKickSharedTerminalLifecycleWorkflow(
+  input: import("./shared-terminal-lifecycle").SharedTerminalEvent,
+  fallbackOtherPlans = false,
+): Promise<void> {
+  const {
+    claimSharedTerminalLifecycleCandidate,
+    createSharedTerminalLifecycleRunId,
+  } = await import("./shared-terminal-lifecycle");
+  const runId = createSharedTerminalLifecycleRunId();
+  const candidate = await claimSharedTerminalLifecycleCandidate(input, runId);
+  if (
+    (candidate.status === "not-shared" && fallbackOtherPlans) ||
+    candidate.status === "activity-newer"
+  ) {
+    await runKickSandboxLifecycleWorkflow({
+      sessionId: input.sessionId,
+      reason: "turn-finished",
+    });
+  } else if (candidate.status === "gate-disabled") {
+    console.log(
+      "[Lifecycle] Shared workspace cleanup gated; no immediate workflow started.",
+    );
+  } else if (candidate.status === "claimed") {
+    await startLifecycleRun(
+      candidate.sessionId,
+      "shared-last-worker-finished",
+      runId,
+      candidate.scope,
+    );
+  }
+}
+
 export async function kickSandboxLifecycleWorkflow(
   input: KickSandboxLifecycleInput,
 ): Promise<void> {

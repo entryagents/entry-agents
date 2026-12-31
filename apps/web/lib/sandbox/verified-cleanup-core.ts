@@ -21,6 +21,19 @@ export function isVerifiedDeleteEnabled(
   );
 }
 
+/** Scheduling hint only. Every claim/receipt repeats the actual gate and
+ * owner-plan check. The hosting VM is never a terminal cleanup candidate. */
+export function isSharedTerminalMachineEligible(
+  env: Record<string, string | undefined>,
+  machineId?: string,
+): boolean {
+  return (
+    Boolean(machineId) &&
+    env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() !== machineId &&
+    isVerifiedDeleteEnabled(env, machineId)
+  );
+}
+
 /** The destructive boundary: persist a verified current archive before deletion;
  * clear the handle only after provider absence has been independently confirmed.
  * The adapter supplies locking, currentness proof and strict provider errors.

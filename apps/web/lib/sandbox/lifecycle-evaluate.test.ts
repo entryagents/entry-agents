@@ -53,6 +53,7 @@ const spies = {
   stop: stopSpy,
   cleanupBoxdWorkspace: mock(async (_sessionId: string) => true),
   verifyRunState: mock(async () => "alive" as const),
+  sharedCandidateCurrent: mock(async () => false),
 };
 
 mock.module("@/lib/db/sessions", () => ({
@@ -64,6 +65,10 @@ mock.module("@/lib/db/sessions", () => ({
 
 mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
   cleanupBoxdWorkspace: spies.cleanupBoxdWorkspace,
+}));
+
+mock.module("./shared-terminal-lifecycle", () => ({
+  isSharedTerminalLifecycleCandidateCurrent: spies.sharedCandidateCurrent,
 }));
 
 mock.module("@/lib/workflow-run-recovery", () => ({
@@ -226,6 +231,56 @@ describe("evaluateSandboxLifecycle", () => {
         lifecycleVersion: 6,
       },
     });
+  });
+  test("immediate shared candidate needs fresh plan and consumer evidence", async () => {
+    const runId = "lifecycle-boxd-v2:last-worker:fixture";
+    sessionRecord = {
+      ...sessionRecord!,
+      userId: "owner",
+      lifecycleRunId: runId,
+      lifecycleVersion: 5,
+      hibernateAfter: new Date(Date.now() + 60_000),
+    };
+    const scope = {
+      userId: "owner",
+      machineId: "machine-session-1",
+      lifecycleVersion: 5,
+      sharedTerminalActivity: [
+        {
+          id: "session-1",
+          lifecycleVersion: 5,
+          lastActivity: "fixture",
+          deadline: "fixture",
+        },
+      ],
+      runId,
+    };
+    expect(
+      await evaluateSandboxLifecycle(
+        "session-1",
+        "shared-last-worker-finished",
+        scope,
+      ),
+    ).toEqual({ action: "skipped", reason: "shared-terminal-candidate-stale" });
+    expect(spies.cleanupBoxdWorkspace).not.toHaveBeenCalled();
+    spies.sharedCandidateCurrent.mockResolvedValueOnce(true);
+    expect(
+      await evaluateSandboxLifecycle(
+        "session-1",
+        "shared-last-worker-finished",
+        scope,
+      ),
+    ).toEqual({ action: "hibernated" });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+      expectedMachineId: "machine-session-1",
+      expectedLifecycle: {
+        userId: "owner",
+        runId,
+        lifecycleVersion: 5,
+        sharedTerminalActivity: scope.sharedTerminalActivity,
+      },
+    });
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
   });
   test("not-due Boxd workspace does not begin cleanup", async () => {
     sessionRecord = {

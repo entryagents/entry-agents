@@ -62,11 +62,11 @@ let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
   cancelledReason?: "managed_pr_closed";
-  sandboxState?: {
-    type: "vercel";
-    sandboxName: string;
-    expiresAt: number;
-  };
+  sandboxState?:
+    | { type: "vercel"; sandboxName: string; expiresAt: number }
+    | { type: "boxd"; machineId: string; machineName: string };
+  sandboxLifecycleVersion?: number;
+  sharedTerminalMachineEligible?: true;
   workingDirectory?: string;
   currentBranch?: string;
   environmentDetails?: string;
@@ -194,7 +194,16 @@ const spies = {
     Promise.resolve(),
   ),
   refreshLifecycleActivity: mock(() => Promise.resolve()),
-  kickSandboxLifecycleStep: mock(() => Promise.resolve()),
+  kickSandboxLifecycleStep: mock((_sessionId?: unknown, _terminal?: unknown) =>
+    Promise.resolve(),
+  ),
+  captureSharedTerminalActivityStep: mock(
+    (
+      _event?: unknown,
+    ): Promise<
+      import("@/lib/db/sessions").BoxdSharedTerminalActivityProof | null
+    > => Promise.resolve(null),
+  ),
   hasAutoCommitChangesStep: mock(() => Promise.resolve(true)),
   runAutoCommitStep: mock(() =>
     Promise.resolve({ committed: false, pushed: false }),
@@ -300,7 +309,7 @@ let agentPostFinishFaults = 0;
 let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
-let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
+let simulateWorkspaceToolDemand: boolean | "reconnect" | "ready" = false;
 let simulateVercelCliDemand = false;
 let testVercelToken: string | null = null;
 const vercelToolResults: unknown[] = [];
@@ -492,7 +501,17 @@ mock.module("@/app/config", () => ({
             : options?.sandboxLifecycleHooks?.beforeCommand;
         if (!gate) throw new Error("Missing workspace demand gate");
         const results = await Promise.allSettled([gate(), gate(), gate()]);
-        if (results.some((r) => r.status !== "rejected"))
+        if (simulateWorkspaceToolDemand === "ready") {
+          if (results.some((r) => r.status !== "fulfilled"))
+            throw new Error(
+              "Expected fixture workspace readiness: " +
+                results
+                  .map((r) =>
+                    r.status === "rejected" ? String(r.reason) : "fulfilled",
+                  )
+                  .join(", "),
+            );
+        } else if (results.some((r) => r.status !== "rejected"))
           throw new Error("Expected workspace refusal before execution");
       }
       if (agentStreamSetupError) throw agentStreamSetupError;
@@ -685,6 +704,7 @@ const pilotChatModelWrites = mock(
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   updateChat: pilotChatModelWrites,
+  updateSession: async (_id: string, _updates: unknown) => testSessionRecord,
   getChatById: async (_id?: string, options?: { runControlOnly?: boolean }) => {
     if (!chatReadProbe) return testChatRecord;
     const control = options?.runControlOnly === true;
@@ -764,7 +784,8 @@ mock.module("@/lib/db/platform-settings", () => ({
   setFreeTierModelId: mock(() => Promise.resolve()),
 }));
 
-let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
+let testBillingPlan: "free" | "pro" | "sprint_monthly" | "builder_monthly" =
+  "pro";
 let testBalanceCents = 100_000;
 let testUsageWindowCents = 0;
 let testPurchasedCreditCents = 0;
@@ -7388,6 +7409,182 @@ describe("runAgentWorkflow", () => {
 
     expect(spies.refreshLifecycleActivity).toHaveBeenCalledTimes(1);
     expect(callOrder).toEqual(["refresh-lifecycle", "clear-stream"]);
+  });
+
+  test("Boxd terminal evidence is captured before final settlement and carried unchanged", async () => {
+    testBillingPlan = "sprint_monthly";
+    const state = {
+      type: "boxd" as const,
+      machineId: "fixture-vm",
+      machineName: "fixture-vm",
+    };
+    const proof = [
+      {
+        id: "session-1",
+        lifecycleVersion: 9,
+        lastActivity: "2026-12-31 00:00:00.000001",
+        deadline: "2026-12-31 00:20:00.000001",
+      },
+    ];
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () =>
+      createResolvedChatSandboxRuntime({
+        sandboxState: state,
+        sandboxLifecycleVersion: 9,
+        sharedTerminalMachineEligible: true,
+      }),
+    );
+    const order: string[] = [];
+    spies.captureSharedTerminalActivityStep.mockImplementationOnce(async () => {
+      order.push("capture");
+      return proof;
+    });
+    spies.persistFinalAssistantMessage.mockImplementationOnce(async () => {
+      order.push("settle");
+      return true;
+    });
+    spies.kickSandboxLifecycleStep.mockImplementationOnce(async () => {
+      order.push("kick");
+    });
+    await runAgentWorkflow(makeOptions());
+    expect(order).toEqual(["capture", "settle", "kick"]);
+    expect(spies.captureSharedTerminalActivityStep).toHaveBeenCalledWith({
+      sessionId: "session-1",
+      userId: "user-1",
+      machineId: "fixture-vm",
+      chatId: "chat-1",
+      workflowRunId: "wrun_test-123",
+      lifecycleVersion: 9,
+    });
+    expect(spies.kickSandboxLifecycleStep).toHaveBeenCalledWith("session-1", {
+      userId: "user-1",
+      machineId: "fixture-vm",
+      chatId: "chat-1",
+      workflowRunId: "wrun_test-123",
+      lifecycleVersion: 9,
+      terminalActivity: proof,
+    });
+  });
+
+  test.each([
+    { plan: "sprint_monthly", hint: undefined, admin: false },
+    { plan: "builder_monthly", hint: true, admin: false },
+    { plan: "sprint_monthly", hint: true, admin: true },
+    { plan: "pro", hint: true, admin: false },
+  ] as const)(
+    "Boxd terminal capture is not dispatched without both trusted hints (%j)",
+    async ({ plan, hint, admin }) => {
+      testBillingPlan = plan;
+      testAdmin = admin;
+      spies.resolveChatSandboxRuntime.mockImplementationOnce(async () =>
+        createResolvedChatSandboxRuntime({
+          sandboxState: {
+            type: "boxd",
+            machineId: "fixture-vm",
+            machineName: "fixture-vm",
+          },
+          sandboxLifecycleVersion: 9,
+          ...(hint ? { sharedTerminalMachineEligible: true as const } : {}),
+        }),
+      );
+      await runAgentWorkflow(makeOptions());
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalled();
+      expect(spies.captureSharedTerminalActivityStep).not.toHaveBeenCalled();
+      expect(spies.kickSandboxLifecycleStep).toHaveBeenCalledWith("session-1", {
+        userId: "user-1",
+        machineId: "fixture-vm",
+        chatId: "chat-1",
+        workflowRunId: "wrun_test-123",
+        lifecycleVersion: 9,
+      });
+    },
+  );
+
+  test.each([true, false])(
+    "actual first-tool workspace result replaces the prior machine eligibility (%s)",
+    async (exactCanary) => {
+      testBillingPlan = "sprint_monthly";
+      simulateWorkspaceToolDemand = "ready";
+      const keys = [
+        "ENTRY_ENABLE_VERIFIED_BOXD_DELETE",
+        "ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID",
+        "ENTRY_HOSTING_BOXD_MACHINE_ID",
+      ] as const;
+      const old = keys.map((key) => process.env[key]);
+      try {
+        process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE = "isolated-canary";
+        process.env.ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID = exactCanary
+          ? "new-fixture-vm"
+          : "old-fixture-vm";
+        delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+        Object.assign(testSessionRecord, {
+          lifecycleState: "active",
+          lifecycleVersion: 12,
+          sandboxState: {
+            type: "boxd",
+            machineId: "new-fixture-vm",
+            machineName: "new-fixture-vm",
+          },
+        });
+        spies.resolveChatSandboxRuntime.mockImplementationOnce(async () =>
+          createResolvedChatSandboxRuntime({
+            sandboxState: {
+              type: "boxd",
+              machineId: "old-fixture-vm",
+              machineName: "old-fixture-vm",
+            },
+            sandboxLifecycleVersion: 9,
+            ...(!exactCanary
+              ? { sharedTerminalMachineEligible: true as const }
+              : {}),
+          }),
+        );
+        await runAgentWorkflow(makeOptions());
+        if (exactCanary) {
+          expect(spies.captureSharedTerminalActivityStep).toHaveBeenCalledWith({
+            sessionId: "session-1",
+            userId: "user-1",
+            machineId: "new-fixture-vm",
+            chatId: "chat-1",
+            workflowRunId: "wrun_test-123",
+            lifecycleVersion: 12,
+          });
+        } else {
+          expect(
+            spies.captureSharedTerminalActivityStep,
+          ).not.toHaveBeenCalled();
+        }
+        expect(spies.kickSandboxLifecycleStep).toHaveBeenCalledWith(
+          "session-1",
+          {
+            userId: "user-1",
+            machineId: "new-fixture-vm",
+            chatId: "chat-1",
+            workflowRunId: "wrun_test-123",
+            lifecycleVersion: 12,
+          },
+        );
+      } finally {
+        keys.forEach((key, i) => {
+          if (old[i] === undefined) delete process.env[key];
+          else process.env[key] = old[i];
+        });
+      }
+    },
+  );
+
+  test("legacy Boxd runtime without originating generation keeps ordinary lifecycle kick", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () =>
+      createResolvedChatSandboxRuntime({
+        sandboxState: {
+          type: "boxd",
+          machineId: "fixture-vm",
+          machineName: "fixture-vm",
+        },
+      }),
+    );
+    await runAgentWorkflow(makeOptions());
+    expect(spies.captureSharedTerminalActivityStep).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).toHaveBeenCalledWith("session-1");
   });
 
   test("true first-tool capacity refusal preserves output and stops further model calls without automatic queue or upgrade", async () => {

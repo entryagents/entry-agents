@@ -772,10 +772,18 @@ export async function publishSnapshotRestoreIfUnchanged(
  * Atomically claims the session lifecycle lease when no run is currently
  * recorded. Returns true when the claim succeeds.
  */
+export type BoxdSharedTerminalActivityProof = readonly {
+  id: string;
+  lifecycleVersion: number;
+  lastActivity: string | null;
+  deadline: string | null;
+}[];
 export type BoxdLifecycleClaimScope = {
   userId: string;
   machineId: string;
   lifecycleVersion: number;
+  /** Exact group activity observation from a terminal scheduling claim. */
+  sharedTerminalActivity?: BoxdSharedTerminalActivityProof;
 };
 export async function claimSessionLifecycleRunId(
   sessionId: string,
