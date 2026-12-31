@@ -137,7 +137,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Model, deals & effort picker",
     purpose:
-      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or active Flash stretch deals to extend your balance, or inspect live model pricing on /model.",
+      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or active Flash stretch deals to extend your balance, or check current pricing on the Models page.",
   },
   {
     control: "Fork turn",

@@ -73,16 +73,14 @@ export default function AboutPage() {
 
         <p className="font-mono text-xs text-(--l-fg-3)">About</p>
         <h1 className="mt-3 font-display text-balance text-3xl font-semibold leading-[1.04] tracking-[-0.035em] sm:text-5xl">
-          Software agents deserve real machines
+          A cloud workspace for coding agents
         </h1>
 
         <div className="mt-6 space-y-4 text-base leading-relaxed text-(--l-fg-2)">
           <p>
-            Most AI coding tools still behave like autocomplete trapped inside a
-            single laptop editor or a stateless chat box. The moment a task
-            needs package installs, database migrations, browser checks, or a
-            five-minute test suite, your local environment becomes the
-            bottleneck.
+            Package installs, database migrations, browser checks, and long test
+            suites can tie up a local machine. Entry gives coding agents a cloud
+            workspace so your laptop does not have to stay online.
           </p>
           <p>
             We built Entry Agents so anyone — from solo builders starting on a

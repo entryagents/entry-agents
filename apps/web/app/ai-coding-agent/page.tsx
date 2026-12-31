@@ -8,7 +8,7 @@ import { SITE_URL } from "@/lib/site";
 
 const title = "AI Coding Agent Architecture";
 const description =
-  "How Entry Agents differs from local IDE copilots: execution lifecycle, per-session Linux VM isolation, server-checkpointed durability, and credential boundaries.";
+  "How Entry Agents differs from local IDE copilots: execution lifecycle, isolated Linux VMs, background runs, and credential boundaries.";
 
 export const metadata: Metadata = {
   title,
@@ -45,7 +45,7 @@ const COMPARISON_ROWS = [
     dimension: "Where code runs",
     localCopilot: "Shares your laptop CPU, local ports, and dirty working tree",
     entryCloud:
-      "Dedicated isolated Ubuntu 24.04 VM per project (1 vCPU / 4 GB / 100 GB default) — up to 3 concurrent VMs on Builder or 6 VMs / 8 vCPUs on Scale (with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes)",
+      "Isolated Ubuntu 24.04 VMs (1 vCPU / 4 GB / 100 GB disk by default), up to 3 concurrent VMs on Builder or 6 VMs / 8 vCPUs on Scale (with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes)",
   },
   {
     dimension: "Closing your laptop",
@@ -56,8 +56,7 @@ const COMPARISON_ROWS = [
   {
     dimension: "Parallel changes",
     localCopilot: "Sequential edits fighting over one local filesystem",
-    entryCloud:
-      "Scout locks interface contracts; parallel builders edit disjoint files without conflicts",
+    entryCloud: "Parallel builders coordinate changes to reduce conflicts",
   },
   {
     dimension: "Live previews",
@@ -89,19 +88,19 @@ const EXECUTION_STAGES = [
   {
     name: "Background continuity",
     detail:
-      "Long runs keep executing even if you close your laptop or lose signal, so every edit, test result, and diff is waiting when you return.",
+      "Runs can continue while your device is offline, subject to your plan and available credits. Review progress and changes when you reconnect.",
   },
   {
     name: "Diff review & delivery",
     detail:
-      "Finished turns emit structured file diffs, passing check output, and live preview URLs. Git commits, branch pushes, and pull requests stay explicit and optional.",
+      "Review file diffs, check results, and available preview URLs. Git commits, branch pushes, and pull requests stay explicit and optional.",
   },
 ] as const;
 
 const BOUNDARIES = [
   {
     title: "Isolated workspaces",
-    body: "Every session runs in its own private Linux environment, completely separated from other users and projects.",
+    body: "Cloud workspaces run in private Linux VMs isolated from other users. Compatible sessions can share a workspace, subject to plan limits.",
   },
   {
     title: "Safe GitHub access",
@@ -113,7 +112,7 @@ const BOUNDARIES = [
   },
   {
     title: "Automatic snapshots",
-    body: "Inactive workspaces save automatically (7 to 30 days depending on pass) and restore cleanly when you resume work.",
+    body: "Workspace snapshots are kept for 7 to 30 days depending on your plan and can be restored when you resume.",
   },
 ] as const;
 
@@ -136,7 +135,7 @@ export default function AiCodingAgentPage() {
         </h1>
         <p className="mt-4 max-w-[64ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:text-lg">
           A technical look at how cloud workspaces compare to local IDE
-          copilots, how a turn executes end to end, and how each session stays
+          copilots, how a turn executes end to end, and how cloud workspaces are
           isolated.
         </p>
 

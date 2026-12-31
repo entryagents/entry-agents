@@ -3,32 +3,32 @@ import Link from "next/link";
 
 const faqs: readonly { question: string; answer: string }[] = [
   {
-    question: "What happens if I close my laptop or lose signal mid-turn",
+    question: "What happens if I close my laptop or lose my connection?",
     answer:
-      "Every turn runs on durable server checkpoints while models are called via Entry's API gateway — not your browser tab or inside the VM. Commands, builds, files, and dev servers run inside an isolated Ubuntu 24.04 VM (1–4 vCPU, 4–16 GB RAM, 100 GB persistent disk under /home/boxd). If your Wi-Fi drops, your laptop sleeps, or you switch to your phone, the workflow keeps running for up to 24 hours on Scale and reconciles every message and file diff when you return.",
+      "Agent turns run on Entry's servers while code runs in an isolated Ubuntu 24.04 VM (1–4 vCPU, 4–16 GB RAM, 100 GB disk). Work can continue when you disconnect, for up to 24 hours on Scale, subject to your plan and available credits. Return on any device to review progress, messages, and file changes.",
   },
   {
-    question: "How is Entry different from OpenCode, Cursor, or Claude Code",
+    question: "How is Entry different from OpenCode, Cursor, or Claude Code?",
     answer:
-      "OpenCode and Claude Code run on your local machine — great if you already have a fast laptop, reliable power, and your own API keys. Entry orchestrates agent turns on durable server workflows (calling models over API) and executes code, tests, and dev servers inside isolated cloud Linux VMs with HTTPS port previews, workspace snapshots, and one-time passes. If you want local BYOK coding in your terminal, use OpenCode; if you want drop-proof cloud runs with zero setup, use Entry.",
+      "Entry runs agents in the cloud with isolated Linux workspaces, HTTPS previews, workspace snapshots, and one-time passes. Unlike a local coding session, Entry can keep working when your laptop is offline, subject to your plan and available credits.",
   },
   {
-    question: "How do one-time passes, Naira bank transfers, and credits work",
+    question: "How do one-time passes, Naira bank transfers, and credits work?",
     answer:
-      "Every paid pass is a one-time 7-day or one-calendar-month purchase with no automatic renewal. The pass starts when payment is confirmed; any existing pass period and unused pass credit are replaced, while purchased Extra Credits are kept. You can pay by card in USD or via Naira bank transfer, local card, or USSD in Nigeria. Model usage draws from your balance at the published rates on /model, included VM hours come with every pass, and Extra Credits never expire.",
+      "Every paid pass is a one-time 7-day or one-calendar-month purchase with no automatic renewal. The pass starts when payment is confirmed; any existing pass period and unused pass credit are replaced, while purchased Extra Credits are kept. You can pay by card in USD or via Naira bank transfer, local card, or USSD in Nigeria. Model usage draws from your balance at the published model rates. Every pass includes VM hours, and Extra Credits never expire.",
   },
   {
-    question: "Which models are available right now",
+    question: "Which models are available?",
     answer:
-      "Live models, pricing, and context windows change as providers update their catalogs. Check /model for the exact list currently active on the gateway before choosing a pass.",
+      "Available models, pricing, and context windows can change. Check the Models page for the current list and prices before choosing a pass.",
   },
   {
-    question: "Do I need a GitHub repository to start",
+    question: "Do I need a GitHub repository to start?",
     answer:
       "No. You can start from a blank Ubuntu workspace or uploaded files, build and preview an application live over HTTPS, and optionally attach a GitHub repository later to commit or open a pull request.",
   },
   {
-    question: "Which tools and workplace apps can agents connect to",
+    question: "Which apps can Entry connect to?",
     answer:
       "Alongside native GitHub repositories and Vercel previews, you can authorize Gmail, Slack, Notion, Linear, Google Calendar, Jira, Figma, and custom MCP servers from Settings → Connections.",
   },
@@ -60,11 +60,11 @@ export function LandingFaq() {
         <div className="grid gap-10 border-t border-(--l-border) py-16 sm:py-24 lg:grid-cols-[minmax(240px,360px)_1fr]">
           <div className="min-w-0">
             <h2 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] sm:text-4xl">
-              Questions, answered
+              Questions about Entry
             </h2>
             <p className="mt-3 max-w-sm text-sm leading-relaxed text-(--l-fg-2)">
-              Practical details on durability, credits, and connections. For
-              hands-on prompt recipes see the{" "}
+              Learn about workspaces, credits, and connected apps. For examples,
+              see the{" "}
               <Link
                 href="/guide"
                 className="underline decoration-(--l-border) underline-offset-4 transition-colors hover:text-(--l-fg)"

@@ -221,6 +221,9 @@ export function AppMockup() {
                 <span className="truncate text-xs font-medium text-(--l-panel-fg) sm:text-[13px]">
                   {scenario.title}
                 </span>
+                <span className="shrink-0 text-[11px] text-(--l-panel-fg-3)">
+                  Demo
+                </span>
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
@@ -229,18 +232,12 @@ export function AppMockup() {
                     type="button"
                     onClick={handleToggleAutoPlay}
                     className="hidden cursor-pointer items-center gap-1.5 rounded-md border border-(--l-panel-border) bg-(--l-panel-surface) px-2 py-0.5 font-mono text-[11px] tabular-nums text-(--l-panel-fg-2) transition-colors hover:text-(--l-panel-fg) sm:inline-flex"
-                    title={
-                      autoPlay
-                        ? "Pause live workspace playback"
-                        : "Replay live workspace run"
-                    }
+                    title={autoPlay ? "Pause demo playback" : "Replay demo"}
                   >
                     {autoPlay ? (
                       <>
                         <span className="size-1.5 rounded-full bg-emerald-500" />
-                        <span>
-                          {isRunning ? `Live · ${elapsedFormatted}` : "Live"}
-                        </span>
+                        <span>{isRunning ? elapsedFormatted : "Playing"}</span>
                       </>
                     ) : (
                       <>
@@ -536,8 +533,8 @@ export function AppMockup() {
                     type="text"
                     value={composerInput}
                     onChange={(event) => setComposerInput(event.target.value)}
-                    placeholder={`Try a prompt on ${scenario.branch} and press Enter...`}
-                    aria-label="Try an interactive workspace prompt"
+                    placeholder="Try a demo prompt..."
+                    aria-label="Try a demo prompt"
                     className="w-full bg-transparent text-xs text-(--l-panel-fg) placeholder:text-(--l-panel-fg-3) focus:outline-none"
                   />
                   <div className="mt-2.5 flex items-center justify-between gap-2">
@@ -559,7 +556,7 @@ export function AppMockup() {
                     </div>
                     <button
                       type="submit"
-                      aria-label="Run preview prompt"
+                      aria-label="Run demo prompt"
                       className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-(--l-btn-bg) text-(--l-btn-fg) transition-[opacity,transform] hover:opacity-90 active:scale-95"
                     >
                       <ArrowUp className="size-3.5" strokeWidth={1.75} />
@@ -578,7 +575,7 @@ export function AppMockup() {
           >
             <div className="flex h-10 items-center justify-between border-b border-(--l-panel-border) px-3.5 md:hidden">
               <span className="text-xs font-medium text-(--l-panel-fg)">
-                Workspace inspector
+                Demo workspace
               </span>
               <button
                 type="button"
