@@ -66,3 +66,15 @@ terminal snapshot with an SDK that stays in error; and retry after HTTP failure,
 guarded merge, network rejection, stale checkpoint, or newer live snapshot.
 The fixture blocks mutations and uses only local synthetic data; no model or
 production requests are made.
+
+### Settings network-aware navigation
+
+Run `node scripts/ui-fixtures/settings-prefetch-run.mjs` from `apps/web`
+with the usual `BUN` and `UI_FIXTURE_CHROME` options. Actual SettingsShell
+and AdminSubNav are mounted at 320px and 1440px. Synthetic connection
+profiles exercise 2G, low downlink, high latency, Save-Data, offline, unknown,
+and verified fast connectivity. Weak connections issue no speculative route
+prefetch, actual user navigation still works, and a later verified intent
+warms once. A held idle callback also checks a fast-to-2G transition before
+dispatch. All observations are local router prefetch invocations, not a
+measurement of production network bytes.
