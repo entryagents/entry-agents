@@ -4242,6 +4242,9 @@ export function SessionChatContent({
                         cancelError={sandboxAdmission.cancelError}
                         onCancel={() => void sandboxAdmission.cancel()}
                         onCheckStatus={() => sandboxAdmission.refresh()}
+                        onObserveUncertainStatus={
+                          sandboxAdmission.handleObserveUncertainStatus
+                        }
                         retrying={isCreatingSandbox}
                         onRetry={(queueId) => {
                           if (
