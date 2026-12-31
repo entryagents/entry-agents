@@ -5,7 +5,7 @@
  * not model tokens, cache hits, costs or evidence of model quality.
  */
 import { createHash } from "node:crypto";
-import type { ModelMessage } from "ai";
+import { modelMessageSchema, type ModelMessage } from "ai";
 import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
 
 type Scope = { tenantId: string; chatId: string };
@@ -98,10 +98,136 @@ type CompileResult =
 const hex = /^[a-f0-9]{64}$/;
 const MAX_EVENTS = 10_000;
 const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+const MAX_PREFIX_BYTES = MAX_SOURCE_BYTES;
+const MAX_RECEIPT_BYTES = 4 * MAX_SOURCE_BYTES;
+const MAX_JSON_NODES = 500_000;
+const MAX_PROTOCOL_LENGTH = 128;
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 const digest = (text: string) =>
   createHash("sha256").update(text, "utf8").digest("hex");
 const json = (value: unknown) => JSON.stringify(value);
+
+type JsonBudget = { bytes: number; nodes: number };
+const jsonBudget = (bytes: number): JsonBudget => ({
+  bytes,
+  nodes: MAX_JSON_NODES,
+});
+
+function chargeBytes(budget: JsonBudget, amount: number): boolean {
+  budget.bytes -= amount;
+  return budget.bytes >= 0;
+}
+
+/** Count the exact JSON UTF-8 representation without allocating an encoded
+ * copy. A lone surrogate escapes to six ASCII bytes in well-formed JSON. */
+function chargeString(
+  value: string,
+  budget: JsonBudget,
+  requireWellFormed = false,
+): boolean {
+  if (value.length + 2 > budget.bytes) return false;
+  let size = 2;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 34 ||
+      code === 92 ||
+      code === 8 ||
+      code === 9 ||
+      code === 10 ||
+      code === 12 ||
+      code === 13
+    )
+      size += 2;
+    else if (code < 32) size += 6;
+    else if (code <= 0x7f) size++;
+    else if (code <= 0x7ff) size += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        size += 4;
+        i++;
+      } else {
+        if (requireWellFormed) return false;
+        size += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      if (requireWellFormed) return false;
+      size += 6;
+    } else size += 3;
+    if (size > budget.bytes) return false;
+  }
+  return chargeBytes(budget, size);
+}
+
+/** This offline journal stores ordinary JSON trees, not SDK runtime
+ * objects. Reject aliases as well as cycles: a shared object DAG could
+ * expand exponentially under serialization before a byte cap is checked.
+ * The aggregate node/encoded-byte budgets are charged before schema parsing
+ * or normalization; this is not a parser for untrusted JS Proxy objects. */
+function isExactJson(
+  value: unknown,
+  budget: JsonBudget,
+  seen = new Set<object>(),
+  depth = 0,
+): boolean {
+  if (depth > 128 || --budget.nodes < 0) return false;
+  if (value === null) return chargeBytes(budget, 4);
+  if (typeof value === "string") return chargeString(value, budget);
+  if (typeof value === "boolean") return chargeBytes(budget, value ? 4 : 5);
+  if (typeof value === "number")
+    return (
+      Number.isFinite(value) &&
+      !Object.is(value, -0) &&
+      chargeBytes(budget, json(value).length)
+    );
+  if (typeof value !== "object" || seen.has(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  const array = Array.isArray(value);
+  if (
+    array
+      ? prototype !== Array.prototype
+      : prototype !== Object.prototype && prototype !== null
+  )
+    return false;
+  if (array && value.length > budget.nodes) return false;
+  const keys = Reflect.ownKeys(value);
+  if (array && keys.length !== value.length + 1) return false;
+  const count = array ? keys.length - 1 : keys.length;
+  if (count > budget.nodes || !chargeBytes(budget, 2 + Math.max(0, count - 1)))
+    return false;
+  seen.add(value);
+  for (const key of keys) {
+    if (array && key === "length") continue;
+    if (typeof key !== "string") return false;
+    if (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length))
+      return false;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (
+      !desc?.enumerable ||
+      !("value" in desc) ||
+      (!array && (!chargeString(key, budget) || !chargeBytes(budget, 1))) ||
+      !isExactJson(desc.value, budget, seen, depth + 1)
+    )
+      return false;
+  }
+  return true;
+}
+
+function boundedPrefix(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    chargeString(value, jsonBudget(MAX_PREFIX_BYTES), true)
+  );
+}
+
+function boundedProtocol(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= MAX_PROTOCOL_LENGTH
+  );
+}
 
 function scopeMatches(a: Scope, b: Scope) {
   return a.tenantId === b.tenantId && a.chatId === b.chatId;
@@ -152,15 +278,18 @@ export function sourceFence(
   if (
     !scope.tenantId ||
     !scope.chatId ||
-    !protocol ||
+    !boundedProtocol(protocol) ||
     !Number.isSafeInteger(generation) ||
     generation < 0 ||
     generation >= Number.MAX_SAFE_INTEGER ||
+    !Array.isArray(events) ||
     !events.length ||
-    events.length > MAX_EVENTS
+    events.length > MAX_EVENTS ||
+    !boundedPrefix(prefixConfig)
   )
     return undefined;
   try {
+    if (!isExactJson(events, jsonBudget(MAX_SOURCE_BYTES))) return undefined;
     let size = 0;
     const hash = createHash("sha256");
     for (let i = 0; i < events.length; i++) {
@@ -171,18 +300,13 @@ export function sourceFence(
         return undefined;
       if (
         event.kind === "message" &&
-        (!event.message ||
-          !["system", "user", "assistant", "tool"].includes(
-            event.message.role,
-          ) ||
-          !(
-            typeof event.message.content === "string" ||
-            Array.isArray(event.message.content)
-          ) ||
+        (!modelMessageSchema.safeParse(event.message).success ||
           !["portable", "provider-bound"].includes(event.encoding))
       )
         return undefined;
 
+      // Validate against the installed SDK schema, but hash and preserve the
+      // original bytes. Zod may strip unknown fields from its parsed value.
       const encoded = json(event);
       size += bytes(encoded);
       if (size > MAX_SOURCE_BYTES) return undefined;
@@ -236,24 +360,26 @@ function hasUnsettledProviderCall(messages: ModelMessage[]): boolean {
     const assistant = messages[i]!;
     if (assistant.role !== "assistant" || !Array.isArray(assistant.content))
       continue;
-    const following = [];
+    const resultsByCall = new Map<string, Set<string>>();
+    const remember = (part: { toolCallId: string; toolName: string }) => {
+      let names = resultsByCall.get(part.toolCallId);
+      if (!names) {
+        names = new Set<string>();
+        resultsByCall.set(part.toolCallId, names);
+      }
+      names.add(part.toolName);
+    };
+    for (const part of assistant.content)
+      if (part.type === "tool-result") remember(part);
     for (let j = i + 1; j < messages.length; j++) {
       const message = messages[j]!;
       if (message.role !== "tool") break;
-      following.push(...message.content);
+      for (const part of message.content)
+        if (part.type === "tool-result") remember(part);
     }
-    const evidence = [...assistant.content, ...following];
     for (const part of assistant.content) {
       if (part.type !== "tool-call" || !part.providerExecuted) continue;
-      if (
-        !evidence.some(
-          (item) =>
-            item.type === "tool-result" &&
-            item.toolCallId === part.toolCallId &&
-            item.toolName === part.toolName,
-        )
-      )
-        return true;
+      if (!resultsByCall.get(part.toolCallId)?.has(part.toolName)) return true;
     }
   }
   return false;
@@ -269,6 +395,8 @@ export function compileContextCandidate(input: CompileInput): CompileResult {
     recentMessages,
     maxProjectionBytes,
   } = input;
+  if (!boundedPrefix(prefixConfig))
+    return { ok: false, reason: "invalid-source" };
   if (digest(prefixConfig) !== current.prefixConfigHash)
     return { ok: false, reason: "prefix-changed" };
   const observed = sourceFence(
@@ -282,7 +410,7 @@ export function compileContextCandidate(input: CompileInput): CompileResult {
   if (!sameFence(observed, current))
     return { ok: false, reason: "stale-source" };
   if (
-    !targetProtocol ||
+    !boundedProtocol(targetProtocol) ||
     !Number.isSafeInteger(completedThrough) ||
     completedThrough < 0 ||
     completedThrough > current.through ||
@@ -393,16 +521,116 @@ export function compileContextCandidate(input: CompileInput): CompileResult {
   };
 }
 
-/** Pure CAS simulation. Revalidate the candidate against the current
- * authoritative input, including the generation and source bytes. This
- * does not persist, modify or publish any pointer. */
+/** Pure CAS simulation. A malformed receipt is never re-read after proving
+ * equality; the only successful value is the independently recomputed one. */
+function verifiedCandidate(
+  input: CompileInput,
+  offered: unknown,
+): ContextCandidate | undefined {
+  try {
+    if (!offered || !isExactJson(offered, jsonBudget(MAX_RECEIPT_BYTES)))
+      return undefined;
+    const recomputed = compileContextCandidate(input);
+    if (
+      recomputed.ok &&
+      isExactJson(recomputed.candidate, jsonBudget(MAX_RECEIPT_BYTES)) &&
+      json(recomputed.candidate) === json(offered)
+    )
+      return recomputed.candidate;
+  } catch {
+    // No fallback to receipt bytes.
+  }
+  return undefined;
+}
+
 export function validateActivation(
   input: CompileInput,
   candidate: ContextCandidate,
 ): boolean {
-  if (!sameFence(input.current, candidate.prior)) return false;
-  if (digest(candidate.projectionJson) !== candidate.projectionChecksum)
-    return false;
-  const recalculated = compileContextCandidate(input);
-  return recalculated.ok && json(recalculated.candidate) === json(candidate);
+  return verifiedCandidate(input, candidate) !== undefined;
+}
+
+/** Offline recovery selection. The caller must load the complete authoritative
+ * journal and current source fence independently of the offered candidate.
+ * Missing, corrupt or stale projections never justify a shorter summary.
+ */
+export function recoverContextProjection(
+  input: CompileInput,
+  offered?: unknown,
+):
+  | { kind: "candidate"; projectionJson: string; checksum: string }
+  | { kind: "exact-replay"; projectionJson: string; checksum: string }
+  | {
+      kind: "blocked";
+      reason: Exclude<RejectReason, "not-smaller">;
+    } {
+  const { current, events, prefixConfig, targetProtocol, maxProjectionBytes } =
+    input;
+  if (!boundedPrefix(prefixConfig))
+    return { kind: "blocked", reason: "invalid-source" };
+  if (digest(prefixConfig) !== current.prefixConfigHash)
+    return { kind: "blocked", reason: "prefix-changed" };
+  const observed = sourceFence(
+    current,
+    current.generation,
+    current.protocol,
+    prefixConfig,
+    events,
+  );
+  if (!observed) return { kind: "blocked", reason: "invalid-source" };
+  if (!sameFence(current, observed))
+    return { kind: "blocked", reason: "stale-source" };
+  if (
+    !boundedProtocol(targetProtocol) ||
+    !Number.isSafeInteger(maxProjectionBytes) ||
+    maxProjectionBytes < 1
+  )
+    return { kind: "blocked", reason: "invalid-plan" };
+  // Recover from the independently verified source, not offered receipt
+  // fields. A malformed accessor cannot be read after successful validation.
+  const candidate = verifiedCandidate(input, offered);
+  if (candidate) {
+    return {
+      kind: "candidate",
+      projectionJson: candidate.projectionJson,
+      checksum: candidate.projectionChecksum,
+    };
+  }
+  const messageEvents = events.filter(
+    (event): event is Extract<SourceEvent, { kind: "message" }> =>
+      event.kind === "message",
+  );
+  const exactTail = messageEvents.map((event) => event.message);
+  if (!exactTail.length) return { kind: "blocked", reason: "invalid-source" };
+  if (
+    targetProtocol !== current.protocol &&
+    messageEvents.some(
+      (event) =>
+        event.encoding !== "portable" || hasProviderSpecificData(event.message),
+    )
+  )
+    return { kind: "blocked", reason: "provider-bound" };
+  const options = { openAICompatible: targetProtocol === "openai.chat" };
+  if (
+    normalizeToolMessagePairs(exactTail, options) !== exactTail ||
+    hasUnsettledProviderCall(exactTail)
+  )
+    return { kind: "blocked", reason: "unsettled-tool-block" };
+  const mission = events.flatMap((event) =>
+    event.kind === "mission" ? [{ source: ref(event), fact: event.fact }] : [],
+  );
+  const projectionJson = json({
+    version: 1,
+    protocol: targetProtocol,
+    prefixConfig,
+    mission,
+    exactTail,
+  });
+  if (bytes(projectionJson) > maxProjectionBytes)
+    return { kind: "blocked", reason: "over-budget" };
+  return {
+    kind: "exact-replay",
+    projectionJson,
+    checksum: digest(projectionJson),
+  };
 }
