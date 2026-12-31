@@ -69,6 +69,31 @@ export class SingleFlightStreamController {
   }
 
   /**
+   * The advertised successor is not the local reader until the existing
+   * passive resume reservation actually runs. Keep the observed old identity
+   * when the SDK finish callback races its own still-active reader.
+   * This deliberately does not wait, retry, or dispatch an extra reader.
+   */
+  async resumeAdvertisedHandoff(opts: {
+    mayResume: () => boolean;
+    assignNextRun: () => void;
+    resume: () => Promise<void>;
+  }): Promise<boolean> {
+    let dispatched = false;
+    const outcome = await this.runExclusive({
+      kind: "resume",
+      forceReplace: false,
+      execute: async () => {
+        if (!opts.mayResume()) return;
+        opts.assignNextRun();
+        dispatched = true;
+        await opts.resume();
+      },
+    });
+    return outcome.ran && dispatched;
+  }
+
+  /**
    * Runs a stream operation exclusively.
    * - If `forceReplace` is false and an operation is already active, returns
    *   `false` immediately without starting a duplicate stream.

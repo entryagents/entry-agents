@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { Chat } from "@ai-sdk/react";
+import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
+import type { WebAgentUIMessage } from "@/app/types";
+import { shouldAutoSubmit } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-session-chat-runtime";
 import { SingleFlightStreamController } from "./single-flight-stream-controller";
 
 describe("SingleFlightStreamController", () => {
@@ -95,6 +99,159 @@ describe("SingleFlightStreamController", () => {
         "done:2",
       ]);
       expect(chatState.status).toBe("streaming");
+      expect(controller.isActive()).toBe(false);
+    }
+  });
+});
+
+describe("advertised passive handoff identity", () => {
+  test.each(["ordinary", "approval", "ask"] as const)(
+    "actual pinned SDK %s preserves existing dispatch count and honest reader identity",
+    async (mode) => {
+      const humanResponse = mode !== "ordinary";
+      const controller = new SingleFlightStreamController();
+      let posts = 0;
+      let reads = 0;
+      let runId = "old";
+      let handoff = false;
+      let finishReceipt!: (accepted: boolean) => void;
+      const receipt = new Promise<boolean>((resolve) => {
+        finishReceipt = resolve;
+      });
+      const stream = (first: boolean) =>
+        new ReadableStream<UIMessageChunk>({
+          start(c) {
+            const id = first ? "old-text" : "new-text";
+            c.enqueue({ type: "start", messageId: "assistant" });
+            c.enqueue({ type: "start-step" });
+            c.enqueue({ type: "text-start", id });
+            c.enqueue({ type: "text-delta", id, delta: first ? "old" : "new" });
+            c.enqueue({ type: "text-end", id });
+            if (first)
+              c.enqueue({
+                type: "data-segment-handoff",
+                data: { nextRunId: "next" },
+              });
+            c.enqueue({ type: "finish", finishReason: "stop" });
+            c.close();
+          },
+        });
+      const transport: ChatTransport<UIMessage> = {
+        sendMessages: async () => {
+          posts++;
+          return stream(true);
+        },
+        reconnectToStream: async () => {
+          reads++;
+          return stream(!humanResponse && reads === 1);
+        },
+      };
+      const messages: UIMessage[] = [
+        {
+          id: "user",
+          role: "user",
+          parts: [{ type: "text", text: "fixture" }],
+        },
+        {
+          id: "assistant",
+          role: "assistant",
+          parts: [
+            { type: "step-start" },
+            ...(mode === "ask"
+              ? [
+                  {
+                    type: "tool-ask_user_question",
+                    toolCallId: "tool-1",
+                    state: "input-available",
+                    input: { questions: [] },
+                  } as UIMessage["parts"][number],
+                ]
+              : [
+                  {
+                    type: "tool-bash",
+                    toolCallId: "tool-1",
+                    state: "approval-requested",
+                    input: { command: "echo fixture" },
+                    approval: { id: "approval" },
+                  } as UIMessage["parts"][number],
+                ]),
+          ],
+        },
+      ];
+      const chat = new Chat<UIMessage>({
+        id: "fixture",
+        transport,
+        ...(humanResponse
+          ? {
+              messages,
+              sendAutomaticallyWhen: ({ messages }) =>
+                shouldAutoSubmit({ messages: messages as WebAgentUIMessage[] }),
+            }
+          : {}),
+        onData(data) {
+          if (data.type === "data-segment-handoff") handoff = true;
+        },
+        onFinish() {
+          if (!handoff) return;
+          handoff = false;
+          const previousRun = runId;
+          queueMicrotask(() => {
+            void controller
+              .resumeAdvertisedHandoff({
+                mayResume: () => runId === previousRun,
+                assignNextRun: () => {
+                  runId = "next";
+                },
+                resume: () => chat.resumeStream(),
+              })
+              .then(finishReceipt);
+          });
+        },
+      });
+      if (mode === "approval")
+        await chat.addToolApprovalResponse({ id: "approval", approved: true });
+      else if (mode === "ask")
+        await chat.addToolOutput({
+          tool: "ask_user_question",
+          toolCallId: "tool-1",
+          output: { answers: { fixture: "yes" } },
+        });
+      else
+        await controller.runExclusive({
+          kind: "resume",
+          execute: () => chat.resumeStream(),
+        });
+      expect(await receipt).toBe(humanResponse);
+      expect(posts).toBe(humanResponse ? 1 : 0);
+      expect(reads).toBe(1);
+      expect(runId).toBe(humanResponse ? "next" : "old");
+      expect(controller.isActive()).toBe(false);
+    },
+  );
+
+  test("stopped or superseded reader reservation never changes the observed run or opens a reader", async () => {
+    for (const reason of ["stopped", "new-owner"]) {
+      const controller = new SingleFlightStreamController();
+      let runId = "old";
+      let reads = 0;
+      const previous = runId;
+      let stopped = false;
+      if (reason === "stopped") stopped = true;
+      else runId = "new-owner";
+      const before = runId;
+      expect(
+        await controller.resumeAdvertisedHandoff({
+          mayResume: () => !stopped && runId === previous,
+          assignNextRun: () => {
+            runId = "advertised";
+          },
+          resume: async () => {
+            reads++;
+          },
+        }),
+      ).toBe(false);
+      expect(runId).toBe(before);
+      expect(reads).toBe(0);
       expect(controller.isActive()).toBe(false);
     }
   });

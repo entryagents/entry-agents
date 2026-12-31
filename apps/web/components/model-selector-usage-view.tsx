@@ -247,7 +247,9 @@ export function ModelSelectorUsageView({
         ) : (
           <div className="space-y-2 py-1">
             <div className="text-muted-foreground">
-              No pacing limits on {data?.planName || "current plan"}
+              {data
+                ? `No pacing limits on ${data.planName || "current plan"}`
+                : "Usage unavailable"}
             </div>
             <Link
               href="/settings/usage"

@@ -364,6 +364,10 @@ function ComposerBody() {
         fixtureAuthAccount = account;
         await mutate("/api/auth/info");
       },
+      fixtureSetAuthError: async (failed: boolean) => {
+        fixtureAuthError = failed;
+        await mutate("/api/auth/info").catch(() => undefined);
+      },
     });
   }, [mutate]);
   const busy =
@@ -619,6 +623,7 @@ let fixtureCreditMultiplier = 0.5;
 let fixtureCreditBalance: number | null = 320;
 let fixtureCreditAccount = "fixture-credit-owner";
 let fixtureAuthAccount: string | null = "fixture-credit-owner";
+let fixtureAuthError = false;
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
   localStorage.removeItem("entry:model-credit-notice:v1:second-credit-owner");
@@ -704,7 +709,20 @@ window.fetch = Object.assign(
     }
 
     if (state.startsWith("credit-notice")) {
+      if (state === "credit-notice-auth" && url.pathname === "/api/billing/me")
+        return Response.json({
+          userId: fixtureAuthAccount,
+          detectedCurrency: "USD",
+          planName: "Builder",
+          usageWindows: null,
+          sandboxUsage: null,
+        });
       if (url.pathname === "/api/auth/info") {
+        if (fixtureAuthError)
+          return Response.json(
+            { error: "fixture auth unavailable" },
+            { status: 503 },
+          );
         return Response.json({
           user: fixtureAuthAccount ? { id: fixtureAuthAccount } : undefined,
         });
