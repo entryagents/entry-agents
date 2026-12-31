@@ -13,8 +13,8 @@ import {
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
-import useSWR from "swr";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import useSWR, { useSWRConfig } from "swr";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -39,6 +39,9 @@ import { canDraftReviewFix } from "@/lib/review/fix-draft";
 import {
   buildReviewChatHref,
   mergeReviewHistory,
+  refreshReviewHistoryTail,
+  requireReviewContinuationBoundary,
+  validateLoadedReviewContinuation,
   parseReviewPrNumber,
   reviewRevisionState,
   type ReviewHistoryPage,
@@ -46,6 +49,8 @@ import {
 } from "@/lib/github/review-history";
 import type { RepoOverviewPullRequest } from "@/lib/github/repo-overview";
 import { fetcherNoStore } from "@/lib/swr";
+
+import { useReviewDiscovery } from "./use-review-discovery";
 
 interface RepoReviewConfigDto {
   id: string;
@@ -538,9 +543,13 @@ export function GitHubPrReviewsPanel({
   const [pendingChatId, setPendingChatId] = useState<string | null>(null);
   const [older, setOlder] = useState<{
     key: string;
+    head: ReviewHistoryPage;
     page: ReviewHistoryPage;
   } | null>(null);
   const [olderLoading, setOlderLoading] = useState(false);
+  const [tailRecoveryError, setTailRecoveryError] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     setFilterInput(selectedPrNumber ? String(selectedPrNumber) : "");
@@ -560,6 +569,7 @@ export function GitHubPrReviewsPanel({
   } = useSWR<ReviewHistoryPage>(historyUrl, fetcherNoStore, {
     refreshInterval: (data) => (data?.runs.some(isActiveReview) ? 15000 : 0),
     refreshWhenHidden: false,
+    refreshWhenOffline: false,
     revalidateOnFocus: true,
   });
   const {
@@ -574,21 +584,84 @@ export function GitHubPrReviewsPanel({
     revalidateOnFocus: true,
   });
 
-  const currentHistoryKey = useRef(historyUrl);
-  useEffect(() => {
-    currentHistoryKey.current = historyUrl;
+  const { mutate: mutateHistoryKey } = useSWRConfig();
+  useReviewDiscovery({
+    scope: historyUrl,
+    history,
+    pullRequests,
+    selectedPrNumber,
+    available: liveMetadataAvailable,
+    refresh: () => mutateHistoryKey<ReviewHistoryPage>(historyUrl),
+  });
+
+  const historyScope = useRef<{ key: string } | null>(null);
+  useLayoutEffect(() => {
+    const scope = { key: historyUrl };
+    historyScope.current = scope;
     setOlderLoading(false);
     setOlder(null);
+    setTailRecoveryError(null);
+    return () => {
+      if (historyScope.current === scope) historyScope.current = null;
+    };
   }, [historyUrl]);
 
-  const earlier = older?.key === historyUrl ? older.page : null;
+  const earlier = older?.key === historyUrl ? older : null;
+  const seamChanged = Boolean(
+    earlier && history && earlier.head.nextCursor !== history.nextCursor,
+  );
+  // Until the tail is verified against the new head, retain the last coherent
+  // window rather than showing a hole between its old and new boundaries.
+  const visibleHead = seamChanged ? earlier?.head : history;
   const runs = useMemo(
-    () => mergeReviewHistory(earlier?.runs ?? [], history?.runs ?? []),
-    [earlier, history],
+    () => mergeReviewHistory(earlier?.page.runs ?? [], visibleHead?.runs ?? []),
+    [earlier, visibleHead],
   );
   const nextCursor = earlier
-    ? earlier.nextCursor
+    ? earlier.page.nextCursor
     : (history?.nextCursor ?? null);
+
+  useEffect(() => {
+    if (
+      !earlier ||
+      !history ||
+      !seamChanged ||
+      olderLoading ||
+      tailRecoveryError
+    )
+      return;
+    const scope = historyScope.current;
+    if (!scope) return;
+    setOlderLoading(true);
+    void refreshReviewHistoryTail(history, earlier.page, (cursor) => {
+      if (historyScope.current !== scope)
+        throw new Error("Review history scope changed.");
+      return fetcherNoStore<ReviewHistoryPage>(
+        `${historyUrl}&cursor=${encodeURIComponent(cursor)}`,
+      );
+    })
+      .then((page) => {
+        if (historyScope.current === scope)
+          setOlder({ key: historyUrl, head: history, page });
+      })
+      .catch(() => {
+        if (historyScope.current === scope)
+          setTailRecoveryError(
+            "Loaded reviews could not refresh. Showing the last complete list.",
+          );
+      })
+      .finally(() => {
+        if (historyScope.current === scope) setOlderLoading(false);
+      });
+  }, [
+    earlier,
+    history,
+    historyUrl,
+    seamChanged,
+    olderLoading,
+    tailRecoveryError,
+  ]);
+
   const groups = useMemo(() => {
     const map = new Map<number, ReviewHistoryRun[]>();
     for (const run of runs) {
@@ -608,7 +681,7 @@ export function GitHubPrReviewsPanel({
     prNumber: manualNumber,
     triggering,
     prState: currentManualPr?.state,
-    hasActiveRun: runs.some(
+    hasActiveRun: [...runs, ...(history?.runs ?? [])].some(
       (run) => run.prNumber === manualNumber && isActiveReview(run),
     ),
   });
@@ -629,23 +702,33 @@ export function GitHubPrReviewsPanel({
     setRequestOpen(true);
   };
   const refreshReviews = () => {
+    setTailRecoveryError(null);
     void refreshHistory();
     void refreshConfig();
   };
 
   async function loadOlder() {
-    if (!nextCursor || olderLoading) return;
+    if (!nextCursor || olderLoading || seamChanged || !history) return;
+    const scope = historyScope.current;
+    if (!scope) return;
     setOlderLoading(true);
     setActionError(null);
     try {
+      const boundary = requireReviewContinuationBoundary(
+        nextCursor,
+        runs,
+        earlier ? undefined : history,
+      );
       const query = new URLSearchParams(repoQuery);
       query.set("cursor", nextCursor);
       const page = await fetcherNoStore<ReviewHistoryPage>(
         `/api/github/pr-reviews/runs?${query}`,
       );
-      if (currentHistoryKey.current === historyUrl)
+      validateLoadedReviewContinuation(page, boundary, runs);
+      if (historyScope.current === scope)
         setOlder((previous) => ({
           key: historyUrl,
+          head: history,
           page: {
             runs: mergeReviewHistory(
               previous?.key === historyUrl ? previous.page.runs : [],
@@ -655,12 +738,12 @@ export function GitHubPrReviewsPanel({
           },
         }));
     } catch (err) {
-      if (currentHistoryKey.current === historyUrl)
+      if (historyScope.current === scope)
         setActionError(
           err instanceof Error ? err.message : "Unable to load older reviews.",
         );
     } finally {
-      if (currentHistoryKey.current === historyUrl) setOlderLoading(false);
+      if (historyScope.current === scope) setOlderLoading(false);
     }
   }
 
@@ -953,6 +1036,20 @@ export function GitHubPrReviewsPanel({
               </Button>
             ) : null}
           </form>
+          {seamChanged ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {tailRecoveryError ?? "Refreshing loaded reviews…"}
+              {tailRecoveryError ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setTailRecoveryError(null)}
+                >
+                  Retry
+                </Button>
+              ) : null}
+            </p>
+          ) : null}
           {historyError ? (
             <ManagedHubNotice
               error
@@ -1056,7 +1153,7 @@ export function GitHubPrReviewsPanel({
             <Button
               variant="outline"
               className="w-full"
-              disabled={olderLoading}
+              disabled={olderLoading || seamChanged}
               onClick={() => void loadOlder()}
             >
               {olderLoading ? "Loading…" : "Load older reviews"}
