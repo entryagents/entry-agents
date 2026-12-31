@@ -176,12 +176,15 @@ test.skipIf(!port)(
             )
           )
             return null;
+          /* eslint-disable unicorn/prefer-bigint-literals -- The web tsconfig targets ES2017. */
           if (
-            (BigInt(line.units) * BigInt(line.price_nanousd) + 500_000n) /
-              1_000_000n !==
+            (BigInt(line.units) * BigInt(line.price_nanousd) +
+              BigInt(500_000)) /
+              BigInt(1_000_000) !==
             BigInt(line.cost_nanousd)
           )
             return null;
+          /* eslint-enable unicorn/prefer-bigint-literals */
         }
         if (
           input.cost_nanousd + output.cost_nanousd !==
