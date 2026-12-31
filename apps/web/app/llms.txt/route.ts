@@ -10,7 +10,7 @@ Entry Agents, also known as Entry, helps you build software by describing what y
 
 Key facts:
 
-- Every session runs in an isolated Ubuntu 24.04 Linux cloud workspace (1 vCPU / 4 GB / 100 GB default, with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes on Scale). Builder supports up to 3 concurrent VMs and Scale supports up to 6 (8 vCPUs total).
+- Coding work runs in private Ubuntu 24.04 Linux cloud workspaces (1 vCPU / 4 GB / 100 GB default, with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes on Scale). Compatible sessions may share a workspace. Free and Sprint have 1 shared VM, Builder supports up to 3 concurrent VMs, and Scale supports up to 6 (8 vCPUs total).
 - Plans are one-time 7-day ($1.50 Sprint, $3.50 Builder, $8 Scale) or monthly ($4 Sprint, $10 Builder, $25 Scale) passes with no auto-renew (payable in USD or via Naira bank transfer, local card, or USSD), plus Free ($0) and never-expiring Extra Credits. Monthly passes last one UTC calendar month from confirmed payment. A new pass replaces any existing pass period and unused pass credit; purchased Extra Credits are kept. Each pass grants credit equal to its price; model credit value varies by model and plan, with cloud workspace hours included and extra VM hours drawing from your balance ($0.12/hr on 1x4 · $0.24/hr on 2x8 · $0.48/hr on 4x16).
 - Current model prices and context windows are published at ${SITE_URL}/model.
 - Durable server workflows run up to 24 hours in the background with automatic workspace snapshots (7 to 30 days).

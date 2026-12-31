@@ -4333,8 +4333,12 @@ async function publicCheck(page, viewport, theme, state, name) {
     await bodyContains(page, "1 vCPU / 4 GB");
     await bodyContains(page, "4 vCPU / 16 GB");
     await bodyContains(page, state === "landing-ngn" ? "₦2,000" : "$1.50");
-    await bodyContains(page, "No model calls or credits used");
-    await bodyContains(page, "No account required");
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('[aria-label=\"Interactive Entry workspace preview\"]')?.innerText.includes('Demo') && !document.body.innerText.includes('No model calls or credits used') && !document.body.innerText.includes('No account required')",
+      ),
+      "The preview is identified without the long disclaimer",
+    );
     await bodyContains(page, "subject to your plan and available credits");
     await bodyContains(page, "Example workflows");
     await page.wait(

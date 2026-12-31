@@ -17,6 +17,7 @@ import {
 } from "@/lib/billing/plans";
 import { formatCreditValueMultiplier } from "@/lib/billing/model-deals";
 import { PricingMatrix } from "./pricing-matrix";
+import { formatPlanVmBullet } from "./pricing-vm-copy";
 
 export interface PlanDealBadge {
   modelId: string;
@@ -178,17 +179,13 @@ function getPlanBullets(plan: PlanRow, currency: DisplayCurrency): string[] {
       : `${credit} model credit included`,
     plan.modelAccess === "all"
       ? stretch !== "Standard rate"
-        ? `All live models (see /model) · ${stretch}`
+        ? `All available models · ${stretch}`
         : "20+ models including frontier models"
-      : "Starter models (see /model)",
-    plan.tier === "scale"
-      ? `${plan.maxConcurrentVms} concurrent VMs (${plan.maxConcurrentVcpus ?? 8} vCPUs) · 1 / 2 / 4 vCPU up to 16 GB`
-      : plan.maxConcurrentVms === 1
-        ? "1 cloud Linux VM (1 vCPU · 4 GB · 100 GB)"
-        : `${plan.maxConcurrentVms} concurrent VMs (1 vCPU · 4 GB · 100 GB)`,
+      : "Starter models",
+    formatPlanVmBullet(plan),
     plan.tier === "scale"
       ? `${plan.sandboxHoursCap} vCPU-hrs included (${plan.sandboxHoursCap}h @ 1x4 · ${Math.floor(plan.sandboxHoursCap / 2)}h @ 2x8 · ${Math.floor(plan.sandboxHoursCap / 4)}h @ 4x16)`
-      : `${plan.sandboxHoursCap} vCPU-hrs cloud VM included`,
+      : `${plan.sandboxHoursCap} vCPU-hours included`,
     `Up to ${plan.backgroundRunLabel} background runs · ${plan.snapshotRetentionDays}d snapshots`,
     ...(plan.usageWindows
       ? [

@@ -348,6 +348,43 @@ try {
           assert.ok(
             data.buttons.some((x) => x.text === "Add credit" && x.disabled),
           );
+        if (screen === "pricing") {
+          const assertVmCopy = async () => {
+            const copy = await page.evaluate(
+              `(()=>{const bullets=[...document.querySelectorAll('section[aria-label="Plans"] li')].map(e=>e.innerText.trim()),row=[...document.querySelectorAll('tbody tr')].find(e=>e.cells[0]?.innerText.trim()==='Concurrent Linux VMs');return {bullets,matrix:row?[...row.cells].slice(1).map(e=>e.innerText.trim()):[]};})()`,
+            );
+            assert.equal(
+              copy.bullets.filter(
+                (text) => text === "1 shared VM (1 vCPU · 4 GB · 100 GB)",
+              ).length,
+              2,
+            );
+            assert.ok(
+              copy.bullets.includes(
+                "3 concurrent VMs (1 vCPU · 4 GB · 100 GB)",
+              ),
+            );
+            assert.ok(
+              copy.bullets.includes(
+                "6 concurrent VMs (8 vCPUs) · 1 / 2 / 4 vCPU up to 16 GB",
+              ),
+            );
+            assert.deepEqual(copy.matrix, [
+              "1 shared VM",
+              "1 shared VM",
+              "3",
+              "6 VMs (8 active vCPUs)",
+            ]);
+          };
+          await assertVmCopy();
+          await page.evaluate(
+            '[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.trim()==="7-day pass").click()',
+          );
+          await page.wait(
+            '[...document.querySelectorAll("[role=tab]")].some(e=>e.textContent.trim()==="7-day pass"&&e.getAttribute("aria-selected")==="true")',
+          );
+          await assertVmCopy();
+        }
         if (screen === "pricing" && state === "error") {
           assert.ok(data.text.includes("Checkout is paused"));
           assert.equal(

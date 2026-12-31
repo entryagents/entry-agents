@@ -113,7 +113,7 @@ export function SignedOutHero({
                     href="/compare"
                     className="inline-flex h-10 items-center rounded-xl border border-(--l-border) bg-(--l-surface)/85 px-5 text-sm font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
                   >
-                    Compare vs OpenCode &amp; Cursor
+                    Compare with OpenCode &amp; Cursor
                   </Link>
                 </div>
               </motion.div>
@@ -133,10 +133,6 @@ export function SignedOutHero({
                   }
                   className="min-w-0 will-change-transform"
                 >
-                  <p className="mb-2 text-xs font-medium text-(--l-fg-2)">
-                    Sample workspace · No account required · No model calls or
-                    credits used
-                  </p>
                   <AppMockup />
                 </motion.div>
               </div>
@@ -156,7 +152,7 @@ export function SignedOutHero({
                 <div className="relative flex flex-col items-start justify-between gap-6 px-6 py-12 sm:px-10 sm:py-16 lg:flex-row lg:items-end">
                   <div className="max-w-xl">
                     <h2 className="font-display text-balance text-3xl font-semibold leading-[1.05] tracking-[-0.035em] text-(--l-fg) sm:text-4xl">
-                      Leave the next branch with Entry
+                      Build your next project
                     </h2>
                     <p className="mt-3 text-pretty text-base leading-relaxed text-(--l-fg-2)">
                       Start free with starter credit and an isolated Ubuntu

@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     title:
       "Compare Entry Agents vs. OpenCode, Cursor, Claude Code, Replit & Devin",
     description:
-      "See where Entry Agents wins — durable cloud Ubuntu VMs, one-time USD/NGN passes, drop-proof runs — and when OpenCode, Cursor, or Replit is the better pick.",
+      "Compare cloud Ubuntu workspaces, background runs, one-time passes in USD or NGN, and local coding tools.",
   },
 };
 
@@ -81,7 +81,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Model catalog",
-    entry: "Live gateway catalog (see /model)",
+    entry: "Current model catalog",
     opencode: "200+ providers via BYOK + rotating free",
     cursor: "Multi-model frontier + proprietary",
     claudeCode: "Claude models only",
@@ -110,20 +110,20 @@ const COMPARISON_ROWS: MatrixRow[] = [
 
 const HIGHLIGHTS = [
   {
-    title: "Drop-proof background runs",
-    body: "Agent turns run on durable server workflows while code, builds, and dev servers execute in isolated Ubuntu VMs — shut your laptop or lose Wi-Fi and return to finished diffs.",
+    title: "Background runs",
+    body: "Run agents in isolated Ubuntu workspaces and return to their progress after disconnecting, subject to your plan and available credits.",
   },
   {
     title: "Pay once, including in Naira",
-    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or monthly pass (one UTC calendar month from activation) with USD card or Naira bank transfer, local card, or USSD.",
+    body: "Passes never renew automatically. Buy a 7-day or monthly pass (one UTC calendar month from activation) by USD card, Naira bank transfer, local card, or USSD.",
   },
   {
-    title: "Real Linux VMs included",
-    body: "Every workspace gets a 1 vCPU / 4 GB / 100 GB persistent Ubuntu VM (up to 4 vCPU / 16 GB on Scale) with live HTTPS port previews and snapshots.",
+    title: "Linux workspaces",
+    body: "Workspaces run on Ubuntu VMs (1 vCPU / 4 GB / 100 GB disk by default, up to 4 vCPU / 16 GB on Scale) with HTTPS previews and snapshots.",
   },
   {
-    title: "Live gateway pricing, no black box",
-    body: "Check exact active models, context windows, and per-token prices on /model before you spend. Never-expiring Extra Credits carry forward anytime.",
+    title: "Model pricing",
+    body: "Check available models, context windows, and per-token prices on the Models page. Extra Credits do not expire.",
   },
 ];
 
@@ -136,7 +136,7 @@ const HONEST_ALTERNATIVES = [
   {
     tool: "Pick Cursor when…",
     reason:
-      "You want the fastest local tab-autocomplete and inline diff experience inside a desktop IDE alongside frontier models like Claude and GPT.",
+      "You want local autocomplete and inline diffs in a desktop IDE, with models such as Claude and GPT.",
   },
   {
     tool: "Pick Claude Code when…",
@@ -164,10 +164,9 @@ export default function ComparePage() {
             Devin
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            We do not try to beat local BYOK tools on raw token count. Entry
-            wins when you want isolated Ubuntu cloud VMs (1 vCPU / 4 GB default,
-            up to 4 vCPU / 16 GB on Scale) that keep running after you close
-            your laptop — paid once in USD or Naira.
+            Entry runs your agents in isolated Ubuntu cloud VMs (1 vCPU / 4 GB
+            default, up to 4 vCPU / 16 GB on Scale). Work can continue after you
+            close your laptop, with one-time passes in USD or Naira.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
@@ -261,7 +260,7 @@ export default function ComparePage() {
                 href="/model"
                 className="underline decoration-(--l-border) underline-offset-4 hover:text-(--l-fg)"
               >
-                /model
+                the Models page
               </Link>{" "}
               for Entry&apos;s current active model catalog.
             </div>
@@ -312,7 +311,7 @@ export default function ComparePage() {
               Try it on your own repository
             </h2>
             <p className="mt-1 text-sm text-(--l-fg-2)">
-              Start free, or grab a one-time 7-day or monthly pass anytime.
+              Start free, or choose a one-time 7-day or monthly pass.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

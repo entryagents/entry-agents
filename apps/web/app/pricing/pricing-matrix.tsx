@@ -2,6 +2,7 @@
 
 import { Check, Minus } from "lucide-react";
 import type { DisplayCurrency, PlanRow, OverflowRates } from "./plans-catalog";
+import { formatPlanVmMatrixCell } from "./pricing-vm-copy";
 
 interface PricingMatrixProps {
   visiblePlans: PlanRow[];
@@ -74,9 +75,7 @@ export function PricingMatrix({
         {
           label: "Model access",
           render: (p) =>
-            p.modelAccess === "all"
-              ? "All live models (/model)"
-              : "Starter models (/model)",
+            p.modelAccess === "all" ? "All available models" : "Starter models",
         },
         {
           label: "Model credit value",
@@ -103,10 +102,7 @@ export function PricingMatrix({
       rows: [
         {
           label: "Concurrent Linux VMs",
-          render: (p) =>
-            p.tier === "scale"
-              ? `${p.maxConcurrentVms} VMs (${p.maxConcurrentVcpus ?? 8} active vCPUs)`
-              : String(p.maxConcurrentVms),
+          render: formatPlanVmMatrixCell,
         },
         {
           label: "Compute size",
