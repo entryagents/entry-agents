@@ -1780,6 +1780,77 @@ export async function createChatMessageIfNotExists(data: NewChatMessage) {
   return message;
 }
 
+/** Direct ingress acknowledgement, scoped to the authenticated owner and
+ * exact chat/session. A conflict never mutates the chat lifecycle or row.
+ * Mark queued in the same commit as a confirmed body so stream probes cannot
+ * see a newly accepted message in an idle chat. */
+export async function acknowledgeDirectUserIngress(params: {
+  userId: string;
+  sessionId: string;
+  chatId: string;
+  body: import("@/lib/chat/user-ingress-body").UserIngressBody;
+}): Promise<"inserted" | "equivalent" | "conflict"> {
+  const { existingUserIngressBodyMatches, userIngressBodyMetadata } =
+    await import("@/lib/chat/user-ingress-body");
+  const { userId, sessionId, chatId, body } = params;
+  return db.transaction(async (tx) => {
+    // Lock owner/session before chat, matching the app's session→chat
+    // ordering. SHARE conflicts with ordinary non-key archive/ownership
+    // updates: a writer either commits before this read (and is rejected)
+    // or waits until the complete acknowledgement has committed.
+    const [ownedSession] = await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.userId, userId),
+          ne(sessions.status, "archived"),
+        ),
+      )
+      .for("share");
+    if (!ownedSession) return "conflict";
+    const [scope] = await tx
+      .select({ id: chats.id, activeStreamId: chats.activeStreamId })
+      .from(chats)
+      .where(and(eq(chats.id, chatId), eq(chats.sessionId, ownedSession.id)))
+      .for("update");
+    if (!scope || scope.activeStreamId !== null) return "conflict";
+    const [inserted] = await tx
+      .insert(chatMessages)
+      .values({
+        id: body.id,
+        chatId,
+        role: "user",
+        parts: body.sanitized,
+        metadata: userIngressBodyMetadata(body),
+      })
+      .onConflictDoNothing({ target: chatMessages.id })
+      .returning({ id: chatMessages.id });
+    if (!inserted) {
+      const [existing] = await tx
+        .select({
+          id: chatMessages.id,
+          role: chatMessages.role,
+          parts: chatMessages.parts,
+          metadata: chatMessages.metadata,
+        })
+        .from(chatMessages)
+        .where(
+          and(eq(chatMessages.id, body.id), eq(chatMessages.chatId, chatId)),
+        )
+        .for("share");
+      if (!existing || !existingUserIngressBodyMatches(existing, body))
+        return "conflict";
+    }
+    await tx
+      .update(chats)
+      .set({ status: "queued", runStatusUpdatedAt: new Date() })
+      .where(and(eq(chats.id, chatId), isNull(chats.activeStreamId)));
+    return inserted ? "inserted" : "equivalent";
+  });
+}
+
 /**
  * Upserts a chat message - inserts if new, updates parts if already exists.
  * Use this for assistant messages that may have tool results added client-side.

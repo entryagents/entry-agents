@@ -15,7 +15,7 @@ import type { WebAgentUIMessage } from "@/app/types";
 import {
   claimChatActiveStreamIdWithStatus,
   compareAndSetChatActiveStreamId,
-  createChatMessageIfNotExists,
+  acknowledgeDirectUserIngress,
   getChatById,
   getChatMessageByIdForChat,
   isFirstChatMessage,
@@ -30,7 +30,7 @@ import {
   verifyRunState,
 } from "@/lib/workflow-run-recovery";
 import { resolveFollowUpConstraints } from "@/lib/chat/follow-up-constraints";
-import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import { prepareUserIngressBody } from "@/lib/chat/user-ingress-body";
 import { stripBrowserSyntheticTerminalReceipt } from "@/lib/chat/synthetic-terminal-text";
 import {
   requireAuthenticatedUser,
@@ -167,16 +167,35 @@ export async function POST(req: Request) {
     chatId,
   );
 
-  // Mark the chat queued BEFORE persisting messages: it is one lightweight
-  // UPDATE, and running it first keeps concurrent stream probes from
-  // observing an idle window (activeStreamId null, status not queued) while
-  // persistence is still in flight.
-  await setChatRunStatus(chatId, "queued", {
-    onlyIfActiveStreamId: null,
-  }).catch(() => {});
-  // Serialize the two writes: both insert into the same chat and rely on
-  // message ordering/timestamps, so running them concurrently could race.
-  const userPersisted = await persistLatestUserMessage(chatId, messages);
+  // For a direct user turn the authoritative body and queued status commit
+  // atomically. Conflicts and uncertain writes must not start inference or
+  // fall through to legacy persistence. Assistant/tool-result continuations
+  // retain their existing status and fallback path.
+  const userAcknowledgement = await persistLatestUserMessage(
+    { chatId, sessionId, userId },
+    messages,
+  );
+  if (userAcknowledgement === "conflict") {
+    return Response.json(
+      {
+        error:
+          "This message could not be matched to the saved turn. Reload the chat and try again.",
+      },
+      { status: 409 },
+    );
+  }
+  if (userAcknowledgement === "unverified") {
+    return Response.json(
+      { error: "The saved message could not be confirmed. Please retry." },
+      { status: 503 },
+    );
+  }
+  if (userAcknowledgement === "not-user") {
+    await setChatRunStatus(chatId, "queued", {
+      onlyIfActiveStreamId: null,
+    }).catch(() => {});
+  }
+  const userPersisted = userAcknowledgement !== "incomplete-side-effects";
   const assistantPersisted = userPersisted
     ? await persistAssistantMessagesWithToolResults(chatId, messages)
     : false;
@@ -429,34 +448,44 @@ async function isAlreadyCompletedTurn(
   return Boolean(lastAssistantAt && lastAssistantAt > userMessageRow.createdAt);
 }
 
+type UserIngressAcknowledgement =
+  | "confirmed"
+  | "not-user"
+  | "conflict"
+  | "unverified"
+  | "incomplete-side-effects";
+
 async function persistLatestUserMessage(
-  chatId: string,
+  scope: { chatId: string; sessionId: string; userId: string },
   messages: WebAgentUIMessage[],
-): Promise<boolean> {
+): Promise<UserIngressAcknowledgement> {
   const latestMessage = messages[messages.length - 1];
-  if (!latestMessage || latestMessage.role !== "user") {
-    return true;
-  }
+  if (!latestMessage || latestMessage.role !== "user") return "not-user";
 
+  let body: ReturnType<typeof prepareUserIngressBody>;
   try {
-    const sanitized = sanitizeMessageForDatabase(latestMessage);
-    const created = await createChatMessageIfNotExists({
-      id: latestMessage.id,
-      chatId,
-      role: "user",
-      parts: sanitized,
-    });
-    if (!created) {
-      return true;
-    }
+    body = prepareUserIngressBody(latestMessage);
+  } catch {
+    return "conflict";
+  }
+  let acknowledged: Awaited<ReturnType<typeof acknowledgeDirectUserIngress>>;
+  try {
+    acknowledged = await acknowledgeDirectUserIngress({ ...scope, body });
+  } catch {
+    console.error("Failed to confirm saved user message");
+    return "unverified";
+  }
+  if (acknowledged === "conflict") return "conflict";
+  if (acknowledged === "equivalent") return "confirmed";
+  if (acknowledged !== "inserted") return "unverified";
 
+  const { chatId } = scope;
+  try {
     const [, shouldSetTitle] = await Promise.all([
       touchChat(chatId),
-      isFirstChatMessage(chatId, created.id),
+      isFirstChatMessage(chatId, body.id),
     ]);
-    if (!shouldSetTitle) {
-      return true;
-    }
+    if (!shouldSetTitle) return "confirmed";
 
     const textContent = latestMessage.parts
       .filter(
@@ -465,21 +494,16 @@ async function persistLatestUserMessage(
       .map((part) => part.text)
       .join(" ")
       .trim();
-
-    if (textContent.length === 0) {
-      return true;
-    }
+    if (textContent.length === 0) return "confirmed";
 
     const { sanitizePromptToTitle } = await import("@/lib/random-city");
     const title = sanitizePromptToTitle(textContent);
     await updateChat(chatId, { title });
-    return true;
+    return "confirmed";
   } catch (error) {
-    console.error("Failed to persist user message:", error);
-    // Only report success when the FULL path (row + touch + title) completed.
-    // A partial failure must return false so the workflow's durable
-    // persistUserMessage step retries the remaining side effects (the row
-    // insert itself is idempotent via createChatMessageIfNotExists).
-    return false;
+    console.error("Failed to persist user message activity:", error);
+    // Only side effects AFTER authoritative body acknowledgement can fall
+    // back to durable persistence; a conflicting/unknown body never can.
+    return "incomplete-side-effects";
   }
 }
