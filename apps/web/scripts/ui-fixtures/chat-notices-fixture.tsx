@@ -5,6 +5,9 @@ import {
   syntheticTerminalTextPart,
 } from "@/lib/chat/synthetic-terminal-text";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
+import { imageAttachmentToFilePart } from "@/lib/image-utils";
+import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
+import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import {
   ChatComposerGateNotice,
   ChatReconnectNotice,
@@ -61,6 +64,55 @@ const user: WebAgentUIMessage = {
   role: "user",
   parts: [{ type: "text", text: "Continue the repository work." }],
 };
+const userImageFixture: WebAgentUIMessage[] = [
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- simulate PostgreSQL JSON message serialization
+  JSON.parse(
+    JSON.stringify(
+      sanitizeMessageForDatabase(
+        buildUserMessageFromComposerPayload(
+          {
+            text: "Continue the repository work.",
+            files: [
+              imageAttachmentToFilePart({
+                id: "wide",
+                mediaType: "image/png",
+                filename: "wide-synthetic.png",
+                dataUrl:
+                  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAABQCAIAAADnUzvSAAAB+UlEQVR4nO3TUQmAUADFUEP47bfB7F/hmWJcGIMTYbvO+0Ts/k7ErnlhQc0LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqB/W+r/5ZzG7kQAAAABJRU5ErkJggg==",
+              }),
+              imageAttachmentToFilePart({
+                id: "tall",
+                mediaType: "image/png",
+                filename: "tall-synthetic.png",
+                dataUrl:
+                  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAAFACAIAAACk0mzVAAABT0lEQVR4nO3PMQ0AMAgAMERwc0/Y/FsAGRw0qYFGv1qRv1eEsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLDw5fAAEIG/+duSQjkAAAAASUVORK5CYII=",
+              }),
+              {
+                type: "file",
+                mediaType: "text/plain",
+                filename: "synthetic.txt",
+                url: "data:text/plain;base64,SGVsbG8=",
+              },
+            ],
+          },
+          "fixture-user-images",
+        ),
+      ),
+    ),
+  ) as WebAgentUIMessage,
+  {
+    id: "fixture-assistant-image",
+    role: "assistant",
+    parts: [
+      {
+        type: "file",
+        mediaType: "image/png",
+        filename: "assistant-synthetic.png",
+        url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAABQCAIAAADnUzvSAAAB+UlEQVR4nO3TUQmAUADFUEP47bfB7F/hmWJcGIMTYbvO+0Ts/k7ErnlhQc0LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqAaWmxcWVAPLzQsLqoHl5oUF1cBy88KCamC5eWFBNbDcvLCgGlhuXlhQDSw3LyyoBpabFxZUA8vNCwuqgeXmhQXVwHLzwoJqYLl5YUE1sNy8sKAaWG5eWFANLDcvLKgGlpsXFlQDy80LC6qB5eaFBdXAcvPCgmpguXlhQTWw3LywoBpYbl5YUA0sNy8sqB/W+r/5ZzG7kQAAAABJRU5ErkJggg==",
+      },
+    ],
+  },
+];
 const toolParts = Array.from(
   { length: 3 },
   (_, i) =>
@@ -258,7 +310,9 @@ export function ChatNoticesFixture({
     >
       <div id="fixture-transcript" className="flex-1 overflow-y-auto px-3 py-3">
         <ChatMessageFeed
-          messages={turns}
+          messages={
+            state === "user-image-attachments" ? userImageFixture : turns
+          }
           readOnly={state.startsWith("readonly-")}
           showStopNoticeAction={state !== "unowned-limits"}
           isStreaming={active}
