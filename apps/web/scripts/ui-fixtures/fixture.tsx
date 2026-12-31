@@ -373,6 +373,16 @@ function ComposerBody() {
         fixtureAuthAccount = account;
         await mutate("/api/auth/info");
       },
+      fixtureSetBillingMode: async (
+        mode: "error" | "recovered" | "wrongAccount",
+        refresh: boolean,
+      ) => {
+        fixtureBillingMode = mode;
+        if (refresh)
+          await mutate(["/api/billing/me", fixtureAuthAccount]).catch(
+            () => undefined,
+          );
+      },
       fixtureSetAuthError: async (failed: boolean) => {
         fixtureAuthError = failed;
         await mutate("/api/auth/info").catch(() => undefined);
@@ -633,6 +643,8 @@ let fixtureCreditBalance: number | null = 320;
 let fixtureCreditAccount = "fixture-credit-owner";
 let fixtureAuthAccount: string | null = "fixture-credit-owner";
 let fixtureAuthError = false;
+let fixtureBillingMode: "initial" | "error" | "recovered" | "wrongAccount" =
+  "initial";
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
   localStorage.removeItem("entry:model-credit-notice:v1:second-credit-owner");
@@ -762,7 +774,33 @@ window.fetch = Object.assign(
     }
 
     if (state.startsWith("credit-notice")) {
-      if (state === "credit-notice-auth" && url.pathname === "/api/billing/me")
+      if (
+        state === "credit-notice-usage-retry" &&
+        url.pathname === "/api/billing/me"
+      ) {
+        if (fixtureBillingMode === "error")
+          return Response.json(
+            { error: "fixture unavailable" },
+            { status: 503 },
+          );
+        const used = fixtureBillingMode === "recovered" ? 221 : 123;
+        return Response.json({
+          userId:
+            fixtureBillingMode === "wrongAccount"
+              ? "different-account"
+              : fixtureAuthAccount,
+          detectedCurrency: "USD",
+          planName: "Builder",
+          usageWindows: {
+            mode: "rolling",
+            fiveHour: { usedCents: used, limitCents: 400 },
+            weekly: { usedCents: used, limitCents: 800 },
+            monthly: { usedCents: used, limitCents: 1000 },
+          },
+          sandboxUsage: null,
+        });
+      }
+      if (url.pathname === "/api/billing/me")
         return Response.json({
           userId: fixtureAuthAccount,
           detectedCurrency: "USD",
@@ -771,6 +809,11 @@ window.fetch = Object.assign(
           sandboxUsage: null,
         });
       if (url.pathname === "/api/auth/info") {
+        if (
+          state === "credit-notice-usage-retry" &&
+          fixtureBillingMode === "recovered"
+        )
+          await new Promise<void>((resolve) => setTimeout(resolve, 150));
         if (fixtureAuthError)
           return Response.json(
             { error: "fixture auth unavailable" },
