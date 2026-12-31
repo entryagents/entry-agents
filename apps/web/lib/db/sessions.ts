@@ -644,6 +644,52 @@ export async function updateSession(
   return session ? normalizeSessionRecord(session) : session;
 }
 
+/** Activity on an observed physical workspace must not renew a stale
+ * reference, superseded stream, or workspace currently owned by cleanup. */
+export async function touchVerifiedWorkspaceDemand(params: {
+  sessionId: string;
+  userId: string;
+  chatId: string;
+  workflowRunId: string;
+  machineId: string;
+  machineName: string;
+  lifecycleVersion: number;
+}): Promise<boolean> {
+  if (!params.machineId || !params.machineName) return false;
+  const now = new Date();
+  const [row] = await db
+    .update(sessions)
+    .set({ lastActivityAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(sessions.id, params.sessionId),
+        eq(sessions.userId, params.userId),
+        eq(sessions.lifecycleVersion, params.lifecycleVersion),
+        ne(sessions.status, "archived"),
+        or(
+          isNull(sessions.lifecycleState),
+          eq(sessions.lifecycleState, "active"),
+        ),
+        or(
+          isNull(sessions.lifecycleRunId),
+          notLike(sessions.lifecycleRunId, "verified-cleanup:%"),
+        ),
+        sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+        sql`jsonb_typeof(${sessions.sandboxState}->'machineId') = 'string'`,
+        sql`jsonb_typeof(${sessions.sandboxState}->'machineName') = 'string'`,
+        sql`${sessions.sandboxState}->>'machineId' = ${params.machineId}`,
+        sql`${sessions.sandboxState}->>'machineName' = ${params.machineName}`,
+        sql`exists (select 1 from ${chats}
+        where ${chats.id} = ${params.chatId}
+          and ${chats.sessionId} = ${sessions.id}
+          and ${chats.activeStreamId} = ${params.workflowRunId}
+          and ${chats.status} is distinct from 'cancelled')`,
+      ),
+    )
+    .returning({ id: sessions.id });
+  return Boolean(row);
+}
+
 /** Boxd's durable machine identity must survive archive/unarchive.
  * Compare against the current row so a verified cleanup claim cannot be
  * overwritten by a delayed request after the initial ownership check.

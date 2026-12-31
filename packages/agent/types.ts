@@ -44,6 +44,8 @@ export type TodoItem = z.infer<typeof todoItemSchema>;
  */
 export interface SandboxCommandGateResult {
   sandboxState: SandboxState;
+  /** A host may return the actual admitted connection to avoid a duplicate provider lookup. Node-step only. */
+  connectedSandbox?: Sandbox;
   /** True when the command was held until an in-progress migration completed. */
   waitedForMigration?: boolean;
   /** Lifecycle run that performed the migration the command waited for. */
@@ -56,7 +58,9 @@ export interface SandboxLifecycleHooksContext {
    * may block while a migration owns the workspace, then return the fresh
    * sandbox state so the tool never starts against the retiring VM.
    */
-  beforeCommand: () => Promise<SandboxCommandGateResult>;
+  beforeCommand: (
+    hooks?: import("@entry-agents/sandbox").SandboxHooks,
+  ) => Promise<SandboxCommandGateResult>;
   onCommandStart: (info: {
     cmdId: string;
     command: string;

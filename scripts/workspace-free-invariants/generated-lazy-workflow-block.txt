@@ -1,0 +1,121 @@
+  // Exact product workflow, mocked provider and SDK only. Every generated
+  // fixture settles the real outer workflow with a text/no-workspace turn.
+  // This matrix intentionally includes retained/stale hints; no text-only
+  // activity may become a provider connection or workspace finalization.
+  const generatedWorkspaceHints = [
+    { name: "absent", state: undefined, directory: undefined },
+    { name: "live-boxd", state: { type: "boxd", machineId: "fixture-vm", machineName: "fixture-vm" }, directory: "/workspace" },
+    { name: "old-boxd", state: { type: "boxd", machineId: "old-vm", machineName: "old-vm" }, directory: "/workspace" },
+    { name: "active-vercel", state: { type: "vercel", sandboxName: "fixture-vercel", expiresAt: 4_000_000_000_000 }, directory: "/vercel/sandbox" },
+    { name: "retained-boxd", state: { type: "boxd", machineId: "retained-vm", machineName: "retained-vm" }, directory: undefined },
+    { name: "retired-modal", state: { type: "modal", volumeName: "fixture-volume" }, directory: undefined },
+    { name: "retired-novita", state: { type: "novita", sandboxId: "retained-novita" }, directory: undefined },
+    { name: "malformed-hint", state: { type: "boxd", machineId: "incomplete", machineName: "entry-undefined" }, directory: "/workspace" },
+  ] as const;
+  const generatedPrompts = [
+    "find everything about Entry Agents",
+    "Research public documentation and summarize",
+    "Compare hosted model pricing",
+    "What is a cloud agent?",
+    "Explain why streaming sometimes disconnects",
+    "Check public release notes",
+    "Summarize the latest framework changes",
+    "Give a short answer without editing any files",
+  ];
+  const generatedPolicies = [
+    { plan: "sprint_monthly", admin: false, autoCommit: false, autoPr: false },
+    { plan: "builder_monthly", admin: false, autoCommit: true, autoPr: false },
+    { plan: "pro", admin: false, autoCommit: true, autoPr: true },
+    { plan: "sprint_monthly", admin: true, autoCommit: true, autoPr: true },
+  ] as const;
+  const generatedOutcomes = ["complete", "permanent-error", "stop", "compaction-unconfirmed", "lost-cas"] as const;
+  const generatedCases = generatedWorkspaceHints.flatMap((hint) =>
+    generatedPrompts.flatMap((prompt, promptIndex) =>
+      generatedPolicies.flatMap((policy) =>
+        generatedOutcomes.flatMap((outcome) => [false, true].map((historicalImage) =>
+          ({ hint, prompt, promptIndex, policy, outcome, historicalImage }))),
+      ),
+    ),
+  );
+  test.each(generatedCases)(
+    "generated workspace-free invariant $hint.name / $promptIndex / $policy.plan / $policy.admin / $outcome / image=$historicalImage",
+    async ({ hint, prompt, policy, outcome, historicalImage }) => {
+      for (const counter of [generatedProviderCalls, generatedR2Calls, generatedAdmissionCalls, generatedVmBillingCalls, generatedDeferredCalls, generatedImageStageCalls, generatedImagePlanCalls])
+        counter.mockClear();
+      testBillingPlan = policy.plan as typeof testBillingPlan;
+      testAdmin = policy.admin;
+      testPreferences.autoCommitPush = policy.autoCommit;
+      testPreferences.autoCreatePr = policy.autoPr;
+      const snapshot = {
+        ...createResolvedChatSandboxRuntime(),
+        sandboxState: hint.state,
+        workingDirectory: hint.directory,
+      } as unknown as TestResolvedChatSandboxRuntime;
+      spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => snapshot);
+      // Actual session-row conditions are deliberately not inferred from the
+      // runtime hint. A stale scheduler/handle must not turn a plain prompt
+      // into an implicit workspace demand.
+      Object.assign(testSessionRecord, {
+        lifecycleState: hint.directory ? "active" : "hibernated",
+        lifecycleVersion: 17,
+        lifecycleRunId: "lifecycle-boxd-v2:fixture-scheduler",
+        sandboxState: hint.state,
+      });
+      const image = { type: "file" as const, mediaType: "image/png", url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZ8AAAAASUVORK5CYII=" };
+      const messages = (outcome === "compaction-unconfirmed"
+        ? longCompactionFixtureMessages()
+        : [{ id: "user-1", role: "user", parts: [{ type: "text", text: prompt }] }]) as WebAgentUIMessage[];
+      if (outcome === "compaction-unconfirmed")
+        messages[messages.length - 1]!.parts = [{ type: "text", text: prompt }];
+      if (historicalImage) {
+        messages.unshift(
+          { id: "historical-user", role: "user", parts: [{ type: "text", text: "Previously attached screenshot" }, image] },
+          { id: "historical-assistant", role: "assistant", parts: [{ type: "text", text: "Earlier answer." }] },
+        );
+      }
+      if (outcome === "compaction-unconfirmed")
+        mockCompactionPublicationUnconfirmed = true;
+      if (outcome === "permanent-error")
+        agentStreamSetupError = paidRouteUnavailableError();
+      if (outcome === "stop") {
+        sdkStreamFixture = () => {
+          runStatus = "cancelled";
+          throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+        };
+      }
+      if (outcome === "lost-cas")
+        spies.persistFinalAssistantMessage.mockImplementationOnce(async () => false);
+      const work = runAgentWorkflow(makeOptions({
+        messages,
+        maxSteps: outcome === "compaction-unconfirmed" ? 2 : 1,
+      }));
+      if (outcome === "permanent-error")
+        await expect(work).rejects.toThrow(/model unavailable/i);
+      else await work;
+      // No provider work or durable sandbox action is permitted until an
+      // actual workspace tool asks for a handle. Model receipt/billing and
+      // chat settlement remain legitimate; do not require zero AI billing.
+      expect(generatedProviderCalls).not.toHaveBeenCalled();
+      expect(generatedR2Calls).not.toHaveBeenCalled();
+      expect(generatedAdmissionCalls).not.toHaveBeenCalled();
+      expect(generatedVmBillingCalls).not.toHaveBeenCalled();
+      expect(generatedDeferredCalls).not.toHaveBeenCalled();
+      expect(generatedImageStageCalls).not.toHaveBeenCalled();
+      expect(generatedImagePlanCalls).toHaveBeenCalledTimes(historicalImage ? 1 : 0);
+      expect(spies.resolveChatSandboxRuntime).toHaveBeenCalledTimes(1);
+      expect(agentStreamAttempts).toBe(outcome === "compaction-unconfirmed" ? 0 : 1);
+      expect(demandKickCalls).toBe(0);
+      expect(spies.persistSandboxState).not.toHaveBeenCalled();
+      expect(spies.refreshLifecycleActivity).not.toHaveBeenCalled();
+      expect(spies.backupSessionWorkspaceStep).not.toHaveBeenCalled();
+      expect(spies.refreshDiffCache).not.toHaveBeenCalled();
+      expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+      expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+      if (outcome === "compaction-unconfirmed" || outcome === "stop" || outcome === "lost-cas")
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      if (outcome === "complete")
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+    },
+  );

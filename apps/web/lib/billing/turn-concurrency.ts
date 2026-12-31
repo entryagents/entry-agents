@@ -4,6 +4,7 @@ import { db } from "@/lib/db/client";
 import { chats, sessions } from "@/lib/db/schema";
 import { ACTIVE_CHAT_RUN_STATUSES } from "@/lib/db/sessions";
 import { getPlanDefinition } from "./plans";
+import { isSandboxActive } from "@/lib/sandbox/utils";
 import {
   getSandboxPlanPolicy,
   getSandboxRuntimeHandle,
@@ -11,8 +12,14 @@ import {
 } from "./sandbox-limits";
 
 export const ACTIVE_RUN_STALE_MS = 15 * 60 * 1000;
-export const MAX_CONCURRENT_TURNS_PER_SANDBOX = 6;
-export const ADMIN_MAX_CONCURRENT_TURNS_PER_SANDBOX = 12;
+export const MAX_CONCURRENT_CHAT_RUNS_PER_GROUP = 6;
+export const ADMIN_MAX_CONCURRENT_CHAT_RUNS_PER_GROUP = 12;
+// Source compatibility for existing callers/tests; this is chat admission,
+// not an actual provider operation semaphore.
+export const MAX_CONCURRENT_TURNS_PER_SANDBOX =
+  MAX_CONCURRENT_CHAT_RUNS_PER_GROUP;
+export const ADMIN_MAX_CONCURRENT_TURNS_PER_SANDBOX =
+  ADMIN_MAX_CONCURRENT_CHAT_RUNS_PER_GROUP;
 
 export interface TurnSessionScope {
   id: string;
@@ -20,6 +27,8 @@ export interface TurnSessionScope {
   repoOwner?: string | null;
   repoName?: string | null;
   sandboxState?: SandboxState | null;
+  /** Persisted lifecycle status, not provider liveness. */
+  lifecycleState?: string | null;
 }
 
 export interface ActiveChatTurnSnapshot {
@@ -32,6 +41,8 @@ export interface ActiveChatTurnSnapshot {
   repoOwner?: string | null;
   repoName?: string | null;
   sandboxState?: SandboxState | null;
+  /** Persisted lifecycle status, not provider liveness. */
+  lifecycleState?: string | null;
 }
 
 export type TurnConcurrencyDecision =
@@ -42,27 +53,44 @@ export type TurnConcurrencyDecision =
       activeDistinctSandboxes: number;
       maxConcurrentSandboxes: number;
       sameSandboxActiveTurns: number;
+      sameChatGroupActiveTurns: number;
     }
   | {
       allowed: false;
       reason: string;
-      code: "SANDBOX_LIMIT_REACHED" | "PER_SANDBOX_CONCURRENCY_REACHED";
+      code:
+        | "SANDBOX_LIMIT_REACHED"
+        | "PER_SANDBOX_CONCURRENCY_REACHED"
+        | "CHAT_RUN_CONCURRENCY_REACHED";
       targetSlotKey: string;
       activeDistinctSandboxes: number;
       maxConcurrentSandboxes: number;
       sameSandboxActiveTurns: number;
+      sameChatGroupActiveTurns: number;
     };
 
-/**
- * Resolves which physical/logical sandbox slot a chat turn occupies:
- * - Free / Plus (`sharedVm: true`): all chats share one VM (`"shared-vm"`).
- * - Dedicated plans (`sharedVm: false`):
- *   - If two sessions already share the same runtime VM handle, they map to the
- *     exact same slot (`vm:<handle>`).
- *   - Otherwise, chats in the same session, forked chats, or sessions in the
- *     same project (`projectId` or `repoOwner/repoName`) share one slot via
- *     `getSessionSandboxGroupKey`.
- */
+/** Only an active, non-retired runtime reference is counted as a reported
+ * occupied sandbox. This is DB evidence, never a provider liveness check.
+ * Legacy pure-policy callers may omit lifecycleState; actual DB rows always
+ * carry it, so retained/null lifecycle rows are not counted as active. */
+function reportedActiveSandboxHandle(scope: TurnSessionScope): string | null {
+  if (
+    (scope.lifecycleState !== undefined && scope.lifecycleState !== "active") ||
+    !isSandboxActive(scope.sandboxState)
+  )
+    return null;
+  if (
+    scope.sandboxState.type === "boxd" &&
+    (!scope.sandboxState.machineName ||
+      /^entry-undefined(?:-|$)/.test(scope.sandboxState.machineName))
+  )
+    return null;
+  return getSandboxRuntimeHandle(scope.sandboxState);
+}
+
+/** Logical chat-admission group (not a physical allocation). Shared plans
+ * maintain their account-wide cap; other plans retain their existing
+ * session/project/active-handle grouping for chat-run admission. */
 export function resolveTurnSandboxSlotKey(
   session: TurnSessionScope,
   sharedVm: boolean,
@@ -71,7 +99,7 @@ export function resolveTurnSandboxSlotKey(
     return "shared-vm";
   }
 
-  const runtimeHandle = getSandboxRuntimeHandle(session.sandboxState);
+  const runtimeHandle = reportedActiveSandboxHandle(session);
   if (runtimeHandle) {
     return `vm:${runtimeHandle}`;
   }
@@ -79,17 +107,10 @@ export function resolveTurnSandboxSlotKey(
   return getSessionSandboxGroupKey(session);
 }
 
-/**
- * Pure sandbox-aware concurrency policy for simultaneous chat turns.
- *
- * Replaces the legacy 1-chat-per-user global lock:
- * - Multiple chats inside the same session (forks, child chats), the same
- *   project (folder or GitHub repo), or on a shared-VM plan share one sandbox
- *   and run concurrently without consuming additional sandbox slots.
- * - Distinct sandboxes are admitted up to `policy.maxConcurrentActiveVms`
- *   (Free/Plus: 1 shared VM, Builder: 3 VMs, Admin: 10 VMs).
- * - Stale/abandoned runs older than `staleMs` never block new turns.
- */
+/** Chat-run admission preserves the existing logical group ceiling.
+ * Physical workspace limits are advisory here: actual allocations still
+ * require the independent demand/admission transaction. Text-only runs,
+ * including queued and retained workspaces, do not create a VM slot. */
 export function evaluateTurnConcurrency(input: {
   planId: string | null | undefined;
   isAdmin?: boolean;
@@ -105,9 +126,9 @@ export function evaluateTurnConcurrency(input: {
   const plan = getPlanDefinition(input.planId);
   const nowMs = input.nowMs ?? Date.now();
   const staleMs = input.staleMs ?? ACTIVE_RUN_STALE_MS;
-  const maxPerSandbox = isAdmin
-    ? ADMIN_MAX_CONCURRENT_TURNS_PER_SANDBOX
-    : MAX_CONCURRENT_TURNS_PER_SANDBOX;
+  const maxPerChatGroup = isAdmin
+    ? ADMIN_MAX_CONCURRENT_CHAT_RUNS_PER_GROUP
+    : MAX_CONCURRENT_CHAT_RUNS_PER_GROUP;
 
   const targetSlotKey = resolveTurnSandboxSlotKey(
     input.targetSession,
@@ -119,8 +140,11 @@ export function evaluateTurnConcurrency(input: {
     (input.targetSession.repoOwner && input.targetSession.repoName),
   );
 
-  const distinctSlots = new Set<string>();
+  const physicalHandles = new Set<string>();
+  const targetPhysicalHandle = reportedActiveSandboxHandle(input.targetSession);
   let sameSandboxActiveTurns = 0;
+  let sameChatGroupActiveTurns = 0;
+  let linkedPhysicalWorkspace = false;
 
   for (const run of input.activeRuns) {
     // Ignore the incoming chat itself or the same workflow run.
@@ -146,52 +170,53 @@ export function evaluateTurnConcurrency(input: {
       repoOwner: run.repoOwner,
       repoName: run.repoName,
       sandboxState: run.sandboxState,
+      lifecycleState: run.lifecycleState,
     };
     const runSlotKey = resolveTurnSandboxSlotKey(runScope, policy.sharedVm);
     const runGroupKey = getSessionSandboxGroupKey(runScope);
 
-    // Treat sibling sessions in the same project as occupying the target's
-    // sandbox slot even if one has provisioned its VM handle and the other is
-    // about to attach to it.
+    // Preserve the existing logical chat group ceiling for sibling sessions.
+    // A project association does not count as physical workspace occupancy.
     const sharesSandboxWithTarget =
       runSlotKey === targetSlotKey ||
       run.sessionId === input.targetSession.id ||
       (targetHasProjectScope && runGroupKey === targetGroupKey);
 
-    const effectiveSlotKey = sharesSandboxWithTarget
-      ? targetSlotKey
-      : runSlotKey;
-    distinctSlots.add(effectiveSlotKey);
-
-    if (sharesSandboxWithTarget) {
-      sameSandboxActiveTurns += 1;
+    const physicalHandle = reportedActiveSandboxHandle(runScope);
+    if (physicalHandle) {
+      physicalHandles.add(physicalHandle);
+      if (physicalHandle === targetPhysicalHandle) sameSandboxActiveTurns += 1;
+      if (sharesSandboxWithTarget) linkedPhysicalWorkspace = true;
     }
+    if (sharesSandboxWithTarget) sameChatGroupActiveTurns += 1;
   }
 
-  if (sameSandboxActiveTurns >= maxPerSandbox) {
+  const counts = {
+    activeDistinctSandboxes: physicalHandles.size,
+    maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
+    sameSandboxActiveTurns,
+    sameChatGroupActiveTurns,
+  };
+  if (sameChatGroupActiveTurns >= maxPerChatGroup) {
     return {
       allowed: false,
-      code: "PER_SANDBOX_CONCURRENCY_REACHED",
-      reason: `Up to ${maxPerSandbox} chats can run at once inside the same sandbox. Wait for one of them to finish, then try again.`,
+      code: "CHAT_RUN_CONCURRENCY_REACHED",
+      reason: policy.sharedVm
+        ? `Up to ${maxPerChatGroup} chats can run at once on your plan. Wait for one to finish.`
+        : `Up to ${maxPerChatGroup} chats can run at once in the same chat group. Wait for one to finish.`,
       targetSlotKey,
-      activeDistinctSandboxes: distinctSlots.size,
-      maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
-      sameSandboxActiveTurns,
+      ...counts,
     };
   }
 
-  const targetHasLiveSandbox =
-    getSandboxRuntimeHandle(input.targetSession.sandboxState) !== null;
-
-  const usesExistingSandbox = distinctSlots.has(targetSlotKey);
+  const targetHasLiveSandbox = targetPhysicalHandle !== null;
+  const usesExistingSandbox = linkedPhysicalWorkspace;
   if (usesExistingSandbox) {
     return {
       allowed: true,
       targetSlotKey,
       usesExistingSandbox: true,
-      activeDistinctSandboxes: distinctSlots.size,
-      maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
-      sameSandboxActiveTurns,
+      ...counts,
     };
   }
 
@@ -204,13 +229,11 @@ export function evaluateTurnConcurrency(input: {
       allowed: true,
       targetSlotKey,
       usesExistingSandbox: false,
-      activeDistinctSandboxes: distinctSlots.size,
-      maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
-      sameSandboxActiveTurns: 0,
+      ...counts,
     };
   }
 
-  if (distinctSlots.size >= policy.maxConcurrentActiveVms) {
+  if (physicalHandles.size >= policy.maxConcurrentActiveVms) {
     const vmLabel =
       policy.maxConcurrentActiveVms === 1
         ? "1 concurrent sandbox"
@@ -220,9 +243,7 @@ export function evaluateTurnConcurrency(input: {
       code: "SANDBOX_LIMIT_REACHED",
       reason: `Concurrent chat limit reached (${vmLabel} on ${plan.name}). Wait for a running chat to finish, or group related chats inside a project to run them in parallel.`,
       targetSlotKey,
-      activeDistinctSandboxes: distinctSlots.size,
-      maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
-      sameSandboxActiveTurns,
+      ...counts,
     };
   }
 
@@ -230,9 +251,7 @@ export function evaluateTurnConcurrency(input: {
     allowed: true,
     targetSlotKey,
     usesExistingSandbox: false,
-    activeDistinctSandboxes: distinctSlots.size,
-    maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
-    sameSandboxActiveTurns,
+    ...counts,
   };
 }
 
@@ -257,6 +276,7 @@ export async function checkAndAdmitConcurrentTurn(input: {
         repoOwner: sessions.repoOwner,
         repoName: sessions.repoName,
         sandboxState: sessions.sandboxState,
+        lifecycleState: sessions.lifecycleState,
       })
       .from(sessions)
       .where(
@@ -277,6 +297,7 @@ export async function checkAndAdmitConcurrentTurn(input: {
         repoOwner: sessions.repoOwner,
         repoName: sessions.repoName,
         sandboxState: sessions.sandboxState,
+        lifecycleState: sessions.lifecycleState,
       })
       .from(chats)
       .innerJoin(sessions, eq(chats.sessionId, sessions.id))
@@ -304,7 +325,13 @@ export async function checkAndAdmitConcurrentTurn(input: {
     activeRuns: activeRows,
   });
 
-  if (initialDecision.allowed) {
+  // The physical-cap result is advisory for text startup; actual workspace
+  // acquisition rechecks its own admission. Do not query Workflow liveness
+  // just to refine an advisory physical count a chat does not act on.
+  if (
+    initialDecision.allowed ||
+    initialDecision.code === "SANDBOX_LIMIT_REACHED"
+  ) {
     return initialDecision;
   }
 

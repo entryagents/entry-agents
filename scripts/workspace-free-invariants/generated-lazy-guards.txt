@@ -1,0 +1,71 @@
+const generatedProviderCalls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked a provider operation");
+});
+const generatedR2Calls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked workspace R2 I/O");
+});
+const generatedAdmissionCalls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked VM admission or allocation");
+});
+const generatedVmBillingCalls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked VM billing");
+});
+const generatedDeferredCalls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked deferred workspace job");
+});
+const generatedImageStageCalls = mock(async (..._args: unknown[]) => {
+  throw new Error("generated fixture blocked staging historical images");
+});
+const realSandboxPackage = await import("@entry-agents/sandbox");
+mock.module("@entry-agents/sandbox", () => ({
+  ...realSandboxPackage,
+  connectSandbox: generatedProviderCalls,
+  listAllBoxdMachines: generatedProviderCalls,
+  createBoxdMachine: generatedProviderCalls,
+  deleteBoxdMachine: generatedProviderCalls,
+  provisionSandbox: generatedProviderCalls,
+}));
+const realR2Workspace = await import("@/lib/sandbox/r2-workspace");
+mock.module("@/lib/sandbox/r2-workspace", () => ({
+  ...realR2Workspace,
+  r2EnsureBucket: generatedR2Calls,
+  r2GetObject: generatedR2Calls,
+  r2HeadObject: generatedR2Calls,
+  r2PutObject: generatedR2Calls,
+  r2VerifyObjectDigest: generatedR2Calls,
+  r2DeleteObject: generatedR2Calls,
+  r2ListObjects: generatedR2Calls,
+}));
+const realR2SandboxIo = await import("@/lib/sandbox/r2-sandbox-io");
+mock.module("@/lib/sandbox/r2-sandbox-io", () => ({
+  ...realR2SandboxIo,
+  checkRecordedR2Archive: generatedR2Calls,
+  restoreSandboxWorkspaceFromR2: generatedR2Calls,
+  saveSandboxWorkspaceToR2: generatedR2Calls,
+  saveVerifiedSandboxWorkspaceToR2: generatedR2Calls,
+  verifyPreviousMachineArchive: generatedR2Calls,
+}));
+const realAdmission = await import("@/lib/db/sandbox-admissions");
+mock.module("@/lib/db/sandbox-admissions", () => ({
+  ...realAdmission,
+  requestSandboxAdmission: generatedAdmissionCalls,
+  beginSandboxAllocationDispatch: generatedAdmissionCalls,
+  recordSandboxAllocationCandidate: generatedAdmissionCalls,
+  publishSandboxAdmission: generatedAdmissionCalls,
+  publishExistingSandbox: generatedAdmissionCalls,
+  getSandboxAdmissionBySessionId: generatedAdmissionCalls,
+}));
+const realVmBilling = await import("@/lib/billing/sandbox-overflow-ledger");
+mock.module("@/lib/billing/sandbox-overflow-ledger", () => ({
+  ...realVmBilling,
+  getUserSandboxUsageSummary: generatedVmBillingCalls,
+  reconcileSandboxOverflowCharge: generatedVmBillingCalls,
+}));
+const realReleaseStart = await import("@/lib/release-admission/start");
+mock.module("@/lib/release-admission/start", () => ({
+  ...realReleaseStart,
+  startSandboxProvisioning: generatedDeferredCalls,
+  startSandboxLifecycle: generatedDeferredCalls,
+  startWorkspaceCheckpoint: generatedDeferredCalls,
+  startSandboxArchive: generatedDeferredCalls,
+}));

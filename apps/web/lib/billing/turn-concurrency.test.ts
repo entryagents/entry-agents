@@ -299,7 +299,7 @@ describe("evaluateTurnConcurrency — sandbox-aware concurrent chats", () => {
     expect(decision.activeDistinctSandboxes).toBe(0);
   });
 
-  test("enforces per-sandbox soft cap to protect VM memory", () => {
+  test("preserves the logical chat-group cap with truthful chat-run code", () => {
     const activeRuns: ActiveChatTurnSnapshot[] = Array.from(
       { length: MAX_CONCURRENT_TURNS_PER_SANDBOX },
       (_, idx) => ({
@@ -326,7 +326,7 @@ describe("evaluateTurnConcurrency — sandbox-aware concurrent chats", () => {
 
     expect(decision.allowed).toBe(false);
     if (!decision.allowed) {
-      expect(decision.code).toBe("PER_SANDBOX_CONCURRENCY_REACHED");
+      expect(decision.code).toBe("CHAT_RUN_CONCURRENCY_REACHED");
     }
   });
 
