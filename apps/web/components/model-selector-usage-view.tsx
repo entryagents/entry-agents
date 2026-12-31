@@ -2,6 +2,7 @@
 
 import { ChevronLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
+import { useRef, useState } from "react";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { cn } from "@/lib/utils";
@@ -47,7 +48,33 @@ export function ModelSelectorUsageView({
   onBack: () => void;
   modelCreditNotice?: ModelCreditNotice | null;
 }) {
-  const { data, isLoading } = useBillingMe();
+  const {
+    data: receipt,
+    error,
+    isLoading,
+    isValidating,
+    retry,
+  } = useBillingMe();
+  // SWR deliberately retains a same-account receipt on transport failure.
+  // It is not current usage: don't show old spend/VM balances as live or
+  // imply unlimited pacing until the account's usage is verified again.
+  const data = error ? undefined : receipt;
+  const [retrying, setRetrying] = useState(false);
+  const retryLock = useRef(false);
+  const retryUsage = async () => {
+    if (retryLock.current) return;
+    retryLock.current = true;
+    setRetrying(true);
+    try {
+      await retry();
+    } finally {
+      retryLock.current = false;
+      setRetrying(false);
+    }
+  };
+  // The independent model-rate snapshot may still be verified, but its
+  // balance quote cannot be presented as current while billing is unknown.
+  const showCreditQuote = Boolean(data) || modelCreditNotice?.multiplier === 0;
 
   const windows = data?.usageWindows ?? null;
   const sandboxUsage = data?.sandboxUsage ?? null;
@@ -122,11 +149,15 @@ export function ModelSelectorUsageView({
             <span className="font-medium text-foreground">
               {modelCreditNotice.title}
             </span>
-            <br />
-            {modelCreditNotice.short}.
+            {showCreditQuote ? (
+              <>
+                <br />
+                {modelCreditNotice.short}.
+              </>
+            ) : null}
           </p>
         ) : null}
-        {isLoading && !data ? (
+        {isLoading && !data && !error ? (
           <div className="py-3 text-center text-muted-foreground">
             Loading usage
           </div>
@@ -246,10 +277,22 @@ export function ModelSelectorUsageView({
           </>
         ) : (
           <div className="space-y-2 py-1">
-            <div className="text-muted-foreground">
-              {data
-                ? `No pacing limits on ${data.planName || "current plan"}`
-                : "Usage unavailable"}
+            <div className="flex items-center justify-between gap-2">
+              <div role="status" className="text-muted-foreground">
+                {data
+                  ? `No pacing limits on ${data.planName || "current plan"}`
+                  : "Usage unavailable"}
+              </div>
+              {error ? (
+                <button
+                  type="button"
+                  disabled={retrying || isValidating}
+                  onClick={() => void retryUsage()}
+                  className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-foreground hover:bg-muted/50 disabled:opacity-60"
+                >
+                  {retrying || isValidating ? "Retrying…" : "Retry"}
+                </button>
+              ) : null}
             </div>
             <Link
               href="/settings/usage"
