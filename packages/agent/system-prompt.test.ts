@@ -294,3 +294,16 @@ describe("workspace-neutral interactive prompt", () => {
     );
   });
 });
+
+test("the embedded deep-research skill exactly matches its no-workspace public-research source", async () => {
+  const source = await Bun.file(
+    new URL("skills/builtin/deep-research/SKILL.md", import.meta.url),
+  ).text();
+  expect(
+    BUILTIN_SKILLS.find((skill) => skill.name === "deep-research")?.files[
+      "SKILL.md"
+    ],
+  ).toBe(source);
+  expect(source).toContain("without inspecting workspace files");
+  expect(source).toContain("sandboxFree: true");
+});

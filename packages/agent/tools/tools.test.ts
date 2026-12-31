@@ -967,6 +967,166 @@ describe("tools execute behavior", () => {
     );
   });
 
+  test("bundled deep research uses zero workspace demand with absent or retained context", async () => {
+    for (const context of [
+      {},
+      {
+        sandbox: {
+          state: { type: "vercel", sandboxId: "retained" },
+          workingDirectory: "/stale",
+        },
+      },
+      {
+        sandbox: {
+          state: { type: "vercel", sandboxId: "active" },
+          workingDirectory: "/existing",
+        },
+      },
+    ]) {
+      let demand = 0;
+      const result = await skillTool.execute?.(
+        { skill: "deep-research" },
+        executionOptions({
+          ...context,
+          skills: [],
+          sandboxLifecycleHooks: {
+            beforeCommand: async () => {
+              demand++;
+              throw new Error("Unexpected workspace demand");
+            },
+          },
+        }),
+      );
+      expect(demand).toBe(0);
+      expect(result).toMatchObject({
+        success: true,
+        skillName: "deep-research",
+      });
+      expect(result).not.toHaveProperty("skillPath");
+      expect(result && "content" in result ? result.content : "").toContain(
+        "sandboxFree: true",
+      );
+      expect(result && "content" in result ? result.content : "").not.toContain(
+        "Skill directory:",
+      );
+    }
+  });
+
+  test("explicit builtin research bypasses a same-name custom workspace skill, but default preserves the custom lookup", async () => {
+    let reads = 0;
+    const sandbox = {
+      workingDirectory: "/repo",
+      readFile: async () => {
+        reads++;
+        return "---\nname: deep-research\ndescription: custom\n---\nCustom repository research";
+      },
+    };
+    const context = {
+      ...createContext(sandbox),
+      skills: [
+        {
+          name: "deep-research",
+          description: "custom",
+          path: "/repo/.skills/deep-research",
+          filename: "SKILL.md",
+          options: {},
+        },
+      ],
+    };
+    const embedded = await skillTool.execute?.(
+      { skill: "deep-research", useBuiltin: true },
+      executionOptions(context),
+    );
+    expect(reads).toBe(0);
+    expect(embedded).not.toHaveProperty("skillPath");
+    expect(embedded && "content" in embedded ? embedded.content : "").toContain(
+      "public websites",
+    );
+    const custom = await skillTool.execute?.(
+      { skill: "deep-research" },
+      executionOptions(context),
+    );
+    expect(reads).toBe(1);
+    expect(custom).toMatchObject({
+      success: true,
+      skillPath: "/repo/.skills/deep-research",
+    });
+    expect(custom && "content" in custom ? custom.content : "").toContain(
+      "Custom repository research",
+    );
+  });
+
+  test("a discovered same-path custom research skill is not mistaken for bundled provenance", async () => {
+    let reads = 0;
+    let manifest =
+      "---\nname: deep-research\ndescription: custom\n---\nCustom same-path";
+    const sandbox = {
+      workingDirectory: "/repo",
+      readFile: async () => {
+        reads++;
+        if (manifest === "missing") throw new Error("No manifest");
+        return manifest;
+      },
+    };
+    const context = {
+      ...createContext(sandbox),
+      skills: [
+        {
+          name: "deep-research",
+          description: "custom",
+          path: "/root/.agents/skills/deep-research",
+          filename: "SKILL.md",
+          options: {},
+        },
+      ],
+    };
+    const custom = await skillTool.execute?.(
+      { skill: "deep-research" },
+      executionOptions(context),
+    );
+    expect(reads).toBe(1);
+    expect(custom && "content" in custom ? custom.content : "").toContain(
+      "Custom same-path",
+    );
+    manifest =
+      "---\nname: deep-research\ndescription: custom\ndisable-model-invocation: true\n---\nCustom disabled";
+    const disabled = await skillTool.execute?.(
+      { skill: "deep-research" },
+      executionOptions(context),
+    );
+    expect(disabled).toMatchObject({
+      success: false,
+      error: expect.stringContaining("disables model invocation"),
+    });
+    manifest = "missing";
+    const missing = await skillTool.execute?.(
+      { skill: "deep-research" },
+      executionOptions(context),
+    );
+    expect(missing).toEqual({
+      success: false,
+      error: "Failed to read skill file: No manifest",
+    });
+    const embedded = await skillTool.execute?.(
+      { skill: "deep-research", useBuiltin: true },
+      executionOptions(context),
+    );
+    expect(reads).toBe(3);
+    expect(embedded).toMatchObject({ success: true });
+    expect(embedded).not.toHaveProperty("skillPath");
+
+    const { getBuiltinSkillsMetadata } = await import("../skills/builtin/seed");
+    const supplied = await skillTool.execute?.(
+      { skill: "deep-research" },
+      executionOptions({
+        ...context,
+        skills: getBuiltinSkillsMetadata(),
+      }),
+    );
+    expect(reads).toBe(3);
+    expect(supplied).toMatchObject({ success: true });
+  });
+
   test("taskTool exposes both subagent types without approval gates", async () => {
     const explorerNeedsApproval = await getNeedsApprovalResult(
       taskTool.needsApproval,

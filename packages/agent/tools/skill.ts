@@ -33,6 +33,12 @@ function getSkills(experimental_context: unknown): SkillMetadata[] {
 const skillInputSchema = z.object({
   skill: z.string().describe("The skill name to invoke"),
   args: z.string().optional().describe("Optional arguments for the skill"),
+  useBuiltin: z
+    .boolean()
+    .optional()
+    .describe(
+      "Choose the bundled built-in rather than a same-name workspace skill. For public research, choose the built-in deep-research skill.",
+    ),
 });
 
 export const skillTool = tool({
@@ -59,16 +65,18 @@ Important:
 - Only use skills listed in "Available skills" in your system prompt
 - If you see a <command-name> tag in the conversation, the skill is ALREADY loaded - follow its instructions directly`,
   inputSchema: skillInputSchema,
-  execute: async ({ skill, args }, { experimental_context }) => {
+  execute: async ({ skill, args, useBuiltin }, { experimental_context }) => {
     const skills = getSkills(experimental_context);
 
     // Find the skill by name (case-insensitive to match slash command behavior)
     const normalizedSkillName = skill.toLowerCase().replace(/^\//, "");
-    const foundSkill =
-      skills.find((s) => s.name.toLowerCase() === normalizedSkillName) ??
-      getBuiltinSkillsMetadata().find(
-        (s) => s.name.toLowerCase() === normalizedSkillName,
-      );
+    const builtinSkill = getBuiltinSkillsMetadata().find(
+      (s) => s.name.toLowerCase() === normalizedSkillName,
+    );
+    const foundSkill = useBuiltin
+      ? builtinSkill
+      : (skills.find((s) => s.name.toLowerCase() === normalizedSkillName) ??
+        builtinSkill);
     if (!foundSkill) {
       const availableSkills = skills.map((s) => s.name).join(", ");
       return {
@@ -85,42 +93,63 @@ Important:
       };
     }
 
-    // Load skill content via sandbox, falling back to in-memory BUILTIN_SKILLS
+    // The curated research skill is self-contained text, not a workspace
+    // dependency. Never demand a VM merely to read the bundled manifest.
+    // A discovered custom skill still follows the existing workspace lookup.
+    const bundledContent = BUILTIN_SKILLS.find(
+      (b) => b.name.toLowerCase() === normalizedSkillName,
+    )?.files["SKILL.md"];
+    const embeddedResearch =
+      normalizedSkillName === "deep-research" &&
+      foundSkill.source === "builtin" &&
+      foundSkill.path === builtinSkill?.path &&
+      foundSkill.filename === builtinSkill.filename &&
+      Boolean(bundledContent);
     let skillPath = foundSkill.path;
     const skillFilePath = path.join(skillPath, foundSkill.filename);
     let fileContent: string | undefined;
     try {
-      const sandbox = await getSandbox(experimental_context, "skill");
-      if (normalizedSkillName === "video") {
-        // The static fallback is metadata, not proof of a physical install.
-        // Resolve HOME only for a built-in invocation; a discovered project
-        // override retains its own manifest and directory.
-        const builtin = getBuiltinSkillsMetadata().find(
-          (item) => item.name === "video",
-        );
-        if (builtin && skillPath === builtin.path) {
-          const home = await sandbox.exec(
-            'printf %s "$HOME"',
-            sandbox.workingDirectory,
-            5_000,
+      if (embeddedResearch) {
+        fileContent = bundledContent;
+      } else {
+        const sandbox = await getSandbox(experimental_context, "skill");
+        if (normalizedSkillName === "video") {
+          // The static fallback is metadata, not proof of a physical install.
+          // Resolve HOME only for a built-in invocation; a discovered project
+          // override retains its own manifest and directory.
+          const builtin = getBuiltinSkillsMetadata().find(
+            (item) => item.name === "video",
           );
-          const directory = home.success ? home.stdout.trim() : "";
-          if (!path.posix.isAbsolute(directory) || directory.includes("\0")) {
-            throw new Error("Workspace home unavailable");
+          if (builtin && skillPath === builtin.path) {
+            const home = await sandbox.exec(
+              'printf %s "$HOME"',
+              sandbox.workingDirectory,
+              5_000,
+            );
+            const directory = home.success ? home.stdout.trim() : "";
+            if (!path.posix.isAbsolute(directory) || directory.includes("\0")) {
+              throw new Error("Workspace home unavailable");
+            }
+            skillPath = path.posix.join(
+              directory,
+              ".agents",
+              "skills",
+              "video",
+            );
+            fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
+          } else {
+            fileContent = await sandbox.readFile(skillFilePath, "utf-8");
+            // A discovered exact bundled manifest may have been partially seeded.
+            const manifest = BUILTIN_SKILLS.find(
+              (item) => item.name === "video",
+            )?.files["SKILL.md"];
+            if (fileContent === manifest) {
+              fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
+            }
           }
-          skillPath = path.posix.join(directory, ".agents", "skills", "video");
-          fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
         } else {
           fileContent = await sandbox.readFile(skillFilePath, "utf-8");
-          // A discovered exact bundled manifest may have been partially seeded.
-          const manifest = BUILTIN_SKILLS.find((item) => item.name === "video")
-            ?.files["SKILL.md"];
-          if (fileContent === manifest) {
-            fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
-          }
         }
-      } else {
-        fileContent = await sandbox.readFile(skillFilePath, "utf-8");
       }
     } catch (err) {
       if (normalizedSkillName === "video") {
@@ -130,12 +159,8 @@ Important:
             "Video skill needs its complete files in a ready workspace. Retry after the workspace is ready.",
         };
       }
-      const builtinMatch = BUILTIN_SKILLS.find(
-        (b) => b.name.toLowerCase() === normalizedSkillName,
-      );
-      const builtinContent = builtinMatch?.files["SKILL.md"];
-      if (builtinContent) {
-        fileContent = builtinContent;
+      if (bundledContent && normalizedSkillName !== "deep-research") {
+        fileContent = bundledContent;
       } else {
         const message = err instanceof Error ? err.message : String(err);
         return {
@@ -145,7 +170,14 @@ Important:
       }
     }
 
-    if (normalizedSkillName === "video") {
+    if (fileContent === undefined) {
+      return { success: false, error: "Skill content unavailable." };
+    }
+
+    if (
+      normalizedSkillName === "video" ||
+      (normalizedSkillName === "deep-research" && !embeddedResearch)
+    ) {
       const current = parseSkillFrontmatter(fileContent);
       if (
         !current.success ||
@@ -155,7 +187,9 @@ Important:
         return {
           success: false,
           error:
-            "Video skill's current manifest is invalid or disables model invocation.",
+            normalizedSkillName === "video"
+              ? "Video skill's current manifest is invalid or disables model invocation."
+              : "Research skill's current manifest is invalid or disables model invocation.",
         };
       }
     }
@@ -164,7 +198,9 @@ Important:
     const body = extractSkillBody(fileContent);
 
     // Inject skill directory for script access
-    const bodyWithDir = injectSkillDirectory(body, skillPath);
+    const bodyWithDir = embeddedResearch
+      ? body
+      : injectSkillDirectory(body, skillPath);
 
     // Substitute arguments
     const content = substituteArguments(bodyWithDir, args);
@@ -172,7 +208,7 @@ Important:
     return {
       success: true,
       skillName: skill,
-      skillPath,
+      ...(embeddedResearch ? {} : { skillPath }),
       content,
     };
   },

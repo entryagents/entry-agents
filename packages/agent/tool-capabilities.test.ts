@@ -225,3 +225,32 @@ test("provider receives separate account and repository context before any check
   expect(messages[1]).not.toContain("Working directory:");
   expect(requests[1]).toContain("github_read");
 });
+
+test("find everything about Entry Agents is public research even when a workspace is recorded", async () => {
+  for (const sandbox of [
+    undefined,
+    {
+      state: { type: "local" as const, rootDir: "/fixture/existing" },
+      workingDirectory: "/fixture/existing",
+    },
+  ]) {
+    await openAgent.generate({
+      prompt: "find everything about Entry Agents",
+      options: { model, ...(sandbox ? { sandbox } : {}) },
+    });
+  }
+  expect(requests).toHaveLength(2);
+  for (let i = 0; i < requests.length; i++) {
+    expect(requests[i]).toContain("web_search");
+    expect(requests[i]).toContain("web_fetch");
+    expect(messages[i]).toContain("find everything about Entry Agents");
+    expect(messages[i]).toContain(
+      "A request to find everything about a named product is public research",
+    );
+    expect(messages[i]).toContain(
+      "Do not inspect VM files merely because a workspace or repository link exists",
+    );
+    expect(messages[i]).toContain("sandboxFree: true");
+    expect(messages[i]).toContain("useBuiltin: true");
+  }
+});

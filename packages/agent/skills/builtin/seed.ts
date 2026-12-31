@@ -128,6 +128,7 @@ export function getBuiltinSkillsMetadata() {
     const content = skill.files["SKILL.md"] ?? "";
     const parsed = parseSkillFrontmatter(content);
     return {
+      source: "builtin" as const,
       name: skill.name,
       description: parsed.success ? parsed.data.description : skill.name,
       path: path.posix.join("/root/.agents/skills", skill.name),

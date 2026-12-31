@@ -57,6 +57,8 @@ export interface SkillOptions {
  * Contains only what's needed for discovery and invocation.
  */
 export interface SkillMetadata {
+  /** Explicit host-owned provenance for bundled metadata; discovered skills omit this. */
+  source?: "builtin";
   /** Unique name of the skill */
   name: string;
   /** Short description for the agent */
