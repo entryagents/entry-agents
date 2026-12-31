@@ -2620,6 +2620,100 @@ async function upgradeQuoteCheck(page, viewport, _theme, state, name) {
   return metrics;
 }
 
+async function creditNoticeQuoteFreshnessCheck(
+  page,
+  viewport,
+  _theme,
+  _state,
+  name,
+) {
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const host = "document.querySelector(" + JSON.stringify(panel) + ")";
+  const composerHeight = await page.evaluate(
+    "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+  );
+  await focus(page, "[data-composer-model]");
+  await press(page, "Enter");
+  const usage =
+    "[..." +
+    host +
+    '.querySelectorAll("button")].find(b=>b.textContent.trim()==="View usage")';
+  await page.wait(usage);
+  await page.evaluate("(" + usage + ").click()");
+  await page.wait(host + '.textContent.includes("Remaining $3.20 credit")');
+  await page.evaluate('window.fixtureSetBillingMode("error",true)');
+  await page.wait(host + '.textContent.includes("Usage unavailable")');
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $3.20 credit")',
+    ),
+    false,
+  );
+  const retry =
+    "[..." +
+    host +
+    '.querySelectorAll("button")].find(b=>b.textContent.trim()==="Retry")';
+  await page.wait(retry);
+  await page.evaluate('window.fixtureSetBillingMode("recovered",false)');
+  await page.evaluate("(" + retry + ").click()");
+  await page.wait(host + '.textContent.includes("$2.21")');
+  if (process.argv.includes("--quote-freshness-baseline")) {
+    await page.wait(host + '.textContent.includes("Remaining $3.20 credit")');
+    return { staleQuoteDespiteVerifiedBilling: true };
+  }
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $3.20 credit")',
+    ),
+    false,
+    "old model balance concealed while new billing receipt differs",
+  );
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("model value")'),
+    true,
+    "same-plan verified rate retained",
+  );
+  await page.evaluate(
+    "window.fixtureCreditBalance(120);window.fixtureRefreshModelCredit()",
+  );
+  await page.wait(host + '.textContent.includes("Remaining $1.20 credit")');
+  await page.evaluate('window.fixtureSetBillingMode("newPlan",true)');
+  await page.wait("!" + host + '.textContent.includes("model value")');
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $1.20 credit")',
+    ),
+    false,
+    "plan mismatch conceals prior rate and balance",
+  );
+  await page.evaluate('window.fixtureSetBillingMode("error",true)');
+  await page.wait(host + '.textContent.includes("Usage unavailable")');
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("model value")'),
+    false,
+    "failed refresh cannot resurrect a known stale plan rate",
+  );
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $1.20 credit")',
+    ),
+    false,
+    "retained receipt cannot authorize the balance quote",
+  );
+  await page.evaluate('window.fixtureSetBillingMode("recovered",true)');
+  await page.wait(host + '.textContent.includes("Remaining $1.20 credit")');
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+    ),
+    composerHeight,
+  );
+  await capture(page, name + "-matching");
+  return { composerHeight, matchedQuoteOnly: true };
+}
+
 async function creditNoticeUsageRetryCheck(
   page,
   viewport,
@@ -2893,8 +2987,8 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
     );
     await waitReturnFocus();
   };
-  // No inference or account/credit request on notice; existing /api/models
-  // and /api/auth/info fixture snapshots are the only source of the quote.
+  // No inference or account/credit request on selection toast. Model details
+  // subsequently cross-check their independently verified billing receipt.
   const initialHeight = await page.evaluate(
     "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
   );
@@ -2939,6 +3033,9 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
     );
   };
   const expectCurrentDetails = async (text) => {
+    // The two independent receipts need not refresh together. Explicitly
+    // verify fixture billing before demanding a current dollar estimate.
+    await page.evaluate("window.fixtureRefreshBillingCredit()");
     await page.wait(
       `document.querySelector(${JSON.stringify(panel)}).textContent.includes(${JSON.stringify(text)})`,
     );
@@ -5609,6 +5706,7 @@ try {
         "credit-notice-effort",
         "credit-notice-auth",
         "credit-notice-usage-retry",
+        "credit-notice-quote-freshness",
       ])
         await runCase(
           origin,
@@ -5616,11 +5714,13 @@ try {
           viewport,
           theme,
           state,
-          state === "credit-notice-usage-retry"
-            ? creditNoticeUsageRetryCheck
-            : state === "credit-notice-auth"
-              ? creditNoticeAuthCheck
-              : creditNoticeCheck,
+          state === "credit-notice-quote-freshness"
+            ? creditNoticeQuoteFreshnessCheck
+            : state === "credit-notice-usage-retry"
+              ? creditNoticeUsageRetryCheck
+              : state === "credit-notice-auth"
+                ? creditNoticeAuthCheck
+                : creditNoticeCheck,
         );
   for (const viewport of [
     viewports[0],
