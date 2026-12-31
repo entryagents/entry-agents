@@ -1,3 +1,4 @@
+import { normalizePlanId } from "@/lib/billing/plans";
 import { formatUsdCents } from "@/lib/format-usd";
 
 /** Account-specific, authoritative model credit values from /api/models.
@@ -15,6 +16,8 @@ export interface ModelCreditNotice {
   planId: string;
   modelId: string;
   multiplier: number;
+  /** Spendable credit observed with this exact model-rate response. */
+  creditBalanceCents: number;
   fingerprint: string;
   title: string;
   description: string;
@@ -60,6 +63,7 @@ export function getModelCreditNotice(
       planId: values.planId,
       modelId,
       multiplier,
+      creditBalanceCents: credit,
       fingerprint: JSON.stringify([values.planId, multiplier]),
       title: `${label} · Free model usage`,
       description:
@@ -93,12 +97,51 @@ export function getModelCreditNotice(
     planId: values.planId,
     modelId,
     multiplier,
+    creditBalanceCents: credit,
     // Spending or topping up the shared balance must not re-toast. A
     // different plan or effective rate is a different notice.
     fingerprint: JSON.stringify([values.planId, multiplier]),
     title: `${label} · ${factor} model value`,
     description: `${short} · ${debitCopy}. Shared balance and usage limits still apply.`,
     short,
+  };
+}
+
+/** An independently refreshed billing receipt cannot make an older model
+ * balance estimate current. Keep a same-plan rate, but show a money quote
+ * only when both receipts describe the same account, plan and spendable
+ * balance. A known plan/account mismatch makes even the model rate stale.
+ * No additional request or inferred tariff is needed. */
+export function resolveModelCreditUsageDisplay(
+  notice: ModelCreditNotice | null | undefined,
+  billing:
+    | {
+        userId?: string;
+        plan?: string;
+        creditBalanceCents?: number;
+      }
+    | null
+    | undefined,
+  billingVerified = true,
+): { showNotice: boolean; showQuote: boolean } {
+  if (!notice) return { showNotice: false, showQuote: false };
+  if (!billing)
+    return {
+      showNotice: billingVerified,
+      showQuote: billingVerified && notice.multiplier === 0,
+    };
+  const plan = normalizePlanId(billing.plan);
+  if (!plan || billing.userId !== notice.accountId || plan !== notice.planId)
+    return { showNotice: false, showQuote: false };
+  const balance = billing.creditBalanceCents;
+  return {
+    showNotice: true,
+    showQuote:
+      notice.multiplier === 0 ||
+      (billingVerified &&
+        typeof balance === "number" &&
+        Number.isSafeInteger(balance) &&
+        Math.max(0, balance) === notice.creditBalanceCents),
   };
 }
 
