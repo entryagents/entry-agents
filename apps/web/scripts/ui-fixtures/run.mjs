@@ -195,6 +195,79 @@ async function press(page, key) {
   // below verify the result; this permits the lifecycle animation to finish.
   await delay(175);
 }
+const readingLayoutBaselines = new Map();
+async function readingLayoutCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "document.querySelector('.sable-cmp-card') && document.querySelector('[data-find-msg-id=assistant2] .sable-md')",
+  );
+  await page.evaluate(
+    `(()=>{const style=document.createElement('style');style.textContent='#fixture-scroll::-webkit-scrollbar{width:14px} #fixture-scroll::-webkit-scrollbar-thumb{background:#777}';document.head.append(style);const s=document.querySelector('#fixture-scroll');s.scrollTop=s.scrollHeight;})()`,
+  );
+  await delay(175);
+  const metrics = await page.evaluate(
+    `(()=>{const s=document.querySelector('#fixture-scroll'),c=document.querySelector('.sable-cmp-card'),a=document.querySelector('[data-find-msg-id=assistant2] .sable-md'),u=document.querySelector('[data-find-msg-id=user2] .sable-user-card'),f=document.querySelector('[data-find-msg-id=assistant2] .entry-chat-response-footer'),r=e=>e.getBoundingClientRect();return {feed:r(a).width,composer:r(c).width,delta:r(a).x-r(c).x,gap:r(a).y-r(u).bottom,card:r(c).height,border:getComputedStyle(f).borderTopWidth,scrollable:s.scrollHeight>s.clientHeight,atBottom:Math.abs(s.scrollHeight-s.scrollTop-s.clientHeight)<3,overflow:document.documentElement.scrollWidth>innerWidth,model:!!document.querySelector('[data-composer-model]'),context:!!document.querySelector('[data-composer-context]'),permission:!!document.querySelector('[data-composer-permission]')};})()`,
+  );
+  const compact =
+    state.startsWith("after") &&
+    viewport.width >= 900 &&
+    !state.includes("split");
+  const baselinesKey = JSON.stringify([
+    viewport.name,
+    theme,
+    state.replace(/^(before|after)-/, ""),
+  ]);
+  if (state.startsWith("before"))
+    readingLayoutBaselines.set(baselinesKey, metrics);
+  else if (!compact && readingLayoutBaselines.has(baselinesKey))
+    equal(
+      metrics,
+      readingLayoutBaselines.get(baselinesKey),
+      "Mobile or workspace split must preserve exact geometry",
+    );
+  equal(
+    await page.evaluate("!!document.querySelector('.entry-chat-reading')"),
+    state.startsWith("after") && !state.includes("split"),
+    "Workspace-open flag controls container enrollment",
+  );
+  equal(metrics.card, 84, "Existing compact composer height");
+  equal(metrics.scrollable, true, "Long text remains scrollable");
+  equal(metrics.atBottom, true, "Scroll reaches final response");
+  equal(metrics.overflow, false, "No document horizontal overflow");
+  equal(metrics.model, true, "Model control retained");
+  equal(metrics.permission, true, "Permission control retained");
+  if (viewport.width >= 900)
+    equal(metrics.context, true, "Context retained on wide composer");
+  if (compact) {
+    equal(metrics.feed, 768, "Centered reading width");
+    equal(metrics.composer, 768, "Composer shares reading width");
+    equal(metrics.delta, 0, "Aligned reading and composer axis");
+    equal(metrics.border, "0px", "No routine assistant footer divider");
+    assert.ok(metrics.gap < 65, "Reduced user-to-response gap");
+  } else {
+    equal(metrics.border, "1px", "Existing narrow-pane footer");
+    assert.ok(metrics.gap >= 65, "Existing narrow-pane spacing");
+  }
+  await page.evaluate("document.querySelector('#fixture-scroll').scrollTop=0");
+  await page.wait("document.querySelector('[data-find-msg-id=user] img')");
+  const thumbnail = await page.evaluate(
+    `(()=>{const e=document.querySelector('[data-find-msg-id=user] img'),b=e.closest('button'),r=b.getBoundingClientRect(),a=document.querySelector('[data-find-msg-id=assistant] .sable-md');return {w:r.width,h:r.height,overflow:a.scrollWidth>a.clientWidth,hit:!!b&&b.getAttribute('aria-label')};})()`,
+  );
+  assert.equal(thumbnail.w, 52);
+  assert.equal(thumbnail.h, 52);
+  assert.equal(thumbnail.overflow, false);
+  assert.match(thumbnail.hit, /Open fixture/);
+
+  equal(
+    await page.evaluate(
+      "document.querySelectorAll('[data-find-msg-id=user] img').length",
+    ),
+    1,
+    "User thumbnail unchanged",
+  );
+  await capture(page, name);
+  return metrics;
+}
+
 async function textSelectorCheck(page, viewport, _theme, _state, name) {
   await focus(page, "[data-composer-model]");
   await press(page, "Enter");
@@ -5276,6 +5349,60 @@ try {
   assert.equal(built.status, 0, "Fixture build failed");
   const origin = await startServer();
   browser = await launchChrome(join(work, "chrome-profile"));
+  for (const [viewport, layout] of [
+    [
+      {
+        name: "desktop1300",
+        width: 1300,
+        height: 900,
+        mobile: false,
+        panelWidth: "100%",
+      },
+      "full",
+    ],
+    [
+      {
+        name: "desktop1440",
+        width: 1440,
+        height: 900,
+        mobile: false,
+        panelWidth: "100%",
+      },
+      "sidebar",
+    ],
+    [
+      {
+        name: "desktop1440",
+        width: 1440,
+        height: 900,
+        mobile: false,
+        panelWidth: "100%",
+      },
+      "split",
+    ],
+    [
+      {
+        name: "desktop1920",
+        width: 1920,
+        height: 1080,
+        mobile: false,
+        panelWidth: "100%",
+      },
+      "split",
+    ],
+    [viewports[1], "mobile"],
+  ])
+    for (const theme of ["light", "dark"])
+      for (const phase of ["before", "after"])
+        await runCase(
+          origin,
+          "reading-layout",
+          viewport,
+          theme,
+          phase + "-" + layout,
+          readingLayoutCheck,
+        );
+
   for (const viewport of viewports)
     for (const theme of ["light", "dark"]) {
       for (const state of ["idle", "busy", "stop", "gate"]) {
