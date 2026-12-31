@@ -1,6 +1,5 @@
 import type { discoverSkills } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
-import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import type { ManagedReviewRunScope } from "@/lib/db/pr-review-closure";
 import type { SessionWithoutCachedDiff } from "@/lib/db/sessions";
 import { IMAGE_UPLOADS_DIR } from "@/lib/sandbox/uploads-gitignore";
@@ -33,7 +32,11 @@ async function cachedSessionSkills(params: {
   sessionId: string;
   sandboxState: SandboxState | null | undefined;
 }): Promise<DiscoveredSkills> {
-  const { getCachedSkills } = await import("@/lib/skills-cache");
+  const [{ getCachedSkills }, { hasPersonalWorkspaceMarker }] =
+    await Promise.all([
+      import("@/lib/skills-cache"),
+      import("@entry-agents/sandbox/state.js"),
+    ]);
   const cached = hasPersonalWorkspaceMarker(params.sandboxState)
     ? null
     : await getCachedSkills(params.sessionId, params.sandboxState);
@@ -107,10 +110,14 @@ async function getReadySessionSandbox(params: {
   // backup is not a reason to block a text answer, reconcile sibling VMs, or
   // authorize a later workspace side effect. The explicit demand gate owns
   // active workspace checks, including review isolation.
+  const { hasPersonalWorkspaceMarker } =
+    await import("@entry-agents/sandbox/state.js");
   return {
     session,
     didSetupWorkspace: false,
-    liveSandbox: isLiveChatSandbox(session),
+    liveSandbox:
+      !hasPersonalWorkspaceMarker(session.sandboxState) &&
+      isLiveChatSandbox(session),
   };
 }
 
@@ -118,7 +125,6 @@ function isLiveChatSandbox(
   session: SessionRecord,
 ): session is SessionRecord & { sandboxState: SandboxState } {
   return (
-    !hasPersonalWorkspaceMarker(session.sandboxState) &&
     (session.lifecycleState === "active" || session.lifecycleState == null) &&
     isSandboxActive(session.sandboxState)
   );
@@ -286,11 +292,13 @@ export async function canStagePrivateWorkspaceImage(params: {
     { getUserBillingState },
     { isUserAdmin },
     { getSandboxPlanPolicy, isSandboxSharedAcrossSessions },
+    { hasPersonalWorkspaceMarker },
   ] = await Promise.all([
     import("@/lib/db/sessions"),
     import("@/lib/billing/credit-ledger"),
     import("@/lib/db/users"),
     import("@/lib/billing/sandbox-limits"),
+    import("@entry-agents/sandbox/state.js"),
   ]);
   const [session, chats, siblings, admin, billing] = await Promise.all([
     getSessionById(params.sessionId, { omitCachedDiff: true }),
@@ -342,12 +350,14 @@ export async function materializeWorkspaceImagesForChat(params: {
     { getUserBillingState },
     { isUserAdmin },
     { ensureUploadsGitignored },
+    { hasPersonalWorkspaceMarker },
   ] = await Promise.all([
     import("@/lib/db/sessions"),
     import("@/lib/billing/sandbox-limits"),
     import("@/lib/billing/credit-ledger"),
     import("@/lib/db/users"),
     import("@/lib/sandbox/uploads-gitignore"),
+    import("@entry-agents/sandbox/state.js"),
   ]);
   let generation: number | undefined;
   let projectId: string | null | undefined;
