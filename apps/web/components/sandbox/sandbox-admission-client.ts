@@ -20,9 +20,10 @@ export function parseWorkspaceAdmission(
   if (
     typeof row.queueId !== "string" ||
     !row.queueId ||
-    !["waiting", "reserved", "uncertain"].includes(String(row.status)) ||
+    typeof row.status !== "string" ||
+    !["waiting", "reserved", "uncertain"].includes(row.status) ||
     typeof row.position !== "number" ||
-    !Number.isInteger(row.position) ||
+    !Number.isSafeInteger(row.position) ||
     row.position < 0
   )
     throw new Error("Invalid workspace queue status");
