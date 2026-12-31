@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { getSandbox, shellEscape } from "./utils";
+import { fetchPinnedPublicRead } from "./public-web-read";
 import {
   WEB_FETCH_BODY_DIR,
   buildWebFetchBodyFileName,
@@ -102,6 +103,12 @@ const fetchInputSchema = z.object({
     .enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
     .optional()
     .describe("HTTP method. Default: GET"),
+  sandboxFree: z
+    .boolean()
+    .optional()
+    .describe(
+      "For public web research, set true to fetch directly without starting, connecting to, or writing files in a workspace. GET and HEAD only.",
+    ),
   headers: z
     .record(z.string(), z.string())
     .optional()
@@ -179,8 +186,9 @@ USAGE:
 - Make HTTP requests to external URLs
 - Supports GET, POST, PUT, PATCH, DELETE, and HEAD methods
 - Returns the response status and body text
+- For public web research use sandboxFree: true with GET/HEAD. This never starts or accesses a workspace.
 - Body is truncated to ${MAX_BODY_LENGTH} characters to protect the context window
-- When truncated, the FULL body is saved to a file and its path is returned in savedTo — use grep or read on that file for the rest instead of re-fetching
+- A workspace fetch may return savedTo for a larger body. Use grep or read only if that path was actually returned and the user needs workspace work. Sandbox-free responses never save a workspace file.
 
 EXAMPLES:
 - Simple GET: url: "https://api.example.com/data"
@@ -188,7 +196,7 @@ EXAMPLES:
   inputSchema: fetchInputSchema,
   outputSchema: fetchOutputSchema,
   execute: async (
-    { url, method = "GET", headers, body },
+    { url, method = "GET", headers, body, sandboxFree = false },
     { experimental_context, abortSignal },
   ) => {
     const isPlanMode = Boolean(
@@ -207,6 +215,16 @@ EXAMPLES:
         headers: {},
         body: `Plan Mode is strictly read-only: HTTP ${normalizedMethod} requests are blocked. Only GET and HEAD are allowed while planning.`,
         truncated: false,
+      };
+    }
+    if (
+      sandboxFree &&
+      normalizedMethod !== "GET" &&
+      normalizedMethod !== "HEAD"
+    ) {
+      return {
+        success: false,
+        error: "Sandbox-free public web research only supports GET and HEAD.",
       };
     }
     const secretCtx = (
@@ -279,9 +297,14 @@ EXAMPLES:
     const bodyFileName = buildWebFetchBodyFileName(url);
     const bodyFilePath = `${WEB_FETCH_BODY_DIR}/${bodyFileName}`;
 
-    const hasSandbox = Boolean(
-      (experimental_context as { sandbox?: unknown } | undefined)?.sandbox,
-    );
+    // An explicit read-only public research call is independent of any
+    // retained sandbox metadata. Do not call getSandbox (which may admit a
+    // replacement), even as a convenience when a response is truncated.
+    const hasSandbox =
+      !sandboxFree &&
+      Boolean(
+        (experimental_context as { sandbox?: unknown } | undefined)?.sandbox,
+      );
 
     const runServerSideFetch = async (): Promise<
       | {
@@ -313,22 +336,30 @@ EXAMPLES:
           : timeoutController.signal;
 
         try {
-          const parsedServerUrl = await validatePublicWebUrl(
-            serverUrl,
-            combinedSignal,
-          );
-          const response = await fetch(serverUrl, {
-            method: serverMethod,
-            headers: serverHeaders,
-            body:
-              serverMethod !== "GET" &&
-              serverMethod !== "HEAD" &&
-              serverBody !== undefined
-                ? serverBody
-                : undefined,
-            redirect: "manual",
-            signal: combinedSignal,
-          });
+          const pinnedRead = sandboxFree
+            ? await fetchPinnedPublicRead(serverUrl, {
+                method: serverMethod,
+                headers: serverHeaders,
+                signal: combinedSignal,
+              })
+            : undefined;
+          const parsedServerUrl =
+            pinnedRead?.parsed ??
+            (await validatePublicWebUrl(serverUrl, combinedSignal));
+          const response =
+            pinnedRead?.response ??
+            (await fetch(serverUrl, {
+              method: serverMethod,
+              headers: serverHeaders,
+              body:
+                serverMethod !== "GET" &&
+                serverMethod !== "HEAD" &&
+                serverBody !== undefined
+                  ? serverBody
+                  : undefined,
+              redirect: "manual",
+              signal: combinedSignal,
+            }));
 
           if (REDIRECT_STATUS_CODES.has(response.status)) {
             discardWebBody(response);
@@ -373,7 +404,9 @@ EXAMPLES:
 
             const nextParsed = new URL(nextUrl);
             if (nextParsed.origin !== parsedServerUrl.origin) {
-              serverHeaders = stripCrossOriginAuthHeaders(serverHeaders);
+              serverHeaders = sandboxFree
+                ? undefined
+                : stripCrossOriginAuthHeaders(serverHeaders);
             }
 
             if (
@@ -419,12 +452,18 @@ EXAMPLES:
               mimeType === "application/gzip" ||
               mimeType === "application/x-gzip";
             const hint = isArchive
-              ? `Use archive_tool (action: "inspect_url", url: "${serverUrl}") to list and extract text files from this archive directly without needing a sandbox.`
-              : "Use the bash tool to download and inspect binary files (e.g., curl -L -o file <url>).";
+              ? sandboxFree
+                ? "Use archive_tool (action: inspect_url) only for an authorized public archive URL."
+                : `Use archive_tool (action: "inspect_url", url: "${serverUrl}") to list and extract text files from this archive directly without needing a sandbox.`
+              : hasSandbox
+                ? "Use the bash tool to download and inspect binary files (e.g., curl -L -o file <url>)."
+                : "This public-web fetch only reads text. Look for a textual or HTML alternative.";
             return {
               success: false,
               status: response.status,
-              error: `Fetch returned binary content (${mimeType}${sizeNote}), which web_fetch cannot decode as text. ${hint}`,
+              error: redact(
+                `Fetch returned binary content (${mimeType}${sizeNote}), which web_fetch cannot decode as text. ${hint}`,
+              ),
             };
           }
 
@@ -456,10 +495,11 @@ EXAMPLES:
           const boundedBody = truncated
             ? safeText.slice(0, MAX_BODY_LENGTH)
             : safeText;
-          const compressedResult = await maybeCompressFetchedBody(
-            boundedBody,
-            serverUrl,
-          );
+          // Public research keeps the bounded source text as evidence; it
+          // does not trigger another paid compression/model service.
+          const compressedResult = sandboxFree
+            ? { body: boundedBody, compressed: false }
+            : await maybeCompressFetchedBody(boundedBody, serverUrl);
 
           return {
             success: true,
@@ -489,7 +529,8 @@ EXAMPLES:
 
     // Execute server-side via SSRF-guarded Node fetch whenever:
     // 1. Any secret template was resolved (so plaintext secrets never touch the sandbox), OR
-    // 2. No sandbox is currently active (so research/docs lookup stays fast and sandbox-free).
+    // 2. No workspace context is present, or the caller explicitly requested
+    //    sandbox-free research (including when stale workspace metadata exists).
     if (usedSecretNames.length > 0 || !hasSandbox) {
       return runServerSideFetch();
     }

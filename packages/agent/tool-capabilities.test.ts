@@ -147,3 +147,110 @@ test("actual provider schema exposes only selected model's supported image quali
     properties: { quality: { enum: ["low", "high"] } },
   });
 });
+
+test("actual provider request for ordinary no-workspace chat is truthful and preserves lazy build tools", async () => {
+  for (const prompt of [
+    "Hello",
+    "Explain React hooks",
+    "Review this pasted code: const x = 1",
+    "Build me a new site",
+  ]) {
+    await openAgent.generate({ prompt, options: { model } });
+  }
+  expect(requests).toHaveLength(4);
+  for (const [i, tools] of requests.entries()) {
+    expect(tools).toContain("write");
+    expect(tools).toContain("bash");
+    expect(tools).toContain("web_search");
+    expect(messages[i]).toContain(
+      "No ready workspace context was supplied for this step",
+    );
+    expect(messages[i]).toContain(
+      "No authenticated GitHub context is supplied for this step",
+    );
+    expect(messages[i]).not.toContain("running inside the Entry workspace");
+    expect(messages[i]).not.toContain("Working directory:");
+  }
+});
+
+test("local workspace without GitHub is not described as missing", async () => {
+  await openAgent.generate({
+    prompt: "Explain this code",
+    options: {
+      model,
+      sandbox: {
+        state: { type: "local", rootDir: "/fixture/local" },
+        workingDirectory: "/fixture/local",
+      },
+    },
+  });
+  expect(messages[0]).toContain("Working directory: `/fixture/local`");
+  expect(messages[0]).toContain(
+    "A working directory is recorded for this step",
+  );
+  expect(messages[0]).toContain(
+    "No authenticated GitHub context is supplied for this step",
+  );
+  expect(messages[0]).not.toContain("No ready workspace context was supplied");
+});
+
+test("provider receives separate account and repository context before any checkout", async () => {
+  const never = async (): Promise<never> => {
+    throw new Error("No GitHub operation in fixture");
+  };
+  const githubCallbacks = { commitAndPush: never, request: never, cli: never };
+  await openAgent.generate({
+    prompt: "List GitHub issues",
+    options: { model, github: { ...githubCallbacks, hasRepo: false } },
+  });
+  await openAgent.generate({
+    prompt: "Explain the linked repository",
+    options: {
+      model,
+      github: {
+        ...githubCallbacks,
+        hasRepo: true,
+        repoOwner: "fixture",
+        repoName: "repo",
+      },
+    },
+  });
+  expect(messages[0]).toContain("no repository is linked in this context");
+  expect(messages[1]).toContain(
+    "Linked GitHub repository: fixture/repo. A link does not prove it has been checked out.",
+  );
+  expect(messages[1]).toContain(
+    "No ready workspace context was supplied for this step",
+  );
+  expect(messages[1]).not.toContain("Working directory:");
+  expect(requests[1]).toContain("github_read");
+});
+
+test("find everything about Entry Agents is public research even when a workspace is recorded", async () => {
+  for (const sandbox of [
+    undefined,
+    {
+      state: { type: "local" as const, rootDir: "/fixture/existing" },
+      workingDirectory: "/fixture/existing",
+    },
+  ]) {
+    await openAgent.generate({
+      prompt: "find everything about Entry Agents",
+      options: { model, ...(sandbox ? { sandbox } : {}) },
+    });
+  }
+  expect(requests).toHaveLength(2);
+  for (let i = 0; i < requests.length; i++) {
+    expect(requests[i]).toContain("web_search");
+    expect(requests[i]).toContain("web_fetch");
+    expect(messages[i]).toContain("find everything about Entry Agents");
+    expect(messages[i]).toContain(
+      "A request to find everything about a named product is public research",
+    );
+    expect(messages[i]).toContain(
+      "Do not inspect VM files merely because a workspace or repository link exists",
+    );
+    expect(messages[i]).toContain("sandboxFree: true");
+    expect(messages[i]).toContain("useBuiltin: true");
+  }
+});

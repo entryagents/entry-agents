@@ -1,16 +1,16 @@
 ---
 name: sandbox
 description: >
-  How the session sandbox (workspace VM) is created, when it is NOT available, and
-  how to keep working anyway. Use whenever a bash/read/write/edit/glob/grep/
-  web_fetch tool call fails because the workspace is still starting up, stopped,
-  or was migrated, or when answering a question that does not need a workspace.
+  How the session sandbox (workspace VM) is created on demand, and how to
+  recover when a genuinely needed workspace tool cannot proceed. Use for
+  workspace setup, restore, or readiness errors, not ordinary chat questions.
 ---
 
 # The sandbox is a dependency, never a precondition
 
-Your workspace (sandbox) is provisioned **asynchronously** and may not exist when
-your turn starts. That is normal, and it is not a reason to stop working.
+Your workspace (sandbox) may not exist when your turn starts. It is provisioned
+or restored only when actual workspace work or an explicit workspace action
+requires it. Absence is not a provisioning failure.
 
 **The ruling principle: answer the user first, use the sandbox only if the answer
 actually needs it.** A slow or failed workspace must never be the reason a user
@@ -18,9 +18,9 @@ gets no reply.
 
 ## When the workspace is not ready yet
 
-Tools that need the workspace (`bash`, `read`, `write`, `edit`, `glob`, `grep`,
-`web_fetch`) fail with a "workspace is not ready" style error until provisioning
-finishes. Provisioning keeps running in the background while you answer.
+Tools that need a real workspace (`bash`, `read`, `write`, `edit`, `glob`, `grep`)
+can request it on demand. For ordinary research, web fetching can run without one.
+Only treat a workspace as pending if a live tool result actually says so.
 
 Do this, in order:
 
@@ -28,9 +28,9 @@ Do this, in order:
    knowledge, and any earlier tool results in the turn are yours to use. Most
    questions — planning, explanations, writing text, review of content already
    in context — need no workspace at all.
-2. **Say the workspace is starting, briefly, once.** One sentence is enough
-   ("My workspace is still starting up, so I can't run code yet"). Do not
-   apologize at length and do not repeat it on every step.
+2. **Report readiness only when established by a tool result.** If actual work
+   is blocked and provisioning is pending, briefly tell the user once. Do not
+   invent a startup status or mention a workspace for ordinary conversation.
 3. **Retry later in the same turn, not immediately.** If the request genuinely
    needs the workspace, finish the parts that don't, then try one workspace
    tool again. Each tool call re-reads the session's live state, so a tool that

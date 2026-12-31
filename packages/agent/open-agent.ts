@@ -671,6 +671,8 @@ export const openAgent = new ToolLoopAgent({
     const promptParts = buildSystemPromptParts({
       cwd: sandbox?.workingDirectory,
       currentBranch: sandbox?.currentBranch,
+      github: options.github,
+      sandboxFreeOnly: options.sandboxFreeOnly,
       customInstructions: pluginCustomInstructions || undefined,
       environmentDetails: sandbox?.environmentDetails,
       skills,
