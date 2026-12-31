@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { SandboxState } from "@entry-agents/sandbox";
 import {
   getSandboxPlanPolicy,
+  planSandboxAdmission,
   isSandboxSharedAcrossSessions,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
@@ -16,6 +17,75 @@ function boxdState(machineId?: string): SandboxState {
 }
 
 describe("resolveFreeTierSandboxReuse", () => {
+  test("legacy reuse cannot attach a marked VM or its alias, even if the checkout matches", () => {
+    const marked = {
+      type: "boxd",
+      machineId: "fixture",
+      personalWorkspace: null,
+    } as SandboxState;
+    const unmarked = boxdState("fixture");
+    const sibling = {
+      id: "marked",
+      status: "running" as const,
+      sandboxState: marked,
+    };
+    for (const userPlan of ["free", "sprint", "builder", "scale"]) {
+      const params = {
+        currentSessionId: "legacy",
+        currentSandboxState: boxdState(),
+        requestedProviderType: "boxd",
+        currentProjectId: "same-project",
+        userPlan,
+        userSessions: [{ ...sibling, projectId: "same-project" }],
+      };
+      expect(resolveFreeTierSandboxReuse(params).mode).not.toBe(
+        "attach-existing",
+      );
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...params,
+          userSessions: [
+            ...params.userSessions,
+            {
+              id: "alias",
+              status: "running",
+              sandboxState: unmarked,
+              projectId: "same-project",
+            },
+          ],
+        }).mode,
+      ).not.toBe("attach-existing");
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...params,
+          currentSandboxState: unmarked,
+        }).mode,
+      ).toBe("detach-and-provision-fresh");
+    }
+    // An archived marker still reserves the physical slot until a scoped
+    // deletion receipt is available. No legacy admission may evict it.
+    expect(
+      planSandboxAdmission({
+        currentSessionId: "legacy",
+        currentSandboxState: unmarked,
+        requestedProviderType: "boxd",
+        maxConcurrentActiveVms: 1,
+        userSessions: [{ ...sibling, status: "archived" }],
+        busySessionIds: new Set(),
+      }),
+    ).toEqual({ allowed: false, evictions: [] });
+
+    expect(
+      planSandboxAdmission({
+        currentSessionId: "legacy",
+        requestedProviderType: "boxd",
+        maxConcurrentActiveVms: 1,
+        userSessions: [{ ...sibling, status: "archived" }],
+        busySessionIds: new Set(),
+      }),
+    ).toEqual({ allowed: false, evictions: [] });
+  });
+
   test("free user with no existing sandbox provisions their first one", () => {
     const res = resolveFreeTierSandboxReuse({
       currentSessionId: "s_new",

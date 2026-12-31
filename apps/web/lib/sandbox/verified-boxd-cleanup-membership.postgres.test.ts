@@ -186,6 +186,18 @@ test.skipIf(!(port > 0 && port <= 65535))(
       const unsuppress = () =>
         observe`drop trigger suppress_fixture_member on sessions`;
 
+      // The target can be unmarked while another exact alias is reserved.
+      // Neither path may claim, archive or delete the shared machine.
+      for (const marked of ["one", "two"]) {
+        await reset();
+        await observe`update sessions set sandbox_state=sandbox_state || '{"personalWorkspace":null}'::jsonb where id=${marked}`;
+        const beforeMarker = await rows();
+        expect(await run()).toBe(false);
+        expect(await rows()).toEqual(beforeMarker);
+        expect(connects).toBe(0);
+        expect(deletes).toBe(0);
+      }
+
       await reset();
       const beforeClaim = await rows();
       await suppress("claim");

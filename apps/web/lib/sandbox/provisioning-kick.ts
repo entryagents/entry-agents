@@ -7,6 +7,7 @@ import {
   claimSessionSandboxProvisioningRunId,
   getSessionById,
 } from "@/lib/db/sessions";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 import { isVerifiedDemandWorkspace } from "@/lib/sandbox/workspace-demand-gate";
 import { getUnchangedProvisioningBlocker } from "./provisioning-blockers";
 import { observeProvisioningRun } from "./provisioning-run-recovery";
@@ -37,6 +38,8 @@ export async function kickSandboxProvisioningWorkflow(
   ) {
     return { status: "skipped" };
   }
+  if (hasPersonalWorkspaceMarker(session.sandboxState))
+    return { status: "skipped", reason: "provisioning-recovery-required" };
   if (isVerifiedDemandWorkspace(session)) {
     return { status: "active" };
   }

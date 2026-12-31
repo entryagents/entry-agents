@@ -8,6 +8,7 @@
     ".": "./index.ts",
     "./interface.js": "./interface.ts",
     "./types.js": "./types.ts",
+    "./state.js": "./state.ts",
     "./registry.ts": "./registry-types.ts",
     "./registry.js": "./registry-types.ts"
   },

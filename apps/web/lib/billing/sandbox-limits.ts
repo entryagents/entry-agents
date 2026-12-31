@@ -5,6 +5,7 @@ import {
   type SandboxState,
 } from "@entry-agents/sandbox";
 import { getPlanDefinition } from "./plans";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 
 export { BOXD_SIZE_SPECS, normalizeBoxdSizeId, type BoxdSizeId };
 
@@ -394,6 +395,22 @@ export function resolveFreeTierSandboxReuse(input: {
   isAdmin?: boolean;
   userSessions: SessionSandboxCandidate[];
 }): FreeTierSandboxResolution {
+  // No legacy workspace may attach to a physical VM that already has a
+  // reserved personal-scope marker. Retain same-handle alias references
+  // for verified recovery instead of transferring the global checkout.
+  const currentHandle = getSandboxRuntimeHandle(input.currentSandboxState);
+  const markedHandles = new Set(
+    input.userSessions
+      .filter((peer) => hasPersonalWorkspaceMarker(peer.sandboxState))
+      .map((peer) => getSandboxRuntimeHandle(peer.sandboxState))
+      .filter((handle): handle is string => handle !== null),
+  );
+  if (
+    hasPersonalWorkspaceMarker(input.currentSandboxState) ||
+    (currentHandle !== null && markedHandles.has(currentHandle))
+  )
+    return { mode: "detach-and-provision-fresh" };
+
   // A review model may run untrusted repository tests. Never attach it
   // to another session's VM, even if it reviews the same repository.
   if (input.currentReviewIsolation) {
@@ -415,9 +432,14 @@ export function resolveFreeTierSandboxReuse(input: {
   ) {
     return { mode: "detach-and-provision-fresh" };
   }
-  const reusableSessions = input.userSessions.filter(
-    (session) => !isReadOnlyReviewSandbox(session),
-  );
+  const reusableSessions = input.userSessions.filter((session) => {
+    const handle = getSandboxRuntimeHandle(session.sandboxState);
+    return (
+      !isReadOnlyReviewSandbox(session) &&
+      !hasPersonalWorkspaceMarker(session.sandboxState) &&
+      (handle === null || !markedHandles.has(handle))
+    );
+  });
   const isSharedPlan = getSandboxPlanPolicy(
     input.userPlan,
     input.isAdmin,
@@ -624,6 +646,12 @@ export function planSandboxAdmission(input: SandboxAdmissionInput): {
       : Number.POSITIVE_INFINITY;
 
   const currentHandle = getSandboxRuntimeHandle(input.currentSandboxState);
+  const markedHandles = new Set(
+    input.userSessions
+      .filter((s) => hasPersonalWorkspaceMarker(s.sandboxState))
+      .map((s) => getSandboxRuntimeHandle(s.sandboxState))
+      .filter((handle): handle is string => handle !== null),
+  );
   const byHandle = new Map<
     string,
     {
@@ -643,7 +671,8 @@ export function planSandboxAdmission(input: SandboxAdmissionInput): {
         (s) =>
           s.status !== "archived" ||
           input.busySessionIds.has(s.id) ||
-          hasSandboxAdmissionWriter(s),
+          hasSandboxAdmissionWriter(s) ||
+          hasPersonalWorkspaceMarker(s.sandboxState),
       )
       .map((s) => getSandboxRuntimeHandle(s.sandboxState))
       .filter((handle): handle is string => handle !== null),
@@ -669,7 +698,7 @@ export function planSandboxAdmission(input: SandboxAdmissionInput): {
     }
     if (
       !s.sandboxState ||
-      handle === currentHandle ||
+      (handle === currentHandle && !markedHandles.has(handle)) ||
       !knownHandles.has(handle)
     )
       continue;
@@ -678,7 +707,8 @@ export function planSandboxAdmission(input: SandboxAdmissionInput): {
     const isBusy =
       s.id === input.currentSessionId ||
       input.busySessionIds.has(s.id) ||
-      writer;
+      writer ||
+      hasPersonalWorkspaceMarker(s.sandboxState);
     const sessionVcpus =
       typeof s.vcpus === "number" && Number.isFinite(s.vcpus) && s.vcpus > 0
         ? Math.floor(s.vcpus)

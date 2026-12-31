@@ -40,3 +40,13 @@ export type SandboxState =
   | ({ type: "novita" } & NovitaState)
   | ({ type: "modal" } & ModalState)
   | ({ type: "local" } & LocalState);
+
+/** Reserved, server-owned marker for a future per-scope personal VM. Even
+ * malformed/null markers must never be interpreted as the legacy global root. */
+export function hasPersonalWorkspaceMarker(state: unknown): boolean {
+  return (
+    state !== null &&
+    typeof state === "object" &&
+    Object.hasOwn(state, "personalWorkspace")
+  );
+}

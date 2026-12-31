@@ -24,7 +24,11 @@ import {
   ProvisioningClaimRetainedError,
 } from "./provisioning-blockers";
 import "server-only";
-import { isVerifiedDemandWorkspace } from "./workspace-demand-gate";
+import {
+  isVerifiedDemandWorkspace,
+  PERSONAL_WORKSPACE_RECOVERY_NOTICE,
+} from "./workspace-demand-gate";
+import { hasPersonalWorkspaceMarker } from "@entry-agents/sandbox/state.js";
 
 import {
   connectSandbox,
@@ -291,6 +295,9 @@ export async function provisionSessionSandbox(params: {
   if (session.status === "archived") {
     throw new Error("Session is archived");
   }
+
+  if (hasPersonalWorkspaceMarker(session.sandboxState))
+    throw new Error(PERSONAL_WORKSPACE_RECOVERY_NOTICE);
 
   if (session.lifecycleState === "hibernating")
     throw new Error("Workspace backup in progress; retry shortly");

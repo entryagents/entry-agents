@@ -199,6 +199,31 @@ function makeSessionRecord(
 }
 
 describe("/api/sandbox/snapshot", () => {
+  test("reserved personal VM cannot fall through to global-root pause or name-only restore", async () => {
+    const { PUT, POST } = await import("./route");
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "fixture",
+      machineName: "fixture",
+      personalWorkspace: null,
+    } as TestSandboxState;
+    for (const method of ["PUT", "POST"]) {
+      const result = await (method === "PUT" ? PUT : POST)(
+        new Request("http://localhost/api/sandbox/snapshot", {
+          method,
+          body: JSON.stringify({ sessionId: sessionRecord.id }),
+        }),
+      );
+      expect(result.status).toBe(409);
+      expect((await result.json()).code).toBe("WORKSPACE_RECOVERY_REQUIRED");
+    }
+    expect(connectCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(cleanupCalls).toHaveLength(0);
+    expect(kickCalls).toHaveLength(0);
+    expect(stopCallCount).toBe(0);
+  });
+
   beforeEach(() => {
     connectCalls.length = 0;
     updateCalls.length = 0;

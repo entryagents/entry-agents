@@ -1,7 +1,7 @@
 import type { Sandbox, SandboxHooks } from "./interface.ts";
 import type { SandboxStatus, DriveMountConfig } from "./types.ts";
 import { requireSandboxProvider } from "./registry.ts";
-import type { SandboxState } from "./state.ts";
+import { hasPersonalWorkspaceMarker, type SandboxState } from "./state.ts";
 import type {
   BoxdAllocationScope,
   BoxdCreatedCandidate,
@@ -126,6 +126,11 @@ export async function connectSandbox(
     ? (configOrState as SandboxConnectConfig).options
     : legacyOptions;
 
+  // A future scoped personal workspace needs a proven private root and
+  // an exact operation grant. Never fall back to the legacy global root.
+  if (hasPersonalWorkspaceMarker(state)) {
+    throw new Error("Personal workspace requires scoped recovery.");
+  }
   const provider = requireSandboxProvider(String(state.type));
   return provider.connect(state, options);
 }

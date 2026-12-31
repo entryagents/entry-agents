@@ -58,6 +58,50 @@ const {
 const getKickedSessionId = (): string | null => state.kickedSessionId;
 
 describe("resolveChatSandboxRuntime instant startup", () => {
+  test("marked personal VM is not a global root hint and text bootstrap never starts a workspace", async () => {
+    state.kickedSessionId = null;
+    state.cachedSkills = [
+      {
+        name: "private-fixture",
+        description: "Scoped skill",
+        path: "/workspace/private/SKILL.md",
+        filename: "SKILL.md",
+        options: {},
+      },
+    ];
+    state.mockSession = {
+      id: "session-1",
+      userId: "user-1",
+      title: "Test",
+      status: "active",
+      lifecycleState: "active",
+      sandboxState: {
+        type: "boxd",
+        machineId: "fixture",
+        machineName: "fixture",
+        personalWorkspace: { scope: { kind: "chat", id: "other" } },
+      },
+    };
+    try {
+      for (const sandboxFreeOnly of [true, false]) {
+        const result = await resolveChatSandboxRuntime({
+          userId: "user-1",
+          sessionId: "session-1",
+          sandboxFreeOnly,
+        });
+        expect(result.sandboxState).toBeUndefined();
+        expect(result.workingDirectory).toBeUndefined();
+        expect(result.skills.some((s) => s.name === "private-fixture")).toBe(
+          false,
+        );
+        expect(result.didSetupWorkspace).toBe(false);
+        expect(getKickedSessionId()).toBeNull();
+      }
+    } finally {
+      state.cachedSkills = null;
+    }
+  });
+
   test("returns immediately without provisioning when sandbox is not yet active", async () => {
     state.kickedSessionId = null;
     state.mockSession = {
