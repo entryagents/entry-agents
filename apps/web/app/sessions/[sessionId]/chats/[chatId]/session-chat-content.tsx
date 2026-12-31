@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +27,10 @@ import {
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
 import { shouldClearWorkspaceRecoveryNotice } from "@/lib/sandbox/workspace-notice-receipt";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
+import {
+  matchesTerminalSnapshotExpectation,
+  type TerminalSnapshotExpectation,
+} from "./stream-recovery-policy";
 import type { ChatRefreshResponse } from "@/app/api/sessions/[sessionId]/chats/[chatId]/route";
 import type { MergePullRequestResult } from "@/lib/github/actions/pr";
 import {
@@ -1379,43 +1384,86 @@ export function SessionChatContent({
   const shouldSkipServerSnapshotOverwriteRef = useRef(false);
   const sandboxActionReadyPromiseRef = useRef<Promise<boolean> | null>(null);
 
-  const refreshCurrentChatSnapshot = useCallback(async (): Promise<void> => {
-    if (shouldSkipServerSnapshotOverwriteRef.current) return;
-    const observedRun = getActiveWorkflowRunId();
-    const response = await fetch(
-      `/api/sessions/${session.id}/chats/${chatInfo.id}`,
-      { cache: "no-store" },
-    );
-    if (!response.ok || shouldSkipServerSnapshotOverwriteRef.current) return;
-    const data = (await response.json()) as ChatRefreshResponse;
-    await reconcilePassiveSnapshot({
-      snapshot: data,
-      observedRun,
-      currentRun: getActiveWorkflowRunId,
-      hasActiveSend: () =>
-        hasActiveSendMessages() || shouldSkipServerSnapshotOverwriteRef.current,
-      hasLocalStream: isStreamOperationActive,
-      detachLocalStream: stopLocalChatStream,
-      mergeMessages: (incoming) =>
-        setMessages((current) => mergePreservingLocalWork(incoming, current)),
-      onSettled: (serverStatus) => {
-        setHasPendingResponse(false);
-        void setChatStreaming(chatInfo.id, false);
-        if (serverStatus === "completed" || serverStatus === "cancelled")
-          clearError();
-      },
-    });
-  }, [
-    chatInfo.id,
-    clearError,
-    session.id,
-    setChatStreaming,
-    setMessages,
-    stopLocalChatStream,
-    getActiveWorkflowRunId,
-    hasActiveSendMessages,
-    isStreamOperationActive,
-  ]);
+  const snapshotScopeRef = useRef<{ sessionId: string; chatId: string } | null>(
+    null,
+  );
+  const snapshotRunGetterRef = useRef(getActiveWorkflowRunId);
+  snapshotRunGetterRef.current = getActiveWorkflowRunId;
+  useLayoutEffect(() => {
+    const scope = { sessionId: session.id, chatId: chatInfo.id };
+    snapshotScopeRef.current = scope;
+    return () => {
+      if (snapshotScopeRef.current === scope) snapshotScopeRef.current = null;
+    };
+  }, [chatInfo.id, session.id]);
+
+  const refreshCurrentChatSnapshot = useCallback(
+    async (expected?: TerminalSnapshotExpectation): Promise<boolean> => {
+      const scope = snapshotScopeRef.current;
+      if (
+        !scope ||
+        scope.sessionId !== session.id ||
+        scope.chatId !== chatInfo.id ||
+        shouldSkipServerSnapshotOverwriteRef.current
+      )
+        return false;
+      const observedRun = snapshotRunGetterRef.current();
+      const isCurrent = () =>
+        snapshotScopeRef.current === scope &&
+        snapshotRunGetterRef.current() === observedRun &&
+        !shouldSkipServerSnapshotOverwriteRef.current;
+      const response = await fetch(
+        `/api/sessions/${session.id}/chats/${chatInfo.id}`,
+        { cache: "no-store" },
+      );
+      if (!response.ok || !isCurrent()) return false;
+      const data = (await response.json()) as ChatRefreshResponse;
+      if (
+        !isCurrent() ||
+        data?.chat?.id !== chatInfo.id ||
+        !Array.isArray(data.messages) ||
+        typeof data.isStreaming !== "boolean" ||
+        ![
+          "idle",
+          "queued",
+          "running",
+          "sleeping",
+          "resuming",
+          "completed",
+          "failed",
+          "cancelled",
+        ].includes(data.status) ||
+        (expected && !matchesTerminalSnapshotExpectation(data, expected))
+      )
+        return false;
+      return reconcilePassiveSnapshot({
+        snapshot: data,
+        observedRun,
+        currentRun: () => snapshotRunGetterRef.current(),
+        hasActiveSend: () => hasActiveSendMessages() || !isCurrent(),
+        hasLocalStream: isStreamOperationActive,
+        detachLocalStream: stopLocalChatStream,
+        mergeMessages: (incoming) =>
+          setMessages((current) => mergePreservingLocalWork(incoming, current)),
+        onSettled: (serverStatus) => {
+          setHasPendingResponse(false);
+          void setChatStreaming(chatInfo.id, false);
+          if (serverStatus === "completed" || serverStatus === "cancelled")
+            clearError();
+        },
+      });
+    },
+    [
+      chatInfo.id,
+      clearError,
+      session.id,
+      setChatStreaming,
+      setMessages,
+      stopLocalChatStream,
+      hasActiveSendMessages,
+      isStreamOperationActive,
+    ],
+  );
 
   const { mutate: mutateWorkspaceCache } = useSWRConfig();
   // Keep one scheduler per chat. Streaming tokens never dispose a pending

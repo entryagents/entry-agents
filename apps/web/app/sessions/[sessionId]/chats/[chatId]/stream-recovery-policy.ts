@@ -4,12 +4,35 @@ import type { ChatUiStatus } from "@/lib/chat-streaming-state";
 export const STREAM_RECOVERY_STALL_MS = 4_000;
 export const STREAM_RECOVERY_MIN_INTERVAL_MS = 8_000;
 export const SUBMITTED_PROBE_GRACE_MS = 15_000;
+export const TERMINAL_SNAPSHOT_RETRY_MS = 10_000;
+
+export type PassiveSnapshotReceipt = {
+  chatId: string;
+  stamp: string;
+  attemptedAt: number;
+};
+
+/** A status probe is only an observation; a failed or skipped transcript
+ * reconcile remains pending until the viewer applies a coherent snapshot. */
+export function shouldRetryPassiveSnapshot(options: {
+  pending: PassiveSnapshotReceipt | null;
+  chatId: string;
+  stamp: string;
+  now: number;
+}): boolean {
+  return (
+    options.pending?.chatId === options.chatId &&
+    options.pending.stamp === options.stamp &&
+    options.now - options.pending.attemptedAt >= TERMINAL_SNAPSHOT_RETRY_MS
+  );
+}
 
 export type ChatStreamingProbeResponse = {
   chats: {
     id: string;
     isStreaming: boolean;
     activeStreamId?: string | null;
+    lastSettledStreamId?: string | null;
     status?: string;
     updatedAt?: string;
     lastAssistantMessageAt?: string | null;
@@ -38,6 +61,70 @@ export function getEffectiveAssistantCheckpointRevision(
     return undefined;
   }
   return chat.assistantCheckpointRevision;
+}
+
+export type TerminalSnapshotExpectation = {
+  status: "completed" | "failed";
+  minimumRevision?: number;
+  activeStreamId?: string | null;
+  lastSettledStreamId?: string | null;
+};
+
+export function getTerminalSnapshotExpectation(
+  chat?: ChatStreamingProbeResponse["chats"][number],
+): TerminalSnapshotExpectation | undefined {
+  if (
+    !chat ||
+    chat.isStreaming ||
+    (chat.status !== "completed" && chat.status !== "failed")
+  )
+    return undefined;
+  const revision = chat.assistantCheckpointRevision;
+  const activeStreamId = chat.activeStreamId;
+  const lastSettledStreamId = chat.lastSettledStreamId;
+  return {
+    status: chat.status,
+    ...(typeof revision === "number" &&
+    Number.isSafeInteger(revision) &&
+    revision >= 0
+      ? { minimumRevision: revision }
+      : {}),
+    ...(typeof activeStreamId === "string" || activeStreamId === null
+      ? { activeStreamId }
+      : {}),
+    ...(typeof lastSettledStreamId === "string" || lastSettledStreamId === null
+      ? { lastSettledStreamId }
+      : {}),
+  };
+}
+
+/** A terminal observation can only be acknowledged by a matching settled
+ * transcript at least as recent as that observed checkpoint. */
+export function matchesTerminalSnapshotExpectation(
+  snapshot: {
+    isStreaming: boolean;
+    status: string;
+    chat: {
+      assistantCheckpointRevision?: number;
+      activeStreamId?: string | null;
+      lastSettledStreamId?: string | null;
+    };
+  },
+  expected: TerminalSnapshotExpectation,
+): boolean {
+  return (
+    !snapshot.isStreaming &&
+    snapshot.status === expected.status &&
+    (expected.minimumRevision === undefined ||
+      (typeof snapshot.chat.assistantCheckpointRevision === "number" &&
+        Number.isSafeInteger(snapshot.chat.assistantCheckpointRevision) &&
+        snapshot.chat.assistantCheckpointRevision >=
+          expected.minimumRevision)) &&
+    (expected.activeStreamId === undefined ||
+      snapshot.chat.activeStreamId === expected.activeStreamId) &&
+    (expected.lastSettledStreamId === undefined ||
+      snapshot.chat.lastSettledStreamId === expected.lastSettledStreamId)
+  );
 }
 
 export type StreamRecoveryDecision = "none" | "retry-error" | "probe";

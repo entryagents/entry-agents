@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ChatUiStatus } from "@/lib/chat-streaming-state";
 import {
   isChatStoppedByUser,
@@ -13,10 +13,14 @@ import {
   SUBMITTED_PROBE_GRACE_MS,
   getEffectiveAssistantCheckpointRevision,
   getStreamRecoveryDecision,
+  getTerminalSnapshotExpectation,
+  type TerminalSnapshotExpectation,
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
   shouldScheduleStallRecovery,
   shouldAttachErroredServerStream,
+  shouldRetryPassiveSnapshot,
+  type PassiveSnapshotReceipt,
 } from "../stream-recovery-policy";
 
 /**
@@ -46,7 +50,9 @@ type UseStreamRecoveryParams = {
   getActiveWorkflowRunId?: () => string | null;
   hasActiveSendMessages?: () => boolean;
   isStreamOperationActive?: () => boolean;
-  onReconcileSnapshot?: () => Promise<void> | void;
+  onReconcileSnapshot?: (
+    expected?: TerminalSnapshotExpectation,
+  ) => Promise<boolean> | boolean;
 };
 
 export function useStreamRecovery({
@@ -68,6 +74,10 @@ export function useStreamRecovery({
   const divergenceTrackerRef = useRef(new StreamDivergenceTracker());
   const retryChatStreamRef = useRef(retryChatStream);
   retryChatStreamRef.current = retryChatStream;
+  const runGetterRef = useRef(getActiveWorkflowRunId);
+  runGetterRef.current = getActiveWorkflowRunId;
+  const reconcileSnapshotRef = useRef(onReconcileSnapshot);
+  reconcileSnapshotRef.current = onReconcileSnapshot;
   const liveStateRef = useRef({
     status,
     isChatInFlight,
@@ -92,12 +102,40 @@ export function useStreamRecovery({
     stamp: string;
     attemptedAt: number;
   } | null>(null);
+  const pendingPassiveSnapshotRef = useRef<PassiveSnapshotReceipt | null>(null);
+  const appliedTerminalSnapshotRef = useRef<{
+    chatId: string;
+    stamp: string;
+  } | null>(null);
+  const recoveryScopeRef = useRef<{ sessionId: string; chatId: string } | null>(
+    null,
+  );
   const lastServerStampRef = useRef<{
     chatId: string;
     stamp: string;
     isStreaming: boolean;
     activeStreamId: string | null;
   } | null>(null);
+
+  useLayoutEffect(() => {
+    const scope = { sessionId, chatId };
+    recoveryScopeRef.current = scope;
+    streamRecoveryProbeInFlightRef.current = false;
+    pendingPassiveSnapshotRef.current = null;
+    appliedTerminalSnapshotRef.current = null;
+    lastServerStampRef.current = null;
+    lastErroredAttachRef.current = null;
+    lastErroredCompletionRef.current = null;
+    hasAutoRetriedCurrentErrorRef.current = false;
+    lastStreamRecoveryAtRef.current = 0;
+    inFlightStartedAtRef.current = liveStateRef.current.isChatInFlight
+      ? Date.now()
+      : null;
+    divergenceTrackerRef.current.reset();
+    return () => {
+      if (recoveryScopeRef.current === scope) recoveryScopeRef.current = null;
+    };
+  }, [chatId, sessionId]);
 
   useEffect(() => {
     if (status !== "error") {
@@ -117,6 +155,9 @@ export function useStreamRecovery({
     isVisibilityRecovery?: boolean;
     isPoll?: boolean;
   }) => {
+    const scope = recoveryScopeRef.current;
+    if (!scope || scope.sessionId !== sessionId || scope.chatId !== chatId)
+      return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       return;
     }
@@ -136,7 +177,12 @@ export function useStreamRecovery({
       isProbeInFlight: streamRecoveryProbeInFlightRef.current,
       isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery || opts?.isPoll),
       hasActiveSendMessages: hasActiveSendMessages?.() ?? false,
-      hasAutoRetriedCurrentError: hasAutoRetriedCurrentErrorRef.current,
+      hasAutoRetriedCurrentError:
+        hasAutoRetriedCurrentErrorRef.current ||
+        (appliedTerminalSnapshotRef.current !== null &&
+          appliedTerminalSnapshotRef.current.chatId === chatId &&
+          appliedTerminalSnapshotRef.current.stamp ===
+            lastServerStampRef.current?.stamp),
       minIntervalMs: 2_000,
     });
 
@@ -174,18 +220,22 @@ export function useStreamRecovery({
     lastStreamRecoveryAtRef.current = now;
 
     streamRecoveryProbeInFlightRef.current = true;
+    const observedRun = runGetterRef.current?.() ?? null;
+    const probeIsCurrent = () =>
+      recoveryScopeRef.current === scope &&
+      (runGetterRef.current?.() ?? null) === observedRun;
 
     void (async () => {
       try {
         const response = await fetch(`/api/sessions/${sessionId}/chats`, {
           cache: "no-store",
         });
-        if (!response.ok) {
+        if (!response.ok || !probeIsCurrent()) {
           return;
         }
 
         const payload: unknown = await response.json();
-        if (!isChatStreamingProbeResponse(payload)) {
+        if (!probeIsCurrent() || !isChatStreamingProbeResponse(payload)) {
           return;
         }
 
@@ -200,8 +250,11 @@ export function useStreamRecovery({
           ? getEffectiveAssistantCheckpointRevision(serverChat)
           : undefined;
         const serverStamp = serverChat
-          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${effectiveCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (effectiveCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}`
+          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${effectiveCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (effectiveCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}:${serverChat.activeStreamId ?? ""}:${serverChat.lastSettledStreamId ?? ""}`
           : "missing";
+        if (appliedTerminalSnapshotRef.current?.stamp !== serverStamp) {
+          appliedTerminalSnapshotRef.current = null;
+        }
         const previous =
           lastServerStampRef.current?.chatId === chatId
             ? lastServerStampRef.current
@@ -221,13 +274,15 @@ export function useStreamRecovery({
           }
           markChatStoppedByUser(chatId);
           if (previous?.stamp !== serverStamp) {
-            await onReconcileSnapshot?.();
+            await reconcileSnapshotRef.current?.();
           }
           return;
         }
 
         if (!serverChat?.isStreaming) {
           divergenceTrackerRef.current.reset();
+          const terminalExpectation =
+            getTerminalSnapshotExpectation(serverChat);
           // Protect the initial POST /api/chat handshake while status is
           // "submitted" (before activeStreamId is claimed in DB), bounded to
           // SUBMITTED_PROBE_GRACE_MS so a hung POST can never disable recovery
@@ -255,26 +310,80 @@ export function useStreamRecovery({
             const previousAttempt = lastErroredCompletionRef.current;
             const attemptedAt = Date.now();
             if (
-              previousAttempt?.chatId !== chatId ||
-              previousAttempt.stamp !== serverStamp ||
-              attemptedAt - previousAttempt.attemptedAt >=
-                ERRORED_COMPLETION_RECONCILE_INTERVAL_MS
+              !(
+                appliedTerminalSnapshotRef.current?.chatId === chatId &&
+                appliedTerminalSnapshotRef.current.stamp === serverStamp
+              ) &&
+              (previousAttempt?.chatId !== chatId ||
+                previousAttempt.stamp !== serverStamp ||
+                attemptedAt - previousAttempt.attemptedAt >=
+                  ERRORED_COMPLETION_RECONCILE_INTERVAL_MS)
             ) {
               lastErroredCompletionRef.current = {
                 chatId,
                 stamp: serverStamp,
                 attemptedAt,
               };
-              await onReconcileSnapshot?.();
+              const applied =
+                await reconcileSnapshotRef.current?.(terminalExpectation);
+              if (applied && probeIsCurrent()) {
+                appliedTerminalSnapshotRef.current = {
+                  chatId,
+                  stamp: serverStamp,
+                };
+                if (
+                  pendingPassiveSnapshotRef.current?.chatId === chatId &&
+                  pendingPassiveSnapshotRef.current.stamp === serverStamp
+                ) {
+                  pendingPassiveSnapshotRef.current = null;
+                }
+              }
             }
-          } else if (
-            (previous !== null && previous.stamp !== serverStamp) ||
-            (previous === null && live.hasPendingTurn)
-          ) {
-            await onReconcileSnapshot?.();
+          } else {
+            const terminal = Boolean(terminalExpectation);
+            const changed =
+              (previous !== null && previous.stamp !== serverStamp) ||
+              (previous === null && live.hasPendingTurn);
+            const attemptedAt = Date.now();
+            const pending = pendingPassiveSnapshotRef.current;
+            const retryPending =
+              terminal &&
+              shouldRetryPassiveSnapshot({
+                pending,
+                chatId,
+                stamp: serverStamp,
+                now: attemptedAt,
+              });
+            if ((changed || retryPending) && reconcileSnapshotRef.current) {
+              const receipt = terminal
+                ? { chatId, stamp: serverStamp, attemptedAt }
+                : null;
+              pendingPassiveSnapshotRef.current = receipt;
+              // A refused snapshot merge, network failure, or non-OK response
+              // must not consume the checkpoint observation. Retry only on the
+              // existing throttled status poll, not every UI render.
+              const applied =
+                await reconcileSnapshotRef.current(terminalExpectation);
+              if (
+                applied &&
+                probeIsCurrent() &&
+                pendingPassiveSnapshotRef.current === receipt
+              ) {
+                pendingPassiveSnapshotRef.current = null;
+                if (terminal)
+                  appliedTerminalSnapshotRef.current = {
+                    chatId,
+                    stamp: serverStamp,
+                  };
+              }
+            } else if (!terminal) {
+              pendingPassiveSnapshotRef.current = null;
+            }
           }
           return;
         }
+        pendingPassiveSnapshotRef.current = null;
+        appliedTerminalSnapshotRef.current = null;
 
         // An errored viewer has no healthy live reader to diagnose. Continue
         // passive observation, attaching only for a newly observed active
@@ -336,7 +445,7 @@ export function useStreamRecovery({
         //    stay frozen (even if 10s `: keepalive\n\n` bytes keep arriving!).
         // 3. Dead TCP socket: even 10s SSE keepalives stop arriving (>25s foreground,
         //    >5s after tab visibility return).
-        const clientActiveWorkflowRunId = getActiveWorkflowRunId?.() ?? null;
+        const clientActiveWorkflowRunId = runGetterRef.current?.() ?? null;
         const clientLastUiChunkAt = getLastUiChunkReceivedAt?.() ?? 0;
         const clientLastTransportByteAt = getLastChunkReceivedAt?.() ?? 0;
         const divergence = divergenceTrackerRef.current.evaluate({
@@ -402,13 +511,14 @@ export function useStreamRecovery({
           if (operationActive || live.isChatInFlight) {
             retryChatStream({ auto: true, strategy: "reconnect" });
           } else {
-            await onReconcileSnapshot?.();
+            await reconcileSnapshotRef.current?.();
           }
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.
       } finally {
-        streamRecoveryProbeInFlightRef.current = false;
+        if (recoveryScopeRef.current === scope)
+          streamRecoveryProbeInFlightRef.current = false;
       }
     })();
   };
@@ -437,7 +547,7 @@ export function useStreamRecovery({
 
     inFlightStartedAtRef.current = null;
     divergenceTrackerRef.current.reset();
-  }, [isChatInFlight, chatId]);
+  }, [isChatInFlight, chatId, sessionId]);
 
   // Recover from transient connection drops when the tab regains visibility
   // or the network comes back. If the tab was backgrounded for >= 30s (or
@@ -530,6 +640,7 @@ export function useStreamRecovery({
     };
   }, [
     chatId,
+    sessionId,
     maybeRecoverStream,
     maybeRecoverStreamOnPoll,
     maybeRecoverStreamOnVisibility,
