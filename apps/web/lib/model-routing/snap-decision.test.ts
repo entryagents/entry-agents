@@ -639,3 +639,130 @@ test("duplicate route aliases and partial expensive warm costs cannot hide risk"
     }).modelId,
   ).toBe("baseline");
 });
+
+test("quality uncertainty cannot make a more expensive route look robustly cheaper", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", null);
+  const b = {
+    ...evidence(baseline, labels, 10_000),
+    trials: 30,
+    verifiedSuccesses: 30,
+  };
+  const c = {
+    ...evidence(candidate, labels, 10_500),
+    trials: 100,
+    verifiedSuccesses: 100,
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 100_000,
+    providerRemainingMicros: 100_000,
+    nowMs,
+  };
+  // Both models report 100% success. The old comparison pessimistically
+  // priced both ends of the baseline interval at ~11,281 because it had
+  // fewer trials, and recommended the intrinsically costlier candidate.
+  expect(rankShadowCandidate(input)).toEqual({
+    modelId: baseline.modelId,
+    reason: "baseline",
+  });
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, coldProviderMicros: 9_000, coldUserMicros: 9_000 }],
+    }),
+  ).toEqual({ modelId: candidate.modelId, reason: "evidence" });
+});
+
+test("overlapping quality intervals retain baseline and the cost ordering is monotone", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", null);
+  const b = evidence(baseline, labels, 60_000);
+  const c = evidence(candidate, labels, 56_000);
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1_000_000,
+    providerRemainingMicros: 1_000_000,
+    nowMs,
+  };
+  // Identical observed reliability does not prove identical future
+  // reliability. A modest cost advantage alone cannot resolve overlap.
+  expect(rankShadowCandidate(input).modelId).toBe(baseline.modelId);
+  const scored = (cost: number) =>
+    rankShadowCandidate({
+      ...input,
+      evidence: [b, { ...c, coldProviderMicros: cost, coldUserMicros: cost }],
+    }).modelId;
+  expect(scored(40_000)).toBe(candidate.modelId);
+  let retained = false;
+  for (let cost = 40_000; cost <= 80_000; cost += 1_000) {
+    const chosen = scored(cost);
+    if (retained) expect(chosen).toBe(baseline.modelId);
+    if (chosen === baseline.modelId) retained = true;
+  }
+  expect(retained).toBe(true);
+  expect(scored(80_000)).toBe(baseline.modelId);
+  // Existing lower-success eligibility still defeats even a cheap candidate.
+  expect(
+    rankShadowCandidate({
+      ...input,
+      evidence: [
+        b,
+        {
+          ...c,
+          coldProviderMicros: 1,
+          coldUserMicros: 1,
+          verifiedSuccesses: 80,
+        },
+      ],
+    }).modelId,
+  ).toBe(baseline.modelId);
+  expect(
+    rankShadowCandidate({
+      ...input,
+      labels: { ...labels, complexity: "uncertain" },
+    }).modelId,
+  ).toBe(baseline.modelId);
+});
+
+test("success bound domain endpoints preserve valid recommendations and reject impossible profiles", () => {
+  const baseline = live("baseline", null);
+  const candidate = live("candidate", null);
+  const b = {
+    ...evidence(baseline, labels, 60_000),
+    trials: Number.MAX_SAFE_INTEGER,
+    verifiedSuccesses: Number.MAX_SAFE_INTEGER,
+  };
+  const c = {
+    ...evidence(candidate, labels, 40_000),
+    trials: Number.MAX_SAFE_INTEGER,
+    verifiedSuccesses: Number.MAX_SAFE_INTEGER,
+  };
+  const input = {
+    baselineModelId: baseline.modelId,
+    labels,
+    liveModels: [baseline, candidate],
+    evidence: [b, c],
+    userRemainingMicros: 1_000_000,
+    providerRemainingMicros: 1_000_000,
+    nowMs,
+  };
+  expect(rankShadowCandidate(input).modelId).toBe(candidate.modelId);
+  for (const sample of [
+    { trials: 30, verifiedSuccesses: 31 },
+    { trials: 30, verifiedSuccesses: 0 },
+    { trials: 30, verifiedSuccesses: -1 },
+    { trials: 30, verifiedSuccesses: 29.5 },
+    { trials: Number.MAX_SAFE_INTEGER + 1, verifiedSuccesses: 30 },
+  ])
+    expect(
+      rankShadowCandidate({ ...input, evidence: [b, { ...c, ...sample }] })
+        .modelId,
+    ).toBe(baseline.modelId);
+});

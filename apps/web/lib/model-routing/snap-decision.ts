@@ -289,6 +289,10 @@ function costBounds(cold: number, warm: number, reuse: [number, number]) {
 const validCost = (cost: unknown): cost is number =>
   typeof cost === "number" && Number.isSafeInteger(cost) && cost >= 0;
 
+function successUpperBound(successes: number, trials: number): number {
+  return Math.min(1, 1 - successLowerBound(trials - successes, trials));
+}
+
 function successLowerBound(successes: number, trials: number): number {
   const p = successes / trials;
   const z2 = 1.96 ** 2;
@@ -368,7 +372,15 @@ export function rankShadowCandidate(params: {
     )
       continue;
     const lowerBound = successLowerBound(e.verifiedSuccesses, e.trials);
-    if (lowerBound < MIN_SUCCESS_LOWER_BOUND) continue;
+    const upperBound = successUpperBound(e.verifiedSuccesses, e.trials);
+    if (
+      !Number.isFinite(lowerBound) ||
+      !Number.isFinite(upperBound) ||
+      lowerBound < MIN_SUCCESS_LOWER_BOUND ||
+      upperBound < lowerBound ||
+      upperBound > 1
+    )
+      continue;
     if (!validCost(e.coldProviderMicros) || !validCost(e.coldUserMicros))
       continue;
     const matchingCacheIdentity =
@@ -416,7 +428,11 @@ export function rankShadowCandidate(params: {
       continue;
     scored.push({
       modelId: live.modelId,
-      lowerProviderCost: Math.floor(provider.min / lowerBound),
+      // Best plausible efficiency uses the upper success bound, not the
+      // pessimistic lower bound. Otherwise a less-tested baseline looks
+      // artificially expensive, even when its observed per-attempt cost
+      // is lower. Budget and pessimistic cost still use the lower bound.
+      lowerProviderCost: Math.floor(provider.min / upperBound),
       upperProviderCost: Math.ceil(provider.max / lowerBound),
       lowerBound,
     });
@@ -432,7 +448,9 @@ export function rankShadowCandidate(params: {
   // Only recommend a unique route that wins across the measured interval.
   // Keep a small numerical separation (not a statistical confidence claim)
   // so floating arithmetic at large amounts cannot decide a near-tie.
-  // If plausible reuse probabilities change the winner, keep the baseline.
+  // If plausible cache reuse or success probabilities change the winner,
+  // keep the baseline. These marginal bounds are not a joint confidence
+  // guarantee or a proof of the next request's cost.
   const robust = qualified.find(
     (a) =>
       a.modelId !== params.baselineModelId &&
