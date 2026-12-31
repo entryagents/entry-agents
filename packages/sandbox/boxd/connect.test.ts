@@ -154,6 +154,79 @@ describe("connectBoxd stability", () => {
     expect(methods).not.toContain("machines.exec");
   });
 
+  test("full connect warns on failed idle setting; next full connect retries only unapplied setting", async () => {
+    const originalGet = fakeClient.machines.get;
+    const originalSuspend = fakeClient.machines.setAutoSuspendTimeout;
+    const originalHibernate = fakeClient.machines.setAutoHibernateTimeout;
+    const observed = { suspendAfter: 0, hibernateAfter: 240, destroyAfter: 0 };
+    let hibernateCalls = 0;
+    fakeClient.machines.get = async (id) => ({
+      ...(await originalGet(id)),
+      idle: { ...observed },
+    });
+    fakeClient.machines.setAutoSuspendTimeout = async (id, seconds) => {
+      await originalSuspend(id, seconds);
+      observed.suspendAfter = seconds;
+    };
+    fakeClient.machines.setAutoHibernateTimeout = async (id, seconds) => {
+      await originalHibernate(id, seconds);
+      if (++hibernateCalls === 1) throw new Error("fixture provider failure");
+      observed.hibernateAfter = seconds;
+    };
+    try {
+      const workspace = await connectBoxd(
+        { machineId: "vm_1", machineName: "entry-test" },
+        {
+          autoSuspendSeconds: 120,
+          autoHibernateSeconds: 180,
+          autoDestroySeconds: 90,
+        },
+      );
+      expect(workspace.type).toBe("cloud");
+      expect(observed).toEqual({
+        suspendAfter: 120,
+        hibernateAfter: 240,
+        destroyAfter: 0,
+      });
+      // No second provider round on startup. A later full connect observes
+      // machine state and can apply only the timer that is still different.
+      expect(
+        calls.filter((call) => call.method === "machines.get"),
+      ).toHaveLength(1);
+      expect(hibernateCalls).toBe(1);
+      await connectBoxd(
+        { machineId: "vm_1", machineName: "entry-test" },
+        {
+          autoSuspendSeconds: 120,
+          autoHibernateSeconds: 180,
+          autoDestroySeconds: 90,
+        },
+      );
+      expect(observed).toEqual({
+        suspendAfter: 120,
+        hibernateAfter: 180,
+        destroyAfter: 0,
+      });
+      expect(
+        calls.filter(
+          (call) => call.method === "machines.setAutoSuspendTimeout",
+        ),
+      ).toHaveLength(1);
+      expect(
+        calls.filter(
+          (call) => call.method === "machines.setAutoHibernateTimeout",
+        ),
+      ).toHaveLength(2);
+      expect(calls.some((call) => call.method === "machines.delete")).toBe(
+        false,
+      );
+    } finally {
+      fakeClient.machines.get = originalGet;
+      fakeClient.machines.setAutoSuspendTimeout = originalSuspend;
+      fakeClient.machines.setAutoHibernateTimeout = originalHibernate;
+    }
+  });
+
   test("non-resuming lightweight status attach does not wake or create inactive VM", async () => {
     for (const status of ["stopped", "suspended", "hibernated"]) {
       calls.length = 0;
