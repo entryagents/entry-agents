@@ -6,6 +6,7 @@ import { buildFallbackCompactionSummary } from "../helpers";
 import { restoreCheckpointHistory } from "../continuation";
 import {
   compileContextCandidate,
+  recoverContextProjection,
   sourceFence,
   validateActivation,
   type ContextCandidate,
@@ -441,4 +442,345 @@ describe("200 seeded offline context-generation invariants", () => {
       );
     }
   });
+});
+
+describe("offline rejected-generation recovery", () => {
+  test("valid candidate is reused; missing or corrupt candidate preserves exact original journal", () => {
+    for (const seed of SEEDS) {
+      const events = stream(
+        [
+          user("Never deploy"),
+          ...noise(seed),
+          user("Continue"),
+          assistant("Done"),
+        ],
+        [{ kind: "decision", text: "Use local tests only" }],
+      );
+      const request = input(events);
+      const candidate = accepted(compileContextCandidate(request));
+      expect(recoverContextProjection(request, candidate)).toEqual({
+        kind: "candidate",
+        projectionJson: candidate.projectionJson,
+        checksum: candidate.projectionChecksum,
+      });
+      for (const offered of [
+        undefined,
+        null,
+        {},
+        { prior: candidate.prior },
+        { ...candidate, projectionJson: "{}" },
+      ]) {
+        const recovered = recoverContextProjection(request, offered);
+        expect(recovered.kind).toBe("exact-replay");
+        if (recovered.kind !== "exact-replay")
+          throw new Error("Missing replay");
+        const restored = JSON.parse(recovered.projectionJson);
+        expect(restored.exactTail).toEqual(
+          events.flatMap((event) =>
+            event.kind === "message" ? [event.message] : [],
+          ),
+        );
+        expect(restored.mission[0].source.checksum).toEqual(
+          sha(JSON.stringify(events.at(-1))),
+        );
+        expect(recovered.checksum).toEqual(sha(recovered.projectionJson));
+      }
+    }
+  });
+
+  test("append, newer generation, cross-tenant input and changed prefix cannot reuse stale evidence", () => {
+    for (const seed of SEEDS) {
+      const events = stream([
+        user("Original"),
+        ...noise(seed),
+        user("Continue"),
+        assistant("Done"),
+      ]);
+      const request = input(events);
+      const candidate = accepted(compileContextCandidate(request));
+      const appended: SourceEvent[] = [
+        ...events,
+        {
+          ...scope,
+          seq: events.length + 1,
+          kind: "message",
+          encoding: "portable",
+          message: user("New correction"),
+        },
+      ];
+      expect(
+        recoverContextProjection({ ...request, events: appended }, candidate),
+      ).toEqual({ kind: "blocked", reason: "stale-source" });
+      const next = recoverContextProjection(input(appended, 2), candidate);
+      expect(next.kind).toBe("exact-replay");
+      if (next.kind !== "exact-replay") throw new Error("Missing replay");
+      expect(JSON.parse(next.projectionJson).exactTail.at(-1)).toEqual(
+        user("New correction"),
+      );
+      expect(
+        recoverContextProjection(
+          { ...request, prefixConfig: "changed" },
+          candidate,
+        ),
+      ).toEqual({ kind: "blocked", reason: "prefix-changed" });
+      expect(
+        recoverContextProjection(
+          {
+            ...request,
+            events: [{ ...events[0]!, tenantId: "other" }, ...events.slice(1)],
+          },
+          candidate,
+        ),
+      ).toEqual({ kind: "blocked", reason: "invalid-source" });
+    }
+  });
+
+  test("unsettled calls, incompatible provider data and over-budget exact replay are not silently truncated", () => {
+    for (const seed of SEEDS) {
+      const pending = input(
+        stream([user("Original"), ...noise(seed), calls(call("pending"))]),
+      );
+      expect(recoverContextProjection(pending)).toEqual({
+        kind: "blocked",
+        reason: "unsettled-tool-block",
+      });
+      const native = stream([
+        user("Original"),
+        ...noise(seed),
+        user("Continue"),
+      ]);
+      const first = native[0]!;
+      if (first.kind !== "message") throw new Error("Missing message");
+      native[0] = { ...first, encoding: "provider-bound" };
+      expect(
+        recoverContextProjection({ ...input(native), targetProtocol: "other" }),
+      ).toEqual({ kind: "blocked", reason: "provider-bound" });
+      expect(
+        recoverContextProjection({ ...input(native), maxProjectionBytes: 8 }),
+      ).toEqual({ kind: "blocked", reason: "over-budget" });
+    }
+  });
+});
+
+describe("malformed source journal recovery", () => {
+  test("rejects invalid roles and content before receipt or tool-pair validation", () => {
+    const request = input(stream([user("Original")]));
+    const malformed: unknown[] = [
+      { role: "assistant", content: [null] },
+      { role: "assistant", content: [{ type: "unknown" }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "x" }] },
+      { role: "user", content: [null] },
+      { role: "user", content: [{ type: "text", text: 7 }] },
+      { role: "system", content: [null] },
+      { role: "tool", content: "invalid" },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "x" }] },
+      { role: "unknown", content: "invalid" },
+    ];
+    for (const message of malformed) {
+      const events = stream([message as ModelMessage]);
+      expect(
+        sourceFence(scope, 1, request.current.protocol, prefixConfig, events),
+      ).toBeUndefined();
+      expect(compileContextCandidate({ ...request, events })).toEqual({
+        ok: false,
+        reason: "invalid-source",
+      });
+      expect(recoverContextProjection({ ...request, events }, {})).toEqual({
+        kind: "blocked",
+        reason: "invalid-source",
+      });
+    }
+  });
+
+  test("SDK shape validation does not rewrite original journal bytes", () => {
+    const message = {
+      role: "user",
+      content: [{ type: "text", text: "Original", futureField: "keep me" }],
+    } as unknown as ModelMessage;
+    const request = input(stream([message]));
+    const recovered = recoverContextProjection(request);
+    expect(recovered.kind).toBe("exact-replay");
+    if (recovered.kind !== "exact-replay") throw new Error("Missing replay");
+    expect(JSON.parse(recovered.projectionJson).exactTail).toEqual([message]);
+  });
+});
+
+describe("exact JSON journal serialization", () => {
+  test("SDK runtime binary, URL and lossy extension data fail closed before hashing", () => {
+    const request = input(stream([user("Original")]));
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    let getterCalls = 0;
+    const accessor = {
+      get hidden() {
+        getterCalls++;
+        return "lost";
+      },
+    };
+    const hidden = Object.defineProperty({}, "hidden", { value: "lost" });
+    const symbol = { [Symbol("hidden")]: "lost" };
+    const lossy: unknown[] = [
+      new Uint8Array([1, 2, 3]),
+      new ArrayBuffer(3),
+      Buffer.from([1, 2, 3]),
+      new Date(0),
+      new URL("https://example.invalid"),
+      new Map(),
+      new Set(),
+      undefined,
+      NaN,
+      Infinity,
+      -0,
+      // oxlint-disable-next-line unicorn/prefer-bigint-literals -- ES2017 target cannot compile bigint literal syntax.
+      BigInt(1),
+      Symbol("lost"),
+      () => "lost",
+      sparse,
+      cyclic,
+      accessor,
+      hidden,
+      symbol,
+    ];
+    const messages: unknown[] = [
+      {
+        role: "user",
+        content: [{ type: "image", image: new Uint8Array([1, 2, 3]) }],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "file",
+            mediaType: "application/octet-stream",
+            data: new ArrayBuffer(3),
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [{ type: "image", image: new URL("https://example.invalid") }],
+      },
+      ...lossy.map((futureField) => ({
+        role: "user",
+        content: [{ type: "text", text: "Original", futureField }],
+      })),
+    ];
+    for (const message of messages) {
+      const events = stream([message as ModelMessage]);
+      expect(
+        sourceFence(scope, 1, request.current.protocol, prefixConfig, events),
+      ).toBeUndefined();
+      expect(recoverContextProjection({ ...request, events })).toEqual({
+        kind: "blocked",
+        reason: "invalid-source",
+      });
+    }
+    expect(getterCalls).toBe(0);
+  });
+
+  test("portable JSON media and nested additional fields are preserved", () => {
+    const message = {
+      role: "user",
+      content: [
+        { type: "image", image: "AQID", mediaType: "image/png" },
+        {
+          type: "text",
+          text: "Original",
+          futureField: { nested: [1, null, { flag: true }], label: "keep" },
+        },
+      ],
+    } as unknown as ModelMessage;
+    const request = input(stream([message]));
+    const result = recoverContextProjection(request);
+    expect(result.kind).toBe("exact-replay");
+    if (result.kind !== "exact-replay") throw new Error("Missing replay");
+    expect(JSON.parse(result.projectionJson).exactTail).toEqual([message]);
+  });
+});
+
+test("offered accessor is rejected before reads and replay is independently checksummed", () => {
+  const request = input(
+    stream([user("First"), ...noise(1), user("Continue"), assistant("Done")]),
+  );
+  const candidate = accepted(compileContextCandidate(request));
+  const valid = candidate.projectionJson;
+  let reads = 0;
+  Object.defineProperty(candidate, "projectionJson", {
+    enumerable: true,
+    get() {
+      reads++;
+      return reads <= 2 ? valid : "{}";
+    },
+  });
+  expect(validateActivation(request, candidate)).toBe(false);
+  const recovered = recoverContextProjection(request, candidate);
+  expect(recovered.kind).toBe("exact-replay");
+  if (recovered.kind !== "exact-replay")
+    throw new Error("fixture expected exact replay");
+  expect(sha(recovered.projectionJson)).toBe(recovered.checksum);
+  expect(JSON.parse(recovered.projectionJson).exactTail).toEqual(
+    request.events.filter((e) => e.kind === "message").map((e) => e.message),
+  );
+  expect(reads).toBe(0);
+});
+
+test("dense shared DAG and oversized encoded source fail before serialization", () => {
+  const request = input(stream([user("Original")]));
+  let dag: unknown = { text: "fixture" };
+  for (let i = 0; i < 40; i++) dag = { left: dag, right: dag };
+  const chunk = "a".repeat(256 * 1024);
+  const excessive = Array.from({ length: 33 }, () => chunk);
+  for (const futureField of [dag, excessive]) {
+    const events = stream([
+      {
+        role: "user",
+        content: [{ type: "text", text: "Original", futureField }],
+      } as unknown as ModelMessage,
+    ]);
+    expect(
+      sourceFence(scope, 1, request.current.protocol, prefixConfig, events),
+    ).toBeUndefined();
+    expect(recoverContextProjection({ ...request, events })).toEqual({
+      kind: "blocked",
+      reason: "invalid-source",
+    });
+  }
+});
+
+test("malformed UTF-16 prefix cannot collapse to a replacement character hash", () => {
+  const events = stream([user("Original")]);
+  expect(
+    sourceFence(scope, 1, "openai.chat", "\uD800", events),
+  ).toBeUndefined();
+  expect(sourceFence(scope, 1, "openai.chat", "\uFFFD", events)).toBeDefined();
+});
+
+test("indexed native parallel tool receipts keep exact matching results and refuse one absent result", () => {
+  const native: ModelMessage = {
+    role: "assistant",
+    content: Array.from({ length: 128 }, (_, i) => [
+      call("native-" + i, true),
+      result("native-" + i),
+    ]).flat(),
+  };
+  const request = input(stream([user("Original"), native]), 1, "native");
+  const recovered = recoverContextProjection(request);
+  expect(recovered.kind).toBe("exact-replay");
+  if (recovered.kind !== "exact-replay")
+    throw new Error("missing exact replay");
+  expect(JSON.parse(recovered.projectionJson).exactTail).toEqual([
+    user("Original"),
+    native,
+  ]);
+  const missing: ModelMessage = {
+    role: "assistant",
+    content: Array.isArray(native.content) ? native.content.slice(0, -1) : [],
+  };
+  expect(
+    recoverContextProjection(
+      input(stream([user("Original"), missing]), 1, "native"),
+    ),
+  ).toEqual({ kind: "blocked", reason: "unsettled-tool-block" });
 });
