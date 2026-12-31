@@ -62,7 +62,7 @@ test("native Node 24 proof verifies exact bytes and closes the actual HTTP socke
     {
       encoding: "utf8",
       timeout: 20_000,
-      env: { PATH: process.env.PATH ?? "", LANG: "C.UTF-8" },
+      env: { PATH: process.env.PATH ?? "", LANG: "C.UTF-8", NODE_ENV: "test" },
     },
   );
   expect(result.error).toBeUndefined();
