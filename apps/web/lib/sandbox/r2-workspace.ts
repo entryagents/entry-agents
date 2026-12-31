@@ -1,4 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
+import {
+  request as requestHttp,
+  type ClientRequest,
+  type IncomingMessage,
+} from "node:http";
+import { request as requestHttps } from "node:https";
 
 export const DEFAULT_R2_BUCKET = "entry-workspaces";
 export const MAX_WORKSPACE_ARCHIVE_BYTES = 250 * 1024 * 1024; // 250 MB default (free tier)
@@ -516,6 +522,141 @@ export async function r2VerifyObjectDigest(
       await reader?.cancel().catch(() => undefined);
     }
     reader?.releaseLock();
+  }
+}
+
+/** Dormant personal-checkpoint transport. Bun 1.3.12 fetch can keep
+ * draining a response after AbortSignal and reader cancellation. A dedicated
+ * HTTP(S) request has an explicitly destroyable socket and no pooled agent.
+ * Keep the existing fetch verifier unchanged for its live legacy callers. */
+export async function r2VerifyObjectDigestBoundedTransport(
+  config: R2Config,
+  key: string,
+  expectedBytes: number,
+  expectedSha256: string,
+  expectedWriteId: string,
+  timeoutMs = 240_000,
+): Promise<boolean> {
+  if (
+    process.release.name !== "node" ||
+    process.versions.node.split(".")[0] !== "24" ||
+    process.versions.bun !== undefined ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 240_000 ||
+    !Number.isSafeInteger(expectedBytes) ||
+    expectedBytes <= 0 ||
+    expectedBytes > 2_147_483_647 ||
+    typeof expectedSha256 !== "string" ||
+    expectedSha256.length !== 64 ||
+    /[^a-f0-9]/.test(expectedSha256) ||
+    typeof expectedWriteId !== "string" ||
+    expectedWriteId.length === 0
+  )
+    return false;
+  try {
+    const signed = signR2Request({
+      config,
+      method: "GET",
+      path: `/${config.bucket}/${key}`,
+    });
+    const url = new URL(signed.url);
+    const request =
+      url.protocol === "https:"
+        ? requestHttps
+        : url.protocol === "http:" && url.hostname === "127.0.0.1"
+          ? requestHttp
+          : null;
+    if (!request) return false;
+    const completion = Promise.withResolvers<boolean>();
+    let settled = false;
+    let req: ClientRequest | undefined;
+    let res: IncomingMessage | undefined;
+    const finish = (valid: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // Destroy the actual per-request socket through both handles, not a
+      // high-level stream wrapper which might leave the transport draining.
+      let result = valid;
+      const responseSocket = res?.socket;
+      const requestSocket = req?.socket;
+      for (const destroy of [
+        () => responseSocket?.destroy(),
+        () => requestSocket?.destroy(),
+        () => res?.destroy(),
+        () => req?.destroy(),
+      ]) {
+        try {
+          destroy();
+        } catch {
+          result = false;
+        }
+      }
+      completion.resolve(result);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    try {
+      req = request(
+        url,
+        {
+          method: "GET",
+          headers: signed.headers,
+          agent: false,
+          ...(url.protocol === "https:" ? { rejectUnauthorized: true } : {}),
+        },
+        (response) => {
+          res = response;
+          response.on("error", () => finish(false));
+          response.on("aborted", () => finish(false));
+          response.on("close", () => finish(false));
+          if (settled) {
+            response.destroy();
+            return;
+          }
+          const length = response.headers["content-length"];
+          if (
+            response.statusCode !== 200 ||
+            response.headers["x-amz-meta-write-id"] !== expectedWriteId ||
+            (length !== undefined &&
+              (typeof length !== "string" ||
+                !/^\d+$/.test(length) ||
+                Number(length) !== expectedBytes))
+          ) {
+            finish(false);
+            return;
+          }
+          let bytes = 0;
+          const hash = createHash("sha256");
+          response.on("data", (value: Uint8Array) => {
+            if (settled) return;
+            if (!(value instanceof Uint8Array)) {
+              finish(false);
+              return;
+            }
+            bytes += value.byteLength;
+            if (bytes > expectedBytes) {
+              finish(false);
+              return;
+            }
+            hash.update(value);
+          });
+          response.on("end", () => {
+            if (settled) return;
+            finish(
+              bytes === expectedBytes && hash.digest("hex") === expectedSha256,
+            );
+          });
+        },
+      );
+      req.on("error", () => finish(false));
+      req.end();
+    } catch {
+      finish(false);
+    }
+    return await completion.promise;
+  } catch {
+    return false;
   }
 }
 
