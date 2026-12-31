@@ -20,6 +20,12 @@ mock.module("@/lib/billing/managed-feature-access-server", () => ({
 }));
 let finalizationSession: Record<string, unknown> | null = null;
 let createChatMessageIfNotExistsResult: unknown = { id: "msg-1" };
+let existingUserMessage: {
+  id: string;
+  role: string;
+  parts: unknown;
+  metadata?: unknown;
+} | null = null;
 let isFirstChatMessageResult = false;
 let upsertChatMessageScopedResult: { status: string } = {
   status: "inserted",
@@ -86,6 +92,7 @@ mock.module("@/lib/db/sessions", () => ({
   claimChatActiveStreamId: spies.claimChatActiveStreamId,
   compareAndSetChatActiveStreamId: spies.compareAndSetChatActiveStreamId,
   createChatMessageIfNotExists: spies.createChatMessageIfNotExists,
+  getChatMessageByIdForChat: async () => existingUserMessage,
   isFirstChatMessage: spies.isFirstChatMessage,
   touchChat: spies.touchChat,
   updateChat: spies.updateChat,
@@ -205,6 +212,7 @@ beforeEach(() => {
   queueChat = null;
   queuePlanAllowed = false;
   createChatMessageIfNotExistsResult = { id: "msg-1" };
+  existingUserMessage = null;
   isFirstChatMessageResult = false;
   upsertChatMessageScopedResult = { status: "inserted" };
   upsertChatMessageAndClearActiveStreamResult = {
@@ -230,9 +238,41 @@ describe("persistUserMessage", () => {
 
   test("returns early when message already exists", async () => {
     createChatMessageIfNotExistsResult = undefined;
-    await persistUserMessage("chat-1", makeUserMessage());
+    const user = makeUserMessage();
+    existingUserMessage = { id: user.id, role: "user", parts: user };
+    await persistUserMessage("chat-1", user);
 
     expect(spies.touchChat).not.toHaveBeenCalled();
+  });
+
+  test("rejects same-ID conflicting or absent durable row during fallback", async () => {
+    createChatMessageIfNotExistsResult = undefined;
+    const user = makeUserMessage({
+      parts: [{ type: "text", text: "/plan fixture" }],
+    });
+    existingUserMessage = {
+      id: user.id,
+      role: "user",
+      parts: [{ type: "text", text: "Build fixture" }],
+    };
+    await expect(persistUserMessage("chat-1", user)).rejects.toThrow(
+      "Saved user message could not be confirmed",
+    );
+    existingUserMessage = null;
+    await expect(persistUserMessage("chat-1", user)).rejects.toThrow(
+      "Saved user message could not be confirmed",
+    );
+    expect(spies.touchChat).not.toHaveBeenCalled();
+  });
+
+  test("fallback rejects storage-normalized reserved user notice key before DB write", async () => {
+    const user = makeUserMessage({
+      metadata: { "isCompaction\0Notice": true } as never,
+    });
+    await expect(persistUserMessage("chat-1", user)).rejects.toThrow(
+      "User message could not be persisted exactly",
+    );
+    expect(spies.createChatMessageIfNotExists).not.toHaveBeenCalled();
   });
 
   test("sets title when first message with short text", async () => {

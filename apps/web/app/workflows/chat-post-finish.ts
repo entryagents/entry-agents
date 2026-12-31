@@ -119,19 +119,30 @@ export async function persistUserMessageInternal(
   try {
     const {
       createChatMessageIfNotExists,
+      getChatMessageByIdForChat,
       isFirstChatMessage,
       touchChat,
       updateChat,
     } = await import("@/lib/db/sessions");
-    const sanitized = sanitizeMessageForDatabase(message);
+    const {
+      prepareUserIngressBody,
+      userIngressBodyMetadata,
+      existingUserIngressBodyMatches,
+    } = await import("@/lib/chat/user-ingress-body");
+    const body = prepareUserIngressBody(message);
     const created = await createChatMessageIfNotExists({
       id: message.id,
       chatId,
       role: "user",
-      parts: sanitized,
+      parts: body.sanitized,
+      metadata: userIngressBodyMetadata(body),
     });
 
     if (!created) {
+      const existing = await getChatMessageByIdForChat(body.id, chatId);
+      if (!existing || !existingUserIngressBodyMatches(existing, body)) {
+        throw new Error("Saved user message could not be confirmed");
+      }
       return;
     }
 

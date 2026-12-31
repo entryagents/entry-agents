@@ -98,9 +98,14 @@ const compareAndSetChatActiveStreamIdSpy = mock(async () => {
   return nextResult ?? compareAndSetDefaultResult;
 });
 
-const createChatMessageIfNotExistsSpy = mock(async ({ id }: { id: string }) => {
+let userIngressResult: "inserted" | "equivalent" | "conflict" = "inserted";
+const acknowledgeDirectUserIngressSpy = mock(async (_data: unknown) => {
   routeEvents.push("persist-user");
-  return { id };
+  if (userIngressResult !== "conflict") {
+    routeEvents.push("status:queued");
+    if (chatRecord) chatRecord.status = "queued";
+  }
+  return userIngressResult;
 });
 const upsertChatMessageScopedSpy = mock(async (_data: unknown) => ({
   status: "inserted" as const,
@@ -240,7 +245,7 @@ mock.module("@/lib/db/sessions", () => ({
   }),
   compareAndSetChatActiveStreamId: compareAndSetChatActiveStreamIdSpy,
   countUserMessagesByUserId: async () => existingUserMessageCount,
-  createChatMessageIfNotExists: createChatMessageIfNotExistsSpy,
+  acknowledgeDirectUserIngress: acknowledgeDirectUserIngressSpy,
   getChatById: async () => chatRecord,
   getChatMessageById: async () => existingChatMessage,
   getChatMessageByIdForChat: async () => existingScopedChatMessage,
@@ -357,13 +362,14 @@ describe("/api/chat route", () => {
     existingUserMessageCount = 0;
     existingChatMessage = null;
     existingScopedChatMessage = null;
+    userIngressResult = "inserted";
     preferencesState = {
       autoCommitPush: true,
       autoCreatePr: false,
     };
     claimChatActiveStreamIdSpy.mockClear();
     compareAndSetChatActiveStreamIdSpy.mockClear();
-    createChatMessageIfNotExistsSpy.mockClear();
+    acknowledgeDirectUserIngressSpy.mockClear();
     upsertChatMessageScopedSpy.mockClear();
     touchChatSpy.mockClear();
     isFirstChatMessageSpy.mockClear();
@@ -440,7 +446,7 @@ describe("/api/chat route", () => {
       currentAuthSession = null;
       expect((await POST(createValidRequest())).status).toBe(401);
       expect(startCalls).toHaveLength(0);
-      expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+      expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
       expect(routeEvents).toHaveLength(0);
     } finally {
       ingressOutcome = "unavailable";
@@ -473,7 +479,7 @@ describe("/api/chat route", () => {
       error: "Session is archived",
     });
     expect(startCalls).toHaveLength(0);
-    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
   });
 
   test("persists the latest user message before starting the workflow", async () => {
@@ -483,19 +489,111 @@ describe("/api/chat route", () => {
 
     expect(response.ok).toBe(true);
     expect(response.headers.get("x-entry-input-message-id")).toBe("user-1");
-    expect(createChatMessageIfNotExistsSpy).toHaveBeenCalledWith({
-      id: "user-1",
+    expect(acknowledgeDirectUserIngressSpy).toHaveBeenCalledWith({
       chatId: "chat-1",
-      role: "user",
-      parts: expect.objectContaining({ id: "user-1", role: "user" }),
+      sessionId: "session-1",
+      userId: "user-1",
+      body: expect.objectContaining({
+        id: "user-1",
+        sanitized: expect.objectContaining({ id: "user-1", role: "user" }),
+        digest: expect.any(String),
+      }),
     });
     expect(routeEvents.indexOf("status:queued")).toBeGreaterThanOrEqual(0);
-    expect(routeEvents.indexOf("persist-user")).toBeGreaterThan(
-      routeEvents.indexOf("status:queued"),
+    expect(routeEvents.indexOf("status:queued")).toBeGreaterThan(
+      routeEvents.indexOf("persist-user"),
     );
     expect(routeEvents.indexOf("start-workflow")).toBeGreaterThan(
       routeEvents.indexOf("persist-user"),
     );
+  });
+
+  test("conflicting existing user ID never queues or launches workflow", async () => {
+    userIngressResult = "conflict";
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(routeEvents).toEqual(["persist-user"]);
+    expect(upsertChatMessageScopedSpy).not.toHaveBeenCalled();
+    expect(touchChatSpy).not.toHaveBeenCalled();
+  });
+
+  test("uncertain persistence acknowledgement never falls back to model", async () => {
+    acknowledgeDirectUserIngressSpy.mockImplementationOnce(async () => {
+      throw new Error("synthetic lost acknowledgement");
+    });
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.status).toBe(503);
+    expect(startCalls).toHaveLength(0);
+    expect(routeEvents).toEqual([]);
+  });
+
+  test("exact existing retry starts the saved body without redundant row writes", async () => {
+    userIngressResult = "equivalent";
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.ok).toBe(true);
+    expect(startCalls).toHaveLength(1);
+    expect(touchChatSpy).not.toHaveBeenCalled();
+    expect(upsertChatMessageScopedSpy).not.toHaveBeenCalled();
+  });
+
+  test("post-confirmed activity failure preserves legacy durable fallback", async () => {
+    touchChatSpy.mockImplementationOnce(async () => {
+      throw new Error("synthetic activity write failure");
+    });
+    const { POST } = await routeModulePromise;
+    const response = await POST(createValidRequest());
+    expect(response.ok).toBe(true);
+    expect(startCalls).toHaveLength(1);
+    expect(startCalls[0]?.[1]).toEqual([
+      expect.objectContaining({ inputMessagesPersisted: false }),
+    ]);
+  });
+
+  test("user text changed by storage sanitization is refused before admission", async () => {
+    const { POST } = await routeModulePromise;
+    const req = createRequest(
+      JSON.stringify({
+        sessionId: "session-1",
+        chatId: "chat-1",
+        messages: [
+          {
+            id: "user-1",
+            role: "user",
+            parts: [{ type: "text", text: "\0/plan fixture" }],
+          },
+        ],
+      }),
+    );
+    const response = await POST(req);
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
+  });
+
+  test("storage-normalized reserved user notice key is refused before admission", async () => {
+    const { POST } = await routeModulePromise;
+    const req = createRequest(
+      JSON.stringify({
+        sessionId: "session-1",
+        chatId: "chat-1",
+        messages: [
+          {
+            id: "user-1",
+            role: "user",
+            parts: [{ type: "text", text: "/plan fixture" }],
+            metadata: { "isCompaction\0Notice": true },
+          },
+        ],
+      }),
+    );
+    const response = await POST(req);
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
   });
 
   test("browser terminal provenance cannot enter assistant persistence or workflow history", async () => {
@@ -812,7 +910,7 @@ describe("/api/chat route", () => {
     expect(response.ok).toBe(true);
     expect(response.headers.get("x-workflow-run-id")).toBe("wrun_existing-456");
     expect(startCalls).toHaveLength(0);
-    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
     expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
   });
 
@@ -1010,7 +1108,7 @@ describe("/api/chat route", () => {
     expect(response.status).toBe(409);
     expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
     expect(startCalls).toHaveLength(0);
-    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
   });
 
   test("failed cancellation during concurrent start preserves the newly claimed pointer", async () => {
@@ -1079,7 +1177,7 @@ describe("/api/chat route", () => {
     const response = await POST(createValidRequest());
     expect(response.status).toBe(409);
     expect(startCalls).toHaveLength(0);
-    expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+    expect(acknowledgeDirectUserIngressSpy).not.toHaveBeenCalled();
     expect(routeEvents).toEqual(["cancel-run", "cas-stream"]);
   });
 
