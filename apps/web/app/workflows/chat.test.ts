@@ -4772,6 +4772,36 @@ describe("runAgentWorkflow", () => {
     );
   });
 
+  test("checks provider unavailability against the effective model", async () => {
+    spies.countRecentFailuresWithCategory.mockImplementationOnce(() =>
+      Promise.resolve(0),
+    );
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => {
+      throw new Error(
+        "Provider HTTP 502: All compatible upstream routes failed.",
+      );
+    });
+
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow();
+
+    expect(spies.countRecentFailuresWithCategory).toHaveBeenCalledWith(
+      "chat-1",
+      "provider_unavailable",
+      "wrun_test-123",
+      undefined,
+      "gpt-4",
+    );
+    expect(writtenChunks).toEqual(
+      expect.arrayContaining([
+        {
+          type: "text-delta",
+          id: "setup-error",
+          delta: "Model temporarily unavailable. Try again.",
+        },
+      ]),
+    );
+  });
+
   test("does not append a repeat-failure note for a user-initiated abort", async () => {
     spies.countRecentFailuresWithCategory.mockImplementationOnce(() =>
       Promise.resolve(5),

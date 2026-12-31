@@ -1,7 +1,7 @@
 import { and, desc, eq, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import {
-  classifyChatError,
+  countRecentFailureRows,
   type ChatErrorCategory,
 } from "@/lib/chat/friendly-error";
 import { db } from "./client";
@@ -76,7 +76,8 @@ export async function recordWorkflowRun(data: {
 
 /**
  * Counts how many of a chat's recent FAILED runs (excluding the current
- * one) classify into the same error category. Used to decide whether to
+ * one) classify into the same error category. Provider unavailability is
+ * counted only for the same known effective model. Used to decide whether to
  * append the "this looks like a repeating issue" note (see
  * toFriendlyChatErrorText's isRepeatFailure param) instead of the plain
  * "please try again" text -- added 2026-08-20 alongside the
@@ -93,11 +94,14 @@ export async function countRecentFailuresWithCategory(
   category: ChatErrorCategory,
   excludeRunId: string,
   lookbackLimit = 20,
+  modelId?: string | null,
 ): Promise<number> {
+  if (category === "provider_unavailable" && !modelId?.trim()) return 0;
   const rows = await db
     .select({
       status: workflowRuns.status,
       errorMessage: workflowRuns.errorMessage,
+      modelId: workflowRuns.modelId,
     })
     .from(workflowRuns)
     .where(
@@ -106,22 +110,7 @@ export async function countRecentFailuresWithCategory(
     .orderBy(desc(workflowRuns.startedAt))
     .limit(lookbackLimit);
 
-  let count = 0;
-  for (const row of rows) {
-    // Stop at the most recent completed turn so older resolved errors do not
-    // cause a fresh failure to be labeled as a repeating chat error.
-    if (row.status === "completed") {
-      break;
-    }
-    if (
-      row.status === "failed" &&
-      row.errorMessage &&
-      classifyChatError(row.errorMessage) === category
-    ) {
-      count += 1;
-    }
-  }
-  return count;
+  return countRecentFailureRows(rows, category, modelId);
 }
 
 export async function getLatestCompletedWorkflowRunIdForChat(

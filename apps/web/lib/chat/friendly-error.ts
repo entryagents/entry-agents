@@ -490,6 +490,37 @@ export function classifyChatError(error: unknown): ChatErrorCategory {
   return "unknown";
 }
 
+/** Count the already-bounded recent runs in descending time order. A successful
+ * turn is a barrier for all categories; only provider unavailability is model-scoped.
+ */
+export function countRecentFailureRows(
+  rows: readonly {
+    status: string;
+    errorMessage: string | null;
+    modelId: string | null;
+  }[],
+  category: ChatErrorCategory,
+  modelId?: string | null,
+): number {
+  if (category === "provider_unavailable" && !modelId?.trim()) return 0;
+
+  let count = 0;
+  for (const row of rows) {
+    if (row.status === "completed") break;
+    if (category === "provider_unavailable" && row.modelId !== modelId) {
+      continue;
+    }
+    if (
+      row.status === "failed" &&
+      row.errorMessage &&
+      classifyChatError(row.errorMessage) === category
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
 /**
  * @param isRepeatFailure Selects a recovery hint when this category has
  * recently failed in the same chat. Billing/stop/policy messages remain
