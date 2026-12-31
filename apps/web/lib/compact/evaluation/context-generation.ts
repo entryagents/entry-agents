@@ -9,7 +9,7 @@ import { modelMessageSchema, type ModelMessage } from "ai";
 import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
 
 type Scope = { tenantId: string; chatId: string };
-type EventBase = Scope & { seq: number };
+type EventBase = Scope & { seq: number; sourceUiMessageId?: string };
 export type MissionFact =
   | {
       kind:
@@ -212,6 +212,17 @@ function isExactJson(
       return false;
   }
   return true;
+}
+
+/** Shadow UI journal identity uses the same bounded exact JSON contract. */
+export function exactJournalJsonDigest(value: unknown): string | undefined {
+  try {
+    if (isExactJson(value, jsonBudget(MAX_SOURCE_BYTES)))
+      return digest(json(value));
+  } catch {
+    // A non-representable source is not an authoritative receipt.
+  }
+  return undefined;
 }
 
 function boundedPrefix(value: unknown): value is string {
