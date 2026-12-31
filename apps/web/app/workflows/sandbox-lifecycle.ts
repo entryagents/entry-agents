@@ -166,12 +166,55 @@ async function clearLifecycleRunIdIfOwned(
   await clearSessionLifecycleRunIdIfOwned(sessionId, runId);
 }
 
+async function deferBoxdLifecycleStep(
+  sessionId: string,
+  runId: string,
+  boxdScope: BoxdLifecycleClaimScope,
+): Promise<boolean> {
+  "use step";
+
+  const {
+    getSessionById,
+    getChatsBySessionId,
+    deferBoxdLifecycleWhileStreamOwned,
+  } = await import("@/lib/db/sessions");
+  const { verifyRunState } = await import("@/lib/workflow-run-recovery");
+  const session = await getSessionById(sessionId, { omitCachedDiff: true });
+  if (
+    !session ||
+    session.lifecycleRunId !== runId ||
+    session.userId !== boxdScope.userId ||
+    session.lifecycleState !== "active" ||
+    session.status === "archived" ||
+    session.sandboxState?.type !== "boxd" ||
+    session.sandboxState.machineId !== boxdScope.machineId ||
+    session.lifecycleVersion < boxdScope.lifecycleVersion
+  )
+    return false;
+
+  const active = await getChatsBySessionId(sessionId, {
+    activeStreamsOnly: true,
+  });
+  for (const chat of active) {
+    const streamId = chat.activeStreamId;
+    if (!streamId || (await verifyRunState(streamId)) !== "alive") continue;
+    return deferBoxdLifecycleWhileStreamOwned(
+      sessionId,
+      runId,
+      { ...boxdScope, lifecycleVersion: session.lifecycleVersion },
+      { chatId: chat.id, streamId },
+    );
+  }
+  return false;
+}
+
 export async function sandboxLifecycleWorkflow(
   sessionId: string,
   reason: SandboxLifecycleReason,
   runId: string,
   profile?: EntryAgentsResourceProfile,
   boxdScope?: BoxdLifecycleClaimScope,
+  activeStreamHandoff?: "locked-stream-v1",
 ) {
   "use workflow";
   const { maxIterations, maxDurationMs } = getLifecycleRunLimits(profile);
@@ -238,6 +281,15 @@ export async function sandboxLifecycleWorkflow(
       evaluation.action === "skipped" &&
       evaluation.reason === "active-workflow"
     ) {
+      if (boxdScope && activeStreamHandoff === "locked-stream-v1") {
+        if (await deferBoxdLifecycleStep(sessionId, runId, boxdScope))
+          return { skipped: true, reason: "active-workflow-deferred" };
+
+        // A completed, replaced, or uncertain witness cannot justify clearing
+        // the lifecycle owner. Re-read the durable owner and due time next.
+        await sleep(new Date(Date.now() + 30_000));
+        continue;
+      }
       // The session has an active stream in flight right now.
       // Instead of sleep-polling and burning Vercel Hobby plan execution invocations,
       // exit cleanly and clear the lease. The chat workflow kicks a fresh lifecycle

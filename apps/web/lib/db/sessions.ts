@@ -761,6 +761,62 @@ export async function claimSessionLifecycleRunId(
   return Boolean(updated);
 }
 
+/**
+ * Relinquish a Boxd lifecycle lease only while the exact observed live chat
+ * still owns its stream. Session-before-chat is the terminal settlement lock
+ * order. A finish that already cleared the stream leaves this lifecycle
+ * owner in place; a later finish clears its stream after this commit.
+ */
+export async function deferBoxdLifecycleWhileStreamOwned(
+  sessionId: string,
+  runId: string,
+  scope: BoxdLifecycleClaimScope,
+  witness: { chatId: string; streamId: string },
+): Promise<boolean> {
+  if (!runId.startsWith("lifecycle-boxd-v2:") || !witness.streamId)
+    return false;
+
+  return db.transaction(async (tx) => {
+    const owner = and(
+      eq(sessions.id, sessionId),
+      eq(sessions.userId, scope.userId),
+      eq(sessions.lifecycleRunId, runId),
+      eq(sessions.lifecycleVersion, scope.lifecycleVersion),
+      eq(sessions.lifecycleState, "active"),
+      ne(sessions.status, "archived"),
+      sql`${sessions.sandboxState}->>'type'='boxd'`,
+      sql`${sessions.sandboxState}->>'machineId'=${scope.machineId}`,
+    );
+    const [current] = await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(owner)
+      .for("update");
+    if (!current) return false;
+
+    const [active] = await tx
+      .select({ id: chats.id })
+      .from(chats)
+      .where(
+        and(
+          eq(chats.id, witness.chatId),
+          eq(chats.sessionId, sessionId),
+          eq(chats.activeStreamId, witness.streamId),
+          ne(chats.status, "cancelled"),
+        ),
+      )
+      .for("update");
+    if (!active) return false;
+
+    const [released] = await tx
+      .update(sessions)
+      .set({ lifecycleRunId: null, updatedAt: new Date() })
+      .where(owner)
+      .returning({ id: sessions.id });
+    return Boolean(released);
+  });
+}
+
 export async function clearSessionLifecycleRunIdIfOwned(
   sessionId: string,
   runId: string,
