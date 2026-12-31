@@ -2502,6 +2502,158 @@ describe("runAgentWorkflow", () => {
     expect(spies.closeStream).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    {
+      name: "explicit alias",
+      raw: {
+        input_tokens: 100,
+        output_tokens: 5,
+        total_tokens: 105,
+        prompt_cache_hit_tokens: 80,
+      },
+      expectedCost: 0.000038,
+      failed: false,
+    },
+    {
+      name: "ambiguous additive aliases",
+      raw: {
+        input_tokens: 100,
+        output_tokens: 5,
+        total_tokens: 105,
+        cacheReadInputTokens: 80,
+      },
+      expectedCost: 0,
+      failed: true,
+    },
+    {
+      name: "contradictory aggregate aliases",
+      raw: {
+        input_tokens: 100,
+        output_tokens: 5,
+        total_tokens: 105,
+        totalTokenCount: 205,
+      },
+      expectedCost: 0,
+      failed: true,
+    },
+    {
+      name: "raw nested cache partition exceeds total",
+      raw: {
+        input_tokens: 100,
+        output_tokens: 5,
+        total_tokens: 105,
+        prompt_tokens_details: { cached_tokens: 70, cache_write_tokens: 40 },
+      },
+      expectedCost: 0,
+      failed: true,
+    },
+    { name: "empty receipt", raw: {}, expectedCost: 0, failed: true },
+    { name: "missing receipt", raw: undefined, expectedCost: 0, failed: true },
+    {
+      name: "truncated response",
+      raw: undefined,
+      expectedCost: 0,
+      failed: true,
+      truncate: true,
+    },
+    {
+      name: "known zero",
+      raw: { prompt_tokens: 0, completion_tokens: 0 },
+      expectedCost: 0,
+      failed: false,
+    },
+  ])("actual compatible wire usage accounting $name", async (scenario) => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Synthetic",
+        modelType: "language",
+        cost: { input: 1, output: 2, cache_read: 0.1 },
+      },
+    ];
+    const originalFetch = globalThis.fetch;
+    let providerCalls = 0;
+    const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    const envelope = { id: "fixture", created: 1, model: "gpt-4" };
+    const body =
+      frame({
+        ...envelope,
+        choices: [
+          {
+            index: 0,
+            delta: { content: "Saved fixture progress" },
+            finish_reason: null,
+          },
+        ],
+      }) +
+      (scenario.truncate
+        ? ""
+        : frame({
+            ...envelope,
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          })) +
+      (scenario.raw === undefined
+        ? ""
+        : frame({ ...envelope, choices: [], usage: scenario.raw })) +
+      (scenario.truncate ? "" : "data: [DONE]\n\n");
+    globalThis.fetch = (async (url: Parameters<typeof fetch>[0]) => {
+      expect(String(url)).toBe("https://fixture.invalid/v1/chat/completions");
+      providerCalls++;
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      const model = sharedProvider("gpt-4", {
+        protocol: "openai-chat",
+        config: {
+          baseURL: "https://fixture.invalid/v1",
+          apiKey: "fixture-only-key",
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic usage receipt",
+          maxRetries: 0,
+          stopWhen: realAiModule.stepCountIs(1),
+        });
+      await runAgentWorkflow(makeOptions());
+      expect(providerCalls).toBe(1);
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(
+        -1,
+      )?.[1] as WebAgentUIMessage;
+      expect(final.parts).toContainEqual(
+        expect.objectContaining({
+          type: "text",
+          text: "Saved fixture progress",
+        }),
+      );
+      expect(
+        meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
+      ).toBeCloseTo(scenario.expectedCost, 8);
+      if (scenario.failed) {
+        expect(final.metadata?.usageCostUnverified).toBe(true);
+        expect(final.metadata?.turnError).toContain(
+          "complete usage cost could not be verified",
+        );
+        expect(final.metadata?.totalMessageCost).toBeUndefined();
+        expect(meteredDebits).not.toHaveBeenCalled();
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      } else {
+        expect(final.metadata?.usageCostUnverified).toBeUndefined();
+        expect(final.metadata?.turnError).toBeUndefined();
+        expect(final.metadata?.totalMessageCost).toBeCloseTo(
+          scenario.expectedCost,
+          8,
+        );
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   (
     [
       ["complete", 10000, 5, 0.01001],
