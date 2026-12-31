@@ -45,6 +45,7 @@ interface TestSessionRecord {
     machineName?: string;
     machineId?: string;
     sandboxId?: string;
+    allocatedVcpus?: number;
   } | null;
   status?: string;
   lifecycleState?: string | null;
@@ -92,6 +93,8 @@ interface ConnectConfig {
     lightweight?: boolean;
     timeout?: number;
     vcpus?: number;
+    boxdExistingIdentity?: import("@entry-agents/sandbox").ConnectOptions["boxdExistingIdentity"];
+    boxdBeforeExistingWake?: import("@entry-agents/sandbox").ConnectOptions["boxdBeforeExistingWake"];
     boxdAllocationEvidence?: import("@entry-agents/sandbox").ConnectOptions["boxdAllocationEvidence"];
   };
 }
@@ -99,6 +102,11 @@ interface ConnectConfig {
 const kickCalls: KickCall[] = [];
 let onLifecycleKick: (() => Promise<void>) | undefined;
 const revokedTokens: string[] = [];
+let mintedTokens = 0;
+let aliasPreflightCalls = 0;
+let denyAliasPreflightAt = 0;
+let onAliasWake: (() => void) | undefined;
+let aliasWakeDispatches = 0;
 const updateCalls: Array<{
   sessionId: string;
   patch: Record<string, unknown>;
@@ -220,13 +228,16 @@ mock.module("@/lib/github/access", () => ({
 
 mock.module("@/lib/github/app", () => ({
   ...realGithubApp,
-  mintInstallationToken: async () => ({
-    token: "installation-token-mock",
-    expiresAt: null,
-    installationId: 999,
-    repositoryIds: [123],
-    permissions: { contents: "read" },
-  }),
+  mintInstallationToken: async () => {
+    mintedTokens++;
+    return {
+      token: "installation-token-mock",
+      expiresAt: null,
+      installationId: 999,
+      repositoryIds: [123],
+      permissions: { contents: "read" },
+    };
+  },
   revokeInstallationToken: async (token: string) => {
     revokedTokens.push(token);
   },
@@ -339,6 +350,33 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
       : null,
     workspaceFingerprint: "fixture-fingerprint",
   }),
+  // This route harness verifies ordering around the real provisioning
+  // consumer; the independent actual SQL adapter tests eligibility itself.
+  preflightExistingSandboxAlias: async (
+    _fence: unknown,
+    state: TestSessionRecord["sandboxState"],
+    _source: unknown,
+    _expectedQueueId?: string,
+  ) => {
+    aliasPreflightCalls++;
+    if (denyAliasPreflightAt === aliasPreflightCalls) return false;
+    if (
+      !testIsAdmin &&
+      ["free", "sprint_weekly", "sprint_monthly"].includes(testPlan) &&
+      state?.type === "boxd"
+    ) {
+      if (!state.machineId || !state.machineName || state.allocatedVcpus !== 1)
+        return false;
+      return {
+        boxdIdentity: {
+          machineId: state.machineId,
+          machineName: state.machineName,
+          allocatedVcpus: 1,
+        },
+      };
+    }
+    return {};
+  },
   publishExistingSandbox: async (
     fence: { sessionId: string; expectedLifecycleVersion: number },
     patch: Record<string, unknown>,
@@ -558,6 +596,17 @@ mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
+    if (onAliasWake) {
+      onAliasWake();
+      if (!config.options?.boxdBeforeExistingWake)
+        throw new Error("missing alias wake preflight");
+      await config.options.boxdBeforeExistingWake({
+        machineId: config.state.machineId!,
+        machineName: config.state.machineName!,
+        allocatedVcpus: 2,
+      });
+      aliasWakeDispatches++;
+    }
     const hooks = config.options?.boxdAllocationEvidence;
     if (config.options?.createIfMissing) {
       if (!hooks) throw new Error("missing durable dispatch hooks");
@@ -605,7 +654,12 @@ mock.module("@entry-agents/sandbox", () => ({
         machineId: config.state.machineId ?? `vm-${config.state.machineName}`,
         ...(config.options?.vcpus
           ? { allocatedVcpus: config.options.vcpus }
-          : {}),
+          : config.options?.boxdExistingIdentity
+            ? {
+                allocatedVcpus:
+                  config.options.boxdExistingIdentity.allocatedVcpus,
+              }
+            : {}),
         expiresAt: Date.now() + 120_000,
       }),
       exec: async (command: string, cwd: string, timeoutMs: number) => {
@@ -648,6 +702,11 @@ describe("/api/sandbox lifecycle kicks", () => {
     queueOwners = new Map();
     onAdmissionRead = undefined;
     revokedTokens.length = 0;
+    mintedTokens = 0;
+    aliasPreflightCalls = 0;
+    denyAliasPreflightAt = 0;
+    onAliasWake = undefined;
+    aliasWakeDispatches = 0;
     kickCalls.length = 0;
     onLifecycleKick = undefined;
     updateCalls.length = 0;
@@ -1023,6 +1082,107 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(connectConfigs[0]?.options?.lightweight).toBe(true);
     expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
     expect(restoreCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("alias preflight refusal prevents token mint, provider IO, queue loss, and publication", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    testPlan = "sprint_weekly";
+    testIsAdmin = false;
+    sessionRecord = {
+      ...sessionRecord,
+      cloneUrl: "https://github.com/owner/repo",
+      repoOwner: "owner",
+      repoName: "repo",
+      branch: "main",
+    };
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "old-chat",
+        status: "running",
+        sandboxState: {
+          type: "boxd",
+          machineName: "old-machine",
+          machineId: "physical-live",
+          allocatedVcpus: 1,
+        },
+      },
+      sessionRecord,
+    ];
+    queueRows = [
+      {
+        id: "existing-queue",
+        sessionId: sessionRecord.id,
+        sequence: 1,
+        status: "waiting",
+        requestedVcpus: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    ];
+    denyAliasPreflightAt = 1;
+    await expect(
+      provisionSessionSandbox({
+        sessionId: sessionRecord.id,
+        expectedQueueId: "existing-queue",
+      }),
+    ).rejects.toThrow("Workspace changed before sandbox connection");
+    expect(aliasPreflightCalls).toBe(1);
+    expect(mintedTokens).toBe(0);
+    expect(connectConfigs).toHaveLength(0);
+    expect(queueRows[0]?.id).toBe("existing-queue");
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    // A revoked second observation after token setup still never connects.
+    aliasPreflightCalls = 0;
+    denyAliasPreflightAt = 2;
+    queueRows = [];
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace changed before sandbox connection");
+    expect(aliasPreflightCalls).toBe(2);
+    expect(mintedTokens).toBe(1);
+    expect(revokedTokens).toEqual(["installation-token-mock"]);
+    expect(connectConfigs).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+  });
+
+  test("a higher-tier alias rechecks a mid-flight downgrade before paid wake", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    testPlan = "builder_monthly";
+    testIsAdmin = false;
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "repo",
+      branch: "main",
+    };
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "old-chat",
+        status: "running",
+        sandboxState: {
+          type: "boxd",
+          machineName: "old-machine",
+          machineId: "physical-live",
+          allocatedVcpus: 1,
+        },
+      },
+      sessionRecord,
+    ];
+    onAliasWake = () => {
+      testPlan = "sprint_weekly";
+    };
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace changed before sandbox wake");
+    expect(aliasPreflightCalls).toBe(3);
+    expect(connectConfigs[0]?.options?.boxdExistingIdentity).toBeUndefined();
+    expect(aliasWakeDispatches).toBe(0);
+    expect(updateCalls).toHaveLength(0);
     expect(stopCalls).toHaveLength(0);
   });
 

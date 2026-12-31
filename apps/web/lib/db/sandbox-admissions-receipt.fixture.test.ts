@@ -39,6 +39,11 @@ mock.module("@entry-agents/sandbox", () => ({
   normalizeBoxdSizeId,
 }));
 mock.module("drizzle-orm", () => ({
+  // Raw SQL is exercised by the native PostgreSQL publication fixtures.
+  // This narrow admission adapter must fail if that path is ever used here.
+  sql: () => {
+    throw new Error("Raw SQL is outside the admission receipt fixture");
+  },
   eq:
     (column: Column, arg: unknown): Pred =>
     (r) =>

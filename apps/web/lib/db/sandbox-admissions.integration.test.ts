@@ -20,6 +20,16 @@ let lockLog: string[] = [];
 // concurrent locking semantics (requires a separate real DB run).
 function matching(row: Row, clause: SQL) {
   const { sql, params } = dialect.sqlToQuery(clause);
+  if (sql.includes(`->>'machineName'`) && sql.includes(`<>`)) {
+    const state = row.sandboxState as Row | null;
+    return (
+      row.userId !== params[0] &&
+      state?.type === "boxd" &&
+      (state.machineId === params[1] ||
+        state.sandboxId === params[2] ||
+        state.machineName === params[3])
+    );
+  }
   const terms = sql.replaceAll(/[()]/g, "").split(" and ");
   return terms.every((term) => {
     const match = /^"\w+"\."(\w+)" (=|<=|>|in) (.+)$/.exec(term);
@@ -55,6 +65,7 @@ function tableRows(table: PgTable) {
 type Columns = Record<string, { name: string }>;
 function projection(row: Row, columns?: Columns) {
   if (!columns) return { ...row };
+  if (Object.keys(columns).join(",") === "conflict") return { conflict: true };
   return Object.fromEntries(
     Object.entries(columns).map(([key, column]) => [
       key,
@@ -84,6 +95,14 @@ const adapter = {
             .map((row) => projection(row, columns));
         return {
           ...deferred(result),
+          limit: (n: number) => Promise.resolve(result().slice(0, n)),
+          orderBy: () => ({
+            for: (type: string) => {
+              expect(type).toBe("update");
+              lockLog.push(getTableName(table));
+              return Promise.resolve(result());
+            },
+          }),
           for: (type: string) => {
             expect(type).toBe("update");
             lockLog.push(getTableName(table));
@@ -152,6 +171,7 @@ const {
   cancelSandboxAdmission,
   publishSandboxAdmission,
   publishExistingSandbox,
+  preflightExistingSandboxAlias,
   sandboxWorkspacePublicationFence,
   getSandboxAdmissionBySessionId,
   markSandboxAdmissionUncertain,
@@ -512,6 +532,7 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
       type: "boxd" as const,
       machineId: "source-vm",
       machineName: "source-name",
+      allocatedVcpus: 1,
     };
     rows.sessions[1].sandboxState = sourceState;
     const target = sandboxWorkspacePublicationFence(
@@ -537,6 +558,312 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
     );
     expect(rows.sessions[1].sandboxState).toEqual(sourceState);
   });
+  test("Free/Sprint aliases preserve one current physical lease, but distinct root remains isolated", async () => {
+    for (const plan of ["free", "sprint_weekly", "sprint_monthly"]) {
+      rows.users[0].plan = plan;
+      const state = {
+        type: "boxd" as const,
+        machineId: "personal-vm",
+        machineName: "personal-name",
+        allocatedVcpus: 1,
+      };
+      rows.sessions = [
+        { ...session("a-source", "a", state), projectId: "A" },
+        { ...session("a-chat-1"), projectId: "A" },
+        { ...session("b-chat"), projectId: "B" },
+        { ...session("a-chat-2"), projectId: "A" },
+        {
+          ...session("local-session", "a", {
+            type: "local",
+            rootDir: "/tmp/fixture",
+          }),
+          activeSandboxCommand: { cmdId: "local-running" },
+        },
+        // A different account must not consume this owner's slot.
+        session("foreign", "b", {
+          ...state,
+          machineId: "foreign-vm",
+          machineName: "foreign-name",
+        }),
+      ];
+      const fence = (id: string) =>
+        sandboxWorkspacePublicationFence(
+          rows.sessions.find((row) => row.id === id) as Parameters<
+            typeof sandboxWorkspacePublicationFence
+          >[0],
+        );
+      const source = fence("a-source");
+      const data = { lifecycleVersion: 1, sandboxState: state };
+      const foreign = rows.sessions.find((row) => row.id === "foreign")!;
+      const originalForeign = foreign.sandboxState;
+      for (const conflict of [
+        { ...state, machineName: "other-name" },
+        { ...state, machineId: "other-id" },
+      ]) {
+        foreign.sandboxState = conflict;
+        expect(
+          await publishExistingSandbox(fence("a-chat-1"), data, source),
+        ).toBeUndefined();
+      }
+      foreign.sandboxState = originalForeign;
+      expect(
+        await publishExistingSandbox(fence("a-chat-1"), data, source),
+      ).toMatchObject(data);
+      expect(
+        await publishExistingSandbox(fence("b-chat"), data, source),
+      ).toBeUndefined();
+      expect(
+        await publishExistingSandbox(fence("a-chat-2"), data, source),
+      ).toMatchObject(data);
+      expect(
+        rows.sessions.find((row) => row.id === "b-chat")?.sandboxState,
+      ).toBeNull();
+      expect(
+        new Set(
+          rows.sessions
+            .filter(
+              (row) =>
+                row.userId === "a" &&
+                (row.sandboxState as Row | null)?.type === "boxd",
+            )
+            .map((row) => (row.sandboxState as Row).machineId),
+        ),
+      ).toEqual(new Set(["personal-vm"]));
+      // The adapter rejects tables outside this fixture; publication did
+      // not allocate or write a billing transaction.
+      expect(rows.sandbox_admissions).toHaveLength(0);
+    }
+  });
+
+  test("passive alias preflight refuses ambiguity without mutating the destination or waiting grant", async () => {
+    const state = {
+      type: "boxd" as const,
+      machineId: "personal-vm",
+      machineName: "personal-name",
+      allocatedVcpus: 1,
+    };
+    rows.sessions[1].sandboxState = state;
+    const source = sandboxWorkspacePublicationFence(rows.sessions[1] as never);
+    const target = sandboxWorkspacePublicationFence(rows.sessions[0] as never);
+    expect(
+      await preflightExistingSandboxAlias(target, state, source),
+    ).toMatchObject({
+      boxdIdentity: {
+        machineId: state.machineId,
+        machineName: state.machineName,
+        allocatedVcpus: 1,
+      },
+    });
+    // An exact legacy duplicate id is compatible; a contradictory id is not.
+    rows.sessions[1].sandboxState = { ...state, sandboxId: "different" };
+    expect(await preflightExistingSandboxAlias(target, state, source)).toBe(
+      false,
+    );
+    rows.sessions[1].sandboxState = { ...state, sandboxId: state.machineId };
+    expect(
+      await preflightExistingSandboxAlias(target, state, source),
+    ).toMatchObject({
+      boxdIdentity: {
+        machineId: state.machineId,
+        machineName: state.machineName,
+        allocatedVcpus: 1,
+      },
+    });
+    rows.sessions[1].sandboxState = state;
+    rows.sessions[2].sandboxState = { ...state, sandboxId: "different" };
+    expect(await preflightExistingSandboxAlias(target, state, source)).toBe(
+      false,
+    );
+    rows.sessions[2].sandboxState = null;
+    expect(
+      await preflightExistingSandboxAlias(
+        target,
+        { ...state, machineId: "" },
+        source,
+      ),
+    ).toBe(false);
+    // Same runtime handle fallback cannot substitute for actual machineId.
+    const missing = {
+      ...state,
+      machineId: undefined,
+      sandboxId: state.machineId,
+    };
+    expect(await preflightExistingSandboxAlias(target, missing, source)).toBe(
+      false,
+    );
+    rows.sandbox_admissions.push({
+      id: "queue",
+      userId: "a",
+      sessionId: rows.sessions[0].id,
+      status: "waiting",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect(await preflightExistingSandboxAlias(target, state, source)).toBe(
+      false,
+    );
+    expect(
+      await preflightExistingSandboxAlias(target, state, source, "wrong"),
+    ).toBe(false);
+    expect(
+      await preflightExistingSandboxAlias(target, state, source, "queue"),
+    ).toBeTruthy();
+    rows.sandbox_admissions[0].expiresAt = new Date(0);
+    expect(
+      await preflightExistingSandboxAlias(target, state, source, "queue"),
+    ).toBe(false);
+    expect(rows.sessions[0].sandboxState).toBeNull();
+    expect(rows.sandbox_admissions[0].status).toBe("waiting");
+    expect(rows.sessions[1].sandboxState).toEqual(state);
+  });
+
+  test("lower-tier new alias blocks legacy physical conflicts and permits existing reconnect", async () => {
+    const state = {
+      type: "boxd" as const,
+      machineId: "personal-vm",
+      machineName: "personal-name",
+      allocatedVcpus: 1,
+    };
+    rows.sessions[1].sandboxState = state;
+    const source = sandboxWorkspacePublicationFence(rows.sessions[1] as never);
+    const target = sandboxWorkspacePublicationFence(rows.sessions[0] as never);
+    const conflicting = {
+      ...session("old", "a", {
+        type: "boxd",
+        machineId: "legacy-heavy",
+        machineName: "old",
+        allocatedVcpus: 4,
+      }),
+      status: "archived",
+    };
+    rows.sessions.push(conflicting);
+    // Both a directly downgraded and expired higher plan retain old
+    // physical references until authoritative reconciliation.
+    for (const plan of ["free", "scale_weekly"]) {
+      rows.users[0].plan = plan;
+      rows.users[0].billingCycleAnchor = new Date("2020-01-01");
+      expect(
+        await publishExistingSandbox(
+          target,
+          { lifecycleVersion: 1, sandboxState: state },
+          source,
+        ),
+      ).toBeUndefined();
+    }
+    expect(
+      await publishExistingSandbox(source, {
+        lifecycleVersion: 1,
+        sandboxState: state,
+      }),
+    ).toMatchObject({ sandboxState: state });
+    expect(rows.sessions.at(-1)?.sandboxState).toEqual(
+      conflicting.sandboxState,
+    );
+    expect(rows.sandbox_admissions).toHaveLength(0);
+  });
+
+  test("unknown allocation, retained name and retirement block a new personal VM alias", async () => {
+    const state = {
+      type: "boxd" as const,
+      machineId: "personal-vm",
+      machineName: "personal-name",
+      allocatedVcpus: 1,
+    };
+    rows.sessions[1].sandboxState = state;
+    const source = sandboxWorkspacePublicationFence(rows.sessions[1] as never);
+    const target = sandboxWorkspacePublicationFence(rows.sessions[0] as never);
+    const data = { lifecycleVersion: 1, sandboxState: state };
+    rows.sessions[2].sandboxState = {
+      type: "boxd",
+      machineName: "unverified-name",
+    };
+    expect(await publishExistingSandbox(target, data, source)).toBeUndefined();
+    rows.sessions[2].sandboxState = state;
+    rows.sessions[2].lifecycleRunId = "verified-cleanup:delete:receipt";
+    expect(await publishExistingSandbox(target, data, source)).toBeUndefined();
+    rows.sessions[2].lifecycleRunId = null;
+    rows.sessions[2].sandboxState = null;
+    rows.sandbox_admissions.push({
+      id: "uncertain",
+      userId: "a",
+      sessionId: "a3",
+      status: "uncertain",
+    });
+    expect(await publishExistingSandbox(target, data, source)).toBeUndefined();
+    expect(rows.sandbox_admissions[0].status).toBe("uncertain");
+    rows.sandbox_admissions[0].status = "waiting";
+    expect(await publishExistingSandbox(target, data, source)).toMatchObject(
+      data,
+    );
+  });
+
+  test("Free/Sprint publication keeps review and exact checkout isolated", async () => {
+    const state = {
+      type: "boxd" as const,
+      machineId: "personal-vm",
+      machineName: "personal-name",
+      allocatedVcpus: 1,
+    };
+    rows.sessions[1].sandboxState = state;
+    rows.sessions[1].repoOwner = "owner";
+    rows.sessions[1].repoName = "repo";
+    rows.sessions[1].projectId = "A";
+    rows.sessions[1].branch = "main";
+    rows.sessions[0].repoOwner = "owner";
+    rows.sessions[0].repoName = "repo";
+    rows.sessions[0].projectId = "B";
+    rows.sessions[0].branch = "main";
+    const source = sandboxWorkspacePublicationFence(rows.sessions[1] as never);
+    const data = { lifecycleVersion: 1, sandboxState: state };
+    const attach = () =>
+      publishExistingSandbox(
+        sandboxWorkspacePublicationFence(rows.sessions[0] as never),
+        data,
+        source,
+      );
+    expect(await attach()).toBeUndefined();
+    rows.sessions[0].projectId = "A";
+    rows.sessions[0].branch = null;
+    expect(await attach()).toBeUndefined();
+    rows.sessions[0].branch = "main";
+    rows.sessions[0].kind = "pr_review";
+    expect(await attach()).toBeUndefined();
+    rows.sessions[0].kind = "interactive";
+    expect(await attach()).toMatchObject(data);
+  });
+
+  test("higher plans keep existing per-project attach semantics despite other occupied VMs", async () => {
+    for (const [plan, slots] of [
+      ["builder_monthly", 3],
+      ["scale_monthly", 6],
+    ] as const) {
+      rows.users[0].plan = plan;
+      rows.users[0].billingCycleAnchor = null;
+      rows.sessions = [
+        session("target"),
+        ...Array.from({ length: slots }, (_, i) =>
+          session("source-" + i, "a", {
+            type: "boxd",
+            machineId: "vm-" + i,
+            machineName: "name-" + i,
+            allocatedVcpus: i === 0 && slots === 6 ? 2 : 1,
+          }),
+        ),
+      ];
+      const data = {
+        lifecycleVersion: 1,
+        sandboxState: rows.sessions[1].sandboxState as never,
+      };
+      expect(
+        await publishExistingSandbox(
+          sandboxWorkspacePublicationFence(rows.sessions[0] as never),
+          data,
+          sandboxWorkspacePublicationFence(rows.sessions[1] as never),
+        ),
+      ).toMatchObject(data);
+      expect(rows.sandbox_admissions).toHaveLength(0);
+    }
+  });
+
   test("existing attach cannot overwrite a distinct in-flight allocation", async () => {
     await request("a1");
     const sourceState = {

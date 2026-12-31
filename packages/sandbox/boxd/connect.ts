@@ -461,6 +461,24 @@ export async function connectBoxd(
       "Admitted Boxd allocation found an existing machine; verified recovery required",
     );
 
+  const exact = options?.boxdExistingIdentity;
+  if (
+    exact &&
+    (!machine ||
+      state.machineId !== exact.machineId ||
+      state.machineName !== exact.machineName ||
+      machine.id !== exact.machineId ||
+      machine.name !== exact.machineName ||
+      machine.resources?.vcpu !== exact.allocatedVcpus ||
+      options?.createIfMissing === true ||
+      options?.boxdAllocationEvidence ||
+      !options?.lightweight)
+  ) {
+    throw new Error(
+      "Boxd existing machine identity or allocated size changed; verified recovery required",
+    );
+  }
+
   const isLightweight = Boolean(options?.lightweight);
   // Passive status inspection must not wake, boot, or wait for a VM.
   if (options?.resume === false && machine?.status !== "running") {
@@ -516,6 +534,20 @@ export async function connectBoxd(
         throw err;
       }
     };
+    if (
+      (exact || options?.boxdBeforeExistingWake) &&
+      ["stopped", "hibernated", "suspended"].includes(machine.status)
+    ) {
+      if (!options?.boxdBeforeExistingWake)
+        throw new Error(
+          "Boxd existing machine wake has no fresh admission check",
+        );
+      await options.boxdBeforeExistingWake({
+        machineId: machine.id,
+        machineName: machine.name,
+        allocatedVcpus: machine.resources?.vcpu ?? null,
+      });
+    }
     if (machine.status === "stopped") {
       await client.machines.start(machine.id).catch(ignoreAlreadyRunning);
     } else if (machine.status === "hibernated") {

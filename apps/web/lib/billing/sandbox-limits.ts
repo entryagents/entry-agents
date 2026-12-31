@@ -142,6 +142,17 @@ export function getSandboxPlanPolicy(
   };
 }
 
+/** Account-personal Boxd architecture is limited to non-admin Free/Sprint
+ * accounts. A plan's single-slot entitlement is not permission to reuse an
+ * incompatible project or admit a second physical machine. */
+export function isPersonalBoxdVmPlan(
+  planId: string | null | undefined,
+  isAdmin = false,
+): boolean {
+  const tier = getPlanDefinition(planId).tier;
+  return !isAdmin && (tier === "free" || tier === "sprint");
+}
+
 export interface WorkflowRunPlanLimits {
   maxSteps: number;
   windowDurationMs: number;
@@ -531,6 +542,26 @@ export function resolveFreeTierSandboxReuse(input: {
     if (String(s.sandboxState.type) !== input.requestedProviderType) {
       return false;
     }
+    // Personal Boxd storage is not yet namespaced. Fail closed for new
+    // aliases when repo-first grouping would collapse distinct explicit
+    // projects, or a legacy checkout is unverified. Existing attachments
+    // keep their current lease until separately reconciled.
+    if (
+      input.requestedProviderType === "boxd" &&
+      isPersonalBoxdVmPlan(input.userPlan, input.isAdmin) &&
+      ((input.currentProjectId ?? null) !== (s.projectId ?? null) ||
+        ((input.currentRepoOwner ||
+          input.currentRepoName ||
+          s.repoOwner ||
+          s.repoName) &&
+          (!input.currentRepoOwner ||
+            !input.currentRepoName ||
+            input.currentRepoOwner !== s.repoOwner ||
+            input.currentRepoName !== s.repoName ||
+            !input.currentBranch ||
+            input.currentBranch !== s.branch)))
+    )
+      return false;
     if (!compatibleWorkspace(s)) return false;
     return getSandboxRuntimeHandle(s.sandboxState) !== null;
   });
