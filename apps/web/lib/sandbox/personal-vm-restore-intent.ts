@@ -244,3 +244,103 @@ export function selectPersonalRestoreIntent(
     }),
   };
 }
+
+/** A future registry adapter returns only a bounded projection of the active
+ * binding and its exact canonical head within one owner-scoped transaction.
+ * The verification receipt is separate from the pointer: a pointer alone is
+ * not evidence of a successfully committed and verified archive. */
+export type PersonalRestoreRegistryRow = Readonly<{
+  binding: ScopeBinding;
+  workspaceState: Selection["workspaceState"];
+  attachedEvidence: Selection["attachedEvidence"];
+  canonicalHead: Readonly<{
+    sourceGeneration: string;
+    writeId: string;
+    revision: number;
+  }> | null;
+  saved: PersonalArchivePointer | null;
+  verifiedArchive: PersonalArchivePointer | null;
+}>;
+
+type RegistryRead = (
+  binding: ScopeBinding,
+) => Promise<readonly PersonalRestoreRegistryRow[]>;
+
+function sameArchive(
+  pointer: PersonalArchivePointer,
+  receipt: PersonalArchivePointer,
+): boolean {
+  return (
+    pointer.ownerId === receipt.ownerId &&
+    validScope(receipt.scope) &&
+    sameScope(pointer.scope, receipt.scope) &&
+    pointer.sourceGeneration === receipt.sourceGeneration &&
+    pointer.writeId === receipt.writeId &&
+    pointer.key === receipt.key &&
+    pointer.bytes === receipt.bytes &&
+    pointer.sha256 === receipt.sha256
+  );
+}
+
+/** Dormant bridge. The reader is an owner-scoped registry transaction seam,
+ * not an archive listing, guest request, or provider API. It must query the
+ * exact supplied binding and return at most two rows (detect ambiguity),
+ * joining only its canonical checkpoint. No I/O is authorized by the result.
+ */
+export async function selectPersonalRestoreFromRegistry(
+  input: Pick<
+    Selection,
+    "requiresSandbox" | "tier" | "active" | "maxArchiveBytes"
+  >,
+  readActiveBinding: RegistryRead,
+): Promise<PersonalRestoreIntent> {
+  // Match the selector's gate before inspecting the binding or any registry.
+  if (input.requiresSandbox === false) return { kind: "no-demand" };
+  if (input.requiresSandbox !== true) return { kind: "blocked" };
+  if (input.tier === "builder" || input.tier === "scale")
+    return { kind: "not-shared-plan" };
+  if (input.tier !== "free" && input.tier !== "sprint")
+    return { kind: "blocked" };
+  if (!validBinding(input.active)) return { kind: "blocked" };
+  const active = copyBinding(input.active);
+  const tier = input.tier;
+  const maxArchiveBytes = input.maxArchiveBytes;
+  try {
+    const rows = await readActiveBinding(active);
+    if (!Array.isArray(rows) || rows.length !== 1) return { kind: "blocked" };
+    const [row] = rows;
+    if (!row || !validBinding(row.binding) || !sameBinding(active, row.binding))
+      return { kind: "blocked" };
+    if (row.workspaceState === "saved") {
+      if (
+        !row.canonicalHead ||
+        !Number.isSafeInteger(row.canonicalHead.revision) ||
+        row.canonicalHead.revision < 1 ||
+        !row.saved ||
+        !validScope(row.saved.scope) ||
+        !row.verifiedArchive ||
+        !sameArchive(row.saved, row.verifiedArchive)
+      )
+        return { kind: "blocked" };
+    } else if (row.workspaceState === "new") {
+      if (row.canonicalHead !== null || row.verifiedArchive !== null)
+        return { kind: "blocked" };
+    }
+    return selectPersonalRestoreIntent({
+      requiresSandbox: true,
+      tier,
+      active,
+      selected: row.binding,
+      workspaceState: row.workspaceState,
+      attachedEvidence: row.attachedEvidence,
+      saved: row.saved,
+      expectedSourceGeneration: row.canonicalHead?.sourceGeneration ?? null,
+      expectedWriteId: row.canonicalHead?.writeId ?? null,
+      maxArchiveBytes,
+    });
+  } catch {
+    // Missing registry authority or ambiguous reads are never an instruction
+    // to initialize another root or search sibling checkpoints.
+    return { kind: "blocked" };
+  }
+}
