@@ -2620,6 +2620,129 @@ async function upgradeQuoteCheck(page, viewport, _theme, state, name) {
   return metrics;
 }
 
+async function creditNoticeUsageRetryCheck(
+  page,
+  viewport,
+  _theme,
+  _state,
+  name,
+) {
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const host = "document.querySelector(" + JSON.stringify(panel) + ")";
+  const composerHeight = await page.evaluate(
+    "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+  );
+  await focus(page, "[data-composer-model]");
+  await press(page, "Enter");
+  const usage =
+    "[..." +
+    host +
+    '.querySelectorAll("button")].find(b=>b.textContent.trim()==="View usage")';
+  await page.wait(usage);
+  await page.evaluate("(" + usage + ").click()");
+  await page.wait(host + '.textContent.includes("$1.23")');
+  await page.wait(host + '.textContent.includes("Remaining $3.20 credit")');
+  await page.evaluate('window.fixtureSetBillingMode("error",true)');
+  if (process.argv.includes("--usage-retry-baseline")) {
+    assert.equal(
+      await page.evaluate(host + '.textContent.includes("$1.23")'),
+      true,
+      "baseline presents stale usage as current",
+    );
+    assert.equal(
+      await page.evaluate(host + '.textContent.includes("Retry")'),
+      false,
+      "baseline no retry",
+    );
+    return { staleCurrentUsage: true };
+  }
+  await page.wait(host + '.textContent.includes("Usage unavailable")');
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("$1.23")'),
+    false,
+    "unverified amounts hidden",
+  );
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $3.20 credit")',
+    ),
+    false,
+    "independent model balance must not masquerade as verified current usage",
+  );
+  assert.ok(
+    await page.evaluate(host + '.textContent.includes("model value")'),
+    "verified model rate remains visible",
+  );
+  const retry =
+    "[..." +
+    host +
+    '.querySelectorAll("button")].find(b=>b.textContent.trim()==="Retry")';
+  await page.wait(retry);
+  await page.evaluate('window.fixtureSetBillingMode("recovered",false)');
+  await page.evaluate("(" + retry + ").click()");
+  await page.wait(host + '.textContent.includes("$2.21")');
+  await page.wait(host + '.textContent.includes("Remaining $3.20 credit")');
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("Usage unavailable")'),
+    false,
+  );
+  await page.evaluate('window.fixtureSetBillingMode("wrongAccount",true)');
+  await page.wait(host + '.textContent.includes("Usage unavailable")');
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("$2.21")'),
+    false,
+    "receipt mismatch hidden",
+  );
+  assert.equal(
+    await page.evaluate(
+      host + '.textContent.includes("Remaining $3.20 credit")',
+    ),
+    false,
+    "mismatched receipt cannot show a model balance quote",
+  );
+  assert.equal(
+    await page.evaluate(host + '.textContent.includes("No pacing limits")'),
+    false,
+    "no false unlimited statement",
+  );
+  await page.evaluate('window.fixtureSetBillingMode("recovered",false)');
+  const authCalls =
+    "window.fixtureCalls.filter(c=>c[0]==='fetch'&&c[1]==='/api/auth/info').length";
+  const beforeAuth = await page.evaluate(authCalls);
+  await page.evaluate(
+    "(()=>{const button=" + retry + ";button.click();button.click()})()",
+  );
+  await page.wait(
+    "[..." +
+      host +
+      '.querySelectorAll("button")].some(b=>b.disabled&&b.textContent.trim()==="Retrying…")',
+  );
+  await page.wait(host + '.textContent.includes("$2.21")');
+  assert.equal(
+    await page.evaluate(authCalls),
+    beforeAuth + 1,
+    "double-click cannot duplicate auth re-verification",
+  );
+  assert.ok(
+    await page.evaluate(
+      "(()=>{const panel=" +
+        host +
+        ";return panel.scrollWidth<=panel.clientWidth+1})()",
+    ),
+    "usage panel stays within its available width",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+    ),
+    composerHeight,
+  );
+  await capture(page, name + "-recovered");
+  return { composerHeight, verifiedRecovery: true };
+}
+
 async function creditNoticeAuthCheck(page, viewport, _theme, _state, name) {
   const trigger = "[data-composer-model]";
   const panel = viewport.mobile
@@ -5485,6 +5608,7 @@ try {
         "credit-notice",
         "credit-notice-effort",
         "credit-notice-auth",
+        "credit-notice-usage-retry",
       ])
         await runCase(
           origin,
@@ -5492,9 +5616,11 @@ try {
           viewport,
           theme,
           state,
-          state === "credit-notice-auth"
-            ? creditNoticeAuthCheck
-            : creditNoticeCheck,
+          state === "credit-notice-usage-retry"
+            ? creditNoticeUsageRetryCheck
+            : state === "credit-notice-auth"
+              ? creditNoticeAuthCheck
+              : creditNoticeCheck,
         );
   for (const viewport of [
     viewports[0],
