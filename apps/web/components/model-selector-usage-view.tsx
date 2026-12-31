@@ -6,7 +6,10 @@ import { useRef, useState } from "react";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { cn } from "@/lib/utils";
-import type { ModelCreditNotice } from "@/lib/model-credit-notice";
+import {
+  resolveModelCreditUsageDisplay,
+  type ModelCreditNotice,
+} from "@/lib/model-credit-notice";
 
 function getUsageWindowPercent(usedCents: number, limitCents: number): number {
   if (limitCents <= 0) return 0;
@@ -72,9 +75,13 @@ export function ModelSelectorUsageView({
       setRetrying(false);
     }
   };
-  // The independent model-rate snapshot may still be verified, but its
-  // balance quote cannot be presented as current while billing is unknown.
-  const showCreditQuote = Boolean(data) || modelCreditNotice?.multiplier === 0;
+  // A retained receipt may veto a stale plan rate, but a failed refresh
+  // must never authorize a monetary quote.
+  const { showNotice, showQuote } = resolveModelCreditUsageDisplay(
+    modelCreditNotice,
+    receipt,
+    !error,
+  );
 
   const windows = data?.usageWindows ?? null;
   const sandboxUsage = data?.sandboxUsage ?? null;
@@ -144,12 +151,12 @@ export function ModelSelectorUsageView({
       </div>
 
       <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
-        {modelCreditNotice ? (
+        {showNotice && modelCreditNotice ? (
           <p className="border-b border-border/60 pb-2 leading-relaxed text-muted-foreground">
             <span className="font-medium text-foreground">
               {modelCreditNotice.title}
             </span>
-            {showCreditQuote ? (
+            {showQuote ? (
               <>
                 <br />
                 {modelCreditNotice.short}.
