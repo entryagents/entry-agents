@@ -22,7 +22,22 @@ const clear = mock(async (_sessionId: string, runId: string) => {
   row = { ...row, lifecycleRunId: null };
   return true;
 });
+const activeChats = mock(async () => [
+  { id: "chat", activeStreamId: "wrun_fixture" },
+]);
+const verify = mock(
+  async (_runId: string): Promise<"alive" | "gone" | "unknown"> => "alive",
+);
+const defer = mock(
+  async (
+    _sessionId: string,
+    _runId: string,
+    _scope: typeof scope,
+    _witness: { chatId: string; streamId: string },
+  ) => false,
+);
 mock.module("server-only", () => ({}));
+mock.module("@/lib/workflow-run-recovery", () => ({ verifyRunState: verify }));
 mock.module("workflow", () => ({
   sleep: async () => {
     afterSleep();
@@ -30,6 +45,8 @@ mock.module("workflow", () => ({
 }));
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: async () => structuredClone(row),
+  getChatsBySessionId: activeChats,
+  deferBoxdLifecycleWhileStreamOwned: defer,
   updateSession: updates,
   clearSessionLifecycleRunIdIfOwned: clear,
 }));
@@ -52,6 +69,9 @@ beforeEach(() => {
   evaluate.mockClear();
   updates.mockClear();
   clear.mockClear();
+  activeChats.mockClear();
+  verify.mockClear();
+  defer.mockClear();
 });
 
 test("new lifecycle worker does not reclaim an empty or replaced lease", async () => {
@@ -99,4 +119,114 @@ test("correct machine and owner may evaluate existing typed safety skip; exact l
     evaluation: { action: "skipped", reason: "verified-delete-disabled" },
   });
   expect(row.lifecycleRunId).toBeNull();
+});
+
+test("historical five-argument active-stream workflow retains its old durable branch", async () => {
+  evaluate.mockImplementationOnce(async () => ({
+    action: "skipped",
+    reason: "active-workflow",
+  }));
+  const result = await sandboxLifecycleWorkflow(
+    "session",
+    "sandbox-created",
+    lease,
+    "standard",
+    scope,
+  );
+  expect(result).toEqual({ skipped: true, reason: "active-workflow-deferred" });
+  expect(activeChats).not.toHaveBeenCalled();
+  expect(verify).not.toHaveBeenCalled();
+  expect(defer).not.toHaveBeenCalled();
+  expect(clear).toHaveBeenCalledTimes(1);
+});
+
+test("optional handoff releases only a positively observed and locked stream", async () => {
+  evaluate.mockImplementationOnce(async () => ({
+    action: "skipped",
+    reason: "active-workflow",
+  }));
+  defer.mockImplementationOnce(async () => {
+    row = { ...row, lifecycleRunId: null };
+    return true;
+  });
+  const result = await sandboxLifecycleWorkflow(
+    "session",
+    "sandbox-created",
+    lease,
+    "standard",
+    scope,
+    "locked-stream-v1",
+  );
+  expect(result).toEqual({ skipped: true, reason: "active-workflow-deferred" });
+  expect(verify).toHaveBeenCalledWith("wrun_fixture");
+  expect(defer).toHaveBeenCalledWith("session", lease, scope, {
+    chatId: "chat",
+    streamId: "wrun_fixture",
+  });
+  expect(clear).not.toHaveBeenCalled();
+});
+
+test("unknown or lost live-stream witness keeps the lease for durable reevaluation", async () => {
+  evaluate.mockImplementationOnce(async () => ({
+    action: "skipped",
+    reason: "active-workflow",
+  }));
+  evaluate.mockImplementationOnce(async () => {
+    expect(row.lifecycleRunId).toBe(lease);
+    return { action: "skipped", reason: "verified-delete-disabled" };
+  });
+  verify.mockImplementationOnce(async () => "unknown");
+  await sandboxLifecycleWorkflow(
+    "session",
+    "sandbox-created",
+    lease,
+    "standard",
+    scope,
+    "locked-stream-v1",
+  );
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(defer).not.toHaveBeenCalled();
+});
+
+test("stream completes between verification and transactional handoff; old owner reevaluates", async () => {
+  evaluate.mockImplementationOnce(async () => ({
+    action: "skipped",
+    reason: "active-workflow",
+  }));
+  evaluate.mockImplementationOnce(async () => {
+    expect(row.lifecycleRunId).toBe(lease);
+    return { action: "skipped", reason: "verified-delete-disabled" };
+  });
+  defer.mockImplementationOnce(async () => false);
+  await sandboxLifecycleWorkflow(
+    "session",
+    "sandbox-created",
+    lease,
+    "standard",
+    scope,
+    "locked-stream-v1",
+  );
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(defer).toHaveBeenCalledTimes(1);
+});
+
+test("replacement owner is preserved after unsuccessful handoff", async () => {
+  evaluate.mockImplementationOnce(async () => ({
+    action: "skipped",
+    reason: "active-workflow",
+  }));
+  defer.mockImplementationOnce(async () => {
+    row = { ...row, lifecycleRunId: "new-lease" };
+    return false;
+  });
+  const result = await sandboxLifecycleWorkflow(
+    "session",
+    "sandbox-created",
+    lease,
+    "standard",
+    scope,
+    "locked-stream-v1",
+  );
+  expect(result).toEqual({ skipped: true, reason: "run-replaced" });
+  expect(row.lifecycleRunId).toBe("new-lease");
 });
