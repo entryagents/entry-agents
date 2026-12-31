@@ -66,6 +66,12 @@ or other owners' records).
 - `alias-conflict` / `identity-or-size-mismatch` / `receipt-incomplete`:
   retain the reservation and escalate for investigation.
 - HTTP 409 `changed-during-lookup`: reread; do not act on stale observations.
+- `waiting` or `no-receipt` for an exact owned session can include
+  `overdueRetainedBoxdMachineCount`: account-wide distinct IDs with at least
+  one overdue active reference and no recorded work or cleanup lease (null
+  means unavailable). This is not a count of confirmed live/idle VMs and
+  does not establish that those references caused a capacity refusal or
+  can be removed. A missing/mismatched owner-session pair stays HTTP 404.
 
 The endpoint does not wake, resize, allocate, release, publish or delete
 anything. Do not delete the receipt based on age, a 404, a matching machine,

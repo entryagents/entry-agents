@@ -367,8 +367,10 @@ export function isReadOnlyReviewSandbox(session: {
  * Pure policy for sandbox reuse, project-level sandbox sharing, and
  * paid-upgrade self-healing:
  *
- * - Free / Plus non-admin users (`sharedVm: true`): share a single reusable
- *   sandbox across all chats so multiple concurrent chats never exceed 1 VM.
+ * - Free / Sprint shared plans (`sharedVm: true`): one physical workspace
+ *   slot. Reuse is limited to compatible workspaces; a distinct project or
+ *   checkout requires a separately admitted workspace after capacity is freed.
+ *   Never attach incompatible project files merely to satisfy the slot cap.
  *
  * - Builder / Pro / Max / Admin users (`sharedVm: false`):
  *   - Chats under the same project (same `projectId` or same GitHub

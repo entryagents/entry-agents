@@ -3,6 +3,7 @@ import { getAdminModelAlerts } from "@/lib/db/admin-activity";
 import {
   getStuckArchivedSessions,
   getRetainedArchivedBoxdMachineCount,
+  getOverdueRetainedBoxdMachineCount,
 } from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
 import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
@@ -87,6 +88,24 @@ export async function GET(req: Request) {
     }
   } catch (error) {
     console.error("[cron/telegram-alerts] retained Boxd count failed:", error);
+  }
+
+  // Surface idle-timeout records that are not covered by the archive/receipt
+  // sweep. The count is DB metadata only: never use it to free capacity.
+  let overdueRetainedBoxdMachineCount: number | null = null;
+  try {
+    overdueRetainedBoxdMachineCount =
+      await getOverdueRetainedBoxdMachineCount();
+    if (overdueRetainedBoxdMachineCount > 0) {
+      console.warn(
+        "[cron/telegram-alerts] Overdue Boxd machine references without cleanup workers:",
+        overdueRetainedBoxdMachineCount,
+      );
+    }
+  } catch {
+    console.warn(
+      "[cron/telegram-alerts] Overdue Boxd reference count unavailable",
+    );
   }
 
   let receiptSettlementsScheduled = 0;
@@ -186,6 +205,7 @@ export async function GET(req: Request) {
       alertCount: alerts.length,
       stuckSessionsRekicked,
       retainedArchivedBoxdMachineCount,
+      overdueRetainedBoxdMachineCount,
       receiptSettlementsScheduled,
       legacyReferenceSettlementsScheduled,
       overdueAutomationsRekicked,
@@ -203,6 +223,7 @@ export async function GET(req: Request) {
         ok: false,
         stuckSessionsRekicked,
         retainedArchivedBoxdMachineCount,
+        overdueRetainedBoxdMachineCount,
         expiredSnapshotsDeleted,
         legacySnapshotCleanupDisabled,
       },
