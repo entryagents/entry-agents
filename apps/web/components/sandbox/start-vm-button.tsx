@@ -97,6 +97,7 @@ export function StartVmButton({
         cancelError={admissionState.cancelError}
         onCancel={() => void admissionState.cancel()}
         onCheckStatus={() => admissionState.refresh()}
+        onObserveUncertainStatus={admissionState.handleObserveUncertainStatus}
         retrying={starting}
         onRetry={(queueId) => {
           if (
