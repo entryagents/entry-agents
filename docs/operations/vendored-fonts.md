@@ -1,0 +1,36 @@
+# Vendored font assets
+
+The local font files in `apps/web/public/fonts/entry/` are unmodified variable WOFF2 assets from the official Google Fonts CSS API. The exact response was retrieved for Geist 100–900, Inter 100–900 and JetBrains Mono 100–800, normal style, display swap. Original subset ranges and Latin-only preloads are preserved. No font network request is needed during the application build or in the browser.
+
+All three fonts are SIL Open Font License 1.1. Copyright and full license text are distributed alongside the public font assets: [Inter](../../apps/web/public/fonts/entry/inter-font-OFL.txt), [Geist](../../apps/web/public/fonts/entry/geist-font-OFL.txt), [JetBrains Mono](../../apps/web/public/fonts/entry/jetbrainsmono-font-OFL.txt). The corresponding `/fonts/entry/…-font-OFL.txt` paths remain readable in production and are not preloaded, imported into CSS, or assigned immutable cache headers. License files are from the immutable [Google Fonts repository commit](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317). No font binary was modified.
+
+The three Latin files total 118,172 bytes; all 18 files total 381,504 bytes. Extended files are downloaded only when their Unicode ranges are needed. Inter extended supplies ₦ and Yoruba diacritics; the original Geist/JetBrains font sets lack some of these glyphs, so existing font fallback behavior is preserved.
+
+The metric fallback overrides reproduce the exact Next.js 16.4.6 `calculateSizeAdjustValues` results from its pinned font metrics. Keep hashed asset names immutable. Only exact listed WOFF2 files receive immutable cache headers. Do not replace bytes at an existing URL.
+
+## Deployment and rollback
+
+Before advancing ingress to the first vendored-font release, retain the union of all published `/_next/static/` paths from old and candidate releases, including old Next-managed font binaries, and the exact candidate `/fonts/entry/` public files plus their OFL notices. An old tab can ask for an old Next static file after cutover; a new tab can ask for a new public font path after rollback. Both routes must remain available across mixed versions. For subsequent releases, retain the union of all still-supported published font paths, with verified hashes and content types; never overwrite a content-addressed file. A public-asset fallback/immutable union on the ingress or equivalent static store must serve the candidate public font paths even if the app is rolled back to a release that does not include them. Verify each old and new URL locally through the actual candidate and rollback routes before production cutover, including an extended glyph request from an already-open tab. This is a release prerequisite, not a claim that the current deployment implements it. Do not use unbounded immutable cache wildcards for `/fonts/entry/` or license notices.
+
+## Asset provenance
+
+| Asset                             | Bytes | SHA-256                                                            | Original source                                                                                        |
+| --------------------------------- | ----: | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| geist-cyrillic-ext.woff2          |  7420 | `2317fa4bb293c9c0b110e18315d529235c47a0ddd3338cea3d8c7955e927899e` | [Google Fonts](https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwRGFWfOw.woff2)                      |
+| geist-cyrillic.woff2              | 15084 | `6894439694946a589d157ece003086960a6a4013d74a813dab7602efdb3d8c09` | [Google Fonts](https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwYGFWfOw.woff2)                      |
+| geist-vietnamese.woff2            |  8004 | `8fa40e5d248247735eb97a0bd593b8852440430600d6ba01364c31fe0abc1fe1` | [Google Fonts](https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwTGFWfOw.woff2)                      |
+| geist-latin-ext.woff2             | 16512 | `824f485b5d26e2f2da3c2b236132ece1bc8e4e43373452950bb0e40548b4313f` | [Google Fonts](https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwSGFWfOw.woff2)                      |
+| geist-latin.woff2                 | 29400 | `19f9c92546aa300c312235e3125af1b81394d8db9a4bc4a425cd5b641d2d54e1` | [Google Fonts](https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwcGFU.woff2)                         |
+| inter-cyrillic-ext.woff2          | 25988 | `3dbdfc81234bd786067d769931f1d0906c68d28680f642b5a3f2de7b46abb0fe` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2JL7SUc.woff2)    |
+| inter-cyrillic.woff2              | 18780 | `1edcfd00add24ab7d3d5615c581ebcfcb05f18490679092d25ed39551dba086c` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa0ZL7SUc.woff2)    |
+| inter-greek-ext.woff2             | 11332 | `9f4d457df581f97116a801ebbb317f42fd18c15362ac63622dcd783d757de798` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2ZL7SUc.woff2)    |
+| inter-greek.woff2                 | 18908 | `3200c2fa36ae1ea9bf3090889e9c3fb97cab4422df551400eb46c2dca3c93ae3` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1pL7SUc.woff2)    |
+| inter-vietnamese.woff2            | 10300 | `b3d4ae8f6a279afbc6693def1554dfdd725aa35e3fef0ded09e227c644a858be` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2pL7SUc.woff2)    |
+| inter-latin-ext.woff2             | 85164 | `8bfb02595f5ea5b0869793008207c2b3cd9f8bebb4760c53f761c23c5d80b110` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa25L7SUc.woff2)    |
+| inter-latin.woff2                 | 48368 | `7607354f1c7c3affaa83d5efbc70b35528d5f4a9d2976f5537c21a5ffc9caa90` | [Google Fonts](https://fonts.gstatic.com/s/inter/v21/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7.woff2)       |
+| jetbrains-mono-cyrillic-ext.woff2 |  2028 | `593ccd6fe36e299e151aeae4521be9bfe83ac487d96d7cdb44f50be4a04041c7` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD2OwG_TA.woff2) |
+| jetbrains-mono-cyrillic.woff2     | 12108 | `d274604c40757f98f07df623a8b8fb5194508a6fa4f5413a7a107f09e3b7452a` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD_OwG_TA.woff2) |
+| jetbrains-mono-greek.woff2        |  9004 | `ee863198077f3093ffa81c072581cc4bd608a04e60a8a9c0b846396ce4f14109` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD4OwG_TA.woff2) |
+| jetbrains-mono-vietnamese.woff2   |  7504 | `2288795da89dd97e648954b96e22b4501bd85dfc453264460b252f888b582ca2` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD0OwG_TA.woff2) |
+| jetbrains-mono-latin-ext.woff2    | 15196 | `79bfdab9ba467e26eea4122e6f2567e188dd8a09a8c730d501fc487c4ab99c6e` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD1OwG_TA.woff2) |
+| jetbrains-mono-latin.woff2        | 40404 | `18be452724bfdc236c074ca94a249a7f41a86752c7d04ab258ce9ed5651f6a7e` | [Google Fonts](https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbV2o-flEEny0FZhsfKu5WU4xD7OwE.woff2)    |

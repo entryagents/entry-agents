@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { withBotId } from "botid/next/config";
 import { withWorkflow } from "workflow/next";
 import { releaseBuildIdentity } from "./lib/release-build-identity.ts";
+import { ENTRY_FONT_ASSETS } from "./app/entry-font-assets";
 
 // Workflow bundler: the sandbox adapters (@boxd-sh/sdk, node:fs in
 // packages/sandbox/local) and the drizzle postgres client are ONLY ever
@@ -79,6 +80,15 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      ...ENTRY_FONT_ASSETS.map(({ path }) => ({
+        source: path,
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=31536000, immutable",
+          },
+        ],
+      })),
       // `entry-agents.dev` is canonical. Vercel already noindexes previews,
       // but the stable production `.vercel.app` alias needs the same signal
       // to avoid competing with the custom domain in search results.
