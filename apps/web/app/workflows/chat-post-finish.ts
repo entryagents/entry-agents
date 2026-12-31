@@ -2079,7 +2079,55 @@ export async function loadContinuationMessagesStep(
 
   const { getChatMessages } = await import("@/lib/db/sessions");
   const rows = await getChatMessages(chatId);
-  return rows.map((row) => normalizeStoredChatMessage(row));
+  // Preserve the ordered database row identity for policy attribution.
+  // Legacy full-message envelopes may contain stale nested id/role values;
+  // they cannot replace the authoritative row's identity.
+  const messages: WebAgentUIMessage[] = [];
+  const noticeFlag = (metadata: unknown): unknown =>
+    metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>).isCompactionNotice
+      : undefined;
+  for (const row of rows) {
+    const envelope =
+      row.parts && typeof row.parts === "object" && !Array.isArray(row.parts)
+        ? (row.parts as Record<string, unknown>)
+        : undefined;
+    const columnFlag = noticeFlag(row.metadata);
+    const envelopeFlag = noticeFlag(envelope?.metadata);
+    // Legacy producers stored notices in the full-message envelope, while
+    // some rows store metadata in the separate column. Conflicting or
+    // malformed flag evidence cannot certify a skipped conversational row.
+    if (
+      (columnFlag !== undefined && typeof columnFlag !== "boolean") ||
+      (envelopeFlag !== undefined && typeof envelopeFlag !== "boolean") ||
+      (columnFlag !== undefined &&
+        envelopeFlag !== undefined &&
+        columnFlag !== envelopeFlag) ||
+      ((columnFlag === true || envelopeFlag === true) &&
+        (row.role !== "assistant" ||
+          (envelope?.id !== undefined && envelope.id !== row.id) ||
+          (envelope?.role !== undefined && envelope.role !== row.role)))
+    )
+      return [];
+    const normalized = normalizeStoredChatMessage(row);
+    messages.push({
+      ...normalized,
+      id: row.id,
+      role: row.role as WebAgentUIMessage["role"],
+      ...(columnFlag === true || envelopeFlag === true
+        ? {
+            metadata: {
+              ...normalized.metadata,
+              ...(columnFlag === true
+                ? (row.metadata as WebAgentUIMessage["metadata"])
+                : {}),
+              isCompactionNotice: true,
+            },
+          }
+        : {}),
+    });
+  }
+  return messages;
 }
 
 /**
@@ -2096,6 +2144,8 @@ export async function continueAgentWorkflowSegmentStep(params: {
   requestUrl: string;
   authSession: Pick<AuthSession, "authProvider" | "user"> | null;
   currentWorkflowRunId: string;
+  continuationOriginUserId?: string;
+  continuationOriginPolicy?: import("@/lib/compact/continuation").ContinuationOriginPolicy;
   assistantId: string;
   pendingAssistantResponse: WebAgentUIMessage;
   turnStartedAt: number;
@@ -2169,6 +2219,12 @@ export async function continueAgentWorkflowSegmentStep(params: {
       ? { billedTurnSpendMicros: params.billedTurnSpendMicros }
       : {}),
     previousWorkflowRunId: params.currentWorkflowRunId,
+    ...(params.continuationOriginUserId !== undefined
+      ? { continuationOriginUserId: params.continuationOriginUserId }
+      : {}),
+    ...(params.continuationOriginPolicy !== undefined
+      ? { continuationOriginPolicy: params.continuationOriginPolicy }
+      : {}),
     ...(params.continuationModelProjection
       ? {
           continuationModelProjection: params.continuationModelProjection,

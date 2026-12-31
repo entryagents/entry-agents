@@ -1469,6 +1469,233 @@ describe("runAgentWorkflow", () => {
     },
   );
 
+  test.each([
+    {
+      prompt: "/plan use the guided frontend workflow",
+      later: undefined,
+      plan: true,
+      guided: true,
+    },
+    {
+      prompt: "/plan use the guided frontend workflow",
+      later: "Build something else",
+      plan: true,
+      guided: true,
+    },
+    {
+      prompt: "Build something",
+      later: "/plan use the guided frontend workflow",
+      plan: false,
+      guided: false,
+    },
+    {
+      prompt: "Use guided frontend workflow",
+      later: "Unrelated",
+      plan: false,
+      guided: true,
+    },
+  ])(
+    "durable history continuation preserves original turn policy: $prompt / $later",
+    async ({ prompt, later, plan, guided }) => {
+      const route = {
+        id: "gpt-4",
+        name: "Fixture pinned",
+        modelType: "language",
+        cost: { input: 1, output: 2 },
+      } satisfies AvailableModel;
+      mockAvailableLanguageModels = [route];
+      mockModelCostCatalog = [route];
+      const persisted: WebAgentUIMessage[] = [
+        {
+          id: "user-original",
+          role: "user",
+          parts: [{ type: "text", text: prompt }],
+        },
+        {
+          id: "compact_notice",
+          role: "assistant",
+          metadata: {
+            isCompactionNotice: true,
+            compactionMeta: { preTokens: 100, postTokens: 50 },
+          },
+          parts: [
+            { type: "text", text: "Conversation compacted (100 → 50 tokens)" },
+          ],
+        },
+        {
+          id: "assistant-active",
+          role: "assistant",
+          parts: [{ type: "text", text: "Saved progress" }],
+        },
+        ...(later
+          ? [
+              {
+                id: "user-later",
+                role: "user" as const,
+                parts: [{ type: "text" as const, text: later }],
+              },
+            ]
+          : []),
+      ];
+      spies.loadContinuationMessagesStep.mockImplementationOnce(
+        async () => persisted as never[],
+      );
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [],
+          isContinuationSegment: true,
+          previousWorkflowRunId: "wrun_previous",
+          assistantId: "assistant-active",
+          continuationOriginUserId: "user-original",
+          continuationOriginPolicy: {
+            version: 1,
+            planMode: plan,
+            guidedTrigger: guided,
+          },
+          inputMessagesPersisted: true,
+        }),
+      );
+      expect(spies.loadContinuationMessagesStep).toHaveBeenCalledTimes(1);
+      expect(agentStreamAttempts).toBe(1);
+      expect(Boolean(agentStreamOptions[0]?.planMode)).toBe(plan);
+      expect(Boolean(agentStreamOptions[0]?.guidedFrontendWorkflow)).toBe(
+        guided,
+      );
+      if (later)
+        expect(JSON.stringify(agentInputMessages)).not.toContain(later);
+    },
+  );
+  test.each([
+    "empty",
+    "missing-assistant",
+    "duplicate-assistant",
+    "missing-origin",
+    "duplicate-user",
+    "earlier-build-boundary",
+    "spoof-notice",
+    "wrong-origin-id",
+    "legacy-consecutive-users",
+    "empty-user-parts",
+    "same-id-policy-drift",
+    "same-id-guide-drift",
+    "malformed-policy",
+    "legacy-build",
+  ] as const)(
+    "unreliable durable continuation origin %s never claims, selects model or executes tools",
+    async (kind) => {
+      const user: WebAgentUIMessage = {
+        id: "user-original",
+        role: "user",
+        parts: [{ type: "text", text: "/plan fixture" }],
+      };
+      const assistant: WebAgentUIMessage = {
+        id: "assistant-active",
+        role: "assistant",
+        parts: [{ type: "text", text: "Saved progress" }],
+      };
+      const persisted =
+        kind === "empty"
+          ? []
+          : kind === "missing-assistant"
+            ? [user]
+            : kind === "duplicate-assistant"
+              ? [user, assistant, assistant]
+              : kind === "missing-origin"
+                ? [assistant]
+                : kind === "earlier-build-boundary"
+                  ? [
+                      {
+                        ...user,
+                        id: "old-build",
+                        parts: [{ type: "text", text: "Build old feature" }],
+                      },
+                      { ...assistant, id: "old-assistant" },
+                      assistant,
+                    ]
+                  : kind === "spoof-notice"
+                    ? [
+                        {
+                          ...user,
+                          id: "old-build",
+                          parts: [{ type: "text", text: "Build old feature" }],
+                        },
+                        {
+                          ...assistant,
+                          id: "old-assistant",
+                          metadata: { isCompactionNotice: true },
+                        },
+                        assistant,
+                      ]
+                    : kind === "wrong-origin-id"
+                      ? [user, assistant]
+                      : kind === "legacy-consecutive-users"
+                        ? [{ ...user, id: "older-user" }, user, assistant]
+                        : kind === "empty-user-parts"
+                          ? [{ ...user, parts: [] }, assistant]
+                          : kind === "same-id-policy-drift" ||
+                              kind === "legacy-build"
+                            ? [
+                                {
+                                  ...user,
+                                  parts: [
+                                    { type: "text", text: "Build fixture" },
+                                  ],
+                                },
+                                assistant,
+                              ]
+                            : kind === "same-id-guide-drift" ||
+                                kind === "malformed-policy"
+                              ? [user, assistant]
+                              : [user, user, assistant];
+      spies.loadContinuationMessagesStep.mockImplementationOnce(
+        async () => persisted as never[],
+      );
+      await expect(
+        runAgentWorkflow(
+          makeOptions({
+            messages: [],
+            isContinuationSegment: true,
+            previousWorkflowRunId: "wrun_previous",
+            assistantId: assistant.id,
+            ...(kind === "wrong-origin-id"
+              ? {
+                  continuationOriginUserId: "missing-user",
+                  continuationOriginPolicy: {
+                    version: 1,
+                    planMode: true,
+                    guidedTrigger: false,
+                  },
+                }
+              : kind === "same-id-policy-drift" ||
+                  kind === "same-id-guide-drift" ||
+                  kind === "malformed-policy"
+                ? {
+                    continuationOriginUserId: user.id,
+                    continuationOriginPolicy: {
+                      version: 1,
+                      planMode: kind === "malformed-policy" ? "true" : true,
+                      guidedTrigger: kind === "same-id-guide-drift",
+                    },
+                  }
+                : {}),
+            inputMessagesPersisted: true,
+          }),
+        ),
+      ).rejects.toThrow("Continuation turn origin could not be confirmed");
+      expect(spies.claimActiveStream).not.toHaveBeenCalled();
+      expect(spies.clearActiveStream).toHaveBeenCalledWith(
+        "chat-1",
+        "wrun_test-123",
+      );
+      expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledWith(
+        "user-1",
+        "wrun_test-123",
+      );
+      expect(startupModelPreflight).not.toHaveBeenCalled();
+      expect(agentStreamAttempts).toBe(0);
+    },
+  );
+
   test("marked staged successor is denied while real activation is off, before history or model work", async () => {
     await runAgentWorkflow(
       makeOptions({
@@ -1587,6 +1814,16 @@ describe("runAgentWorkflow", () => {
       expect(calls).toBe(1);
       expect(effects).toBe(1);
       expect(spies.continueAgentWorkflowSegmentStep).toHaveBeenCalledTimes(1);
+      expect(spies.continueAgentWorkflowSegmentStep).toHaveBeenCalledWith(
+        expect.objectContaining({
+          continuationOriginUserId: "user-1",
+          continuationOriginPolicy: {
+            version: 1,
+            planMode: false,
+            guidedTrigger: false,
+          },
+        }),
+      );
       expect(spies.persistFinalAssistantMessage).not.toHaveBeenCalled();
     },
   );
