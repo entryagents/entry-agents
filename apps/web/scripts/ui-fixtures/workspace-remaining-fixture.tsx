@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
-import type { DevServerControls } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-dev-server";
+import {
+  useDevServer,
+  type DevServerControls,
+} from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-dev-server";
 import {
   WorkspacePanel,
   type WorkspacePanelProps,
@@ -96,6 +99,26 @@ export function installWorkspaceRemainingFixture(
       ]),
     );
   let browserOffline = false;
+  const lifecycle = state.startsWith("preview-lifecycle");
+  const actualHook = state.startsWith("preview-lifecycle-hook-");
+  const nextLocalUrl = "https://fixture-next.invalid:3000/";
+  const staleLocalUrl = "https://fixture-stale.invalid:3000/";
+  let oldStatus: "ready" | "idle" = "ready";
+  let holdOldPoll = false;
+  let holdOldPost = false;
+  const scopedBrowserUrls = new Map<string, string>();
+  let browserUrl = syntheticLocalUrl;
+  if (actualHook)
+    Object.assign(window, {
+      fixtureActualPoll: (status: "ready" | "idle", hold = false) => {
+        oldStatus = status;
+        holdOldPoll = hold;
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+      fixtureActualHoldPost: () => {
+        holdOldPost = true;
+      },
+    });
   Object.assign(window, {
     fixtureBrowserFail: () => {
       browserOffline = true;
@@ -159,7 +182,49 @@ export function installWorkspaceRemainingFixture(
           cwd: "/fixture",
           truncated: false,
         });
+      if (actualHook && path.endsWith("/dev-server")) {
+        const next = path.includes("/fixture-session-next/");
+        const info = (url: string) => ({
+          running: true,
+          url,
+          port: 3000,
+          packagePath: ".",
+        });
+        if (method === "GET") {
+          if (!next && holdOldPoll) {
+            holdOldPoll = false;
+            return new Promise<Response>((resolve) => {
+              Object.assign(window, {
+                fixtureReleaseOldPoll: () =>
+                  resolve(Response.json(info(staleLocalUrl))),
+              });
+            });
+          }
+          return Response.json(
+            next || oldStatus === "idle"
+              ? { running: false }
+              : info(syntheticLocalUrl),
+          );
+        }
+        if (method === "POST") {
+          if (!next && holdOldPost) {
+            holdOldPost = false;
+            return new Promise<Response>((resolve) => {
+              Object.assign(window, {
+                fixtureReleaseOldPost: () =>
+                  resolve(Response.json(info(staleLocalUrl))),
+              });
+            });
+          }
+          return Response.json(info(next ? nextLocalUrl : syntheticLocalUrl));
+        }
+      }
       if (path.endsWith("/agent-browser") && method === "POST") {
+        const session = path.split("/")[3];
+        if (lifecycle && body?.op === "open" && typeof body.url === "string") {
+          if (actualHook) scopedBrowserUrls.set(session, body.url);
+          else browserUrl = body.url;
+        }
         if (browserOffline)
           return Response.json(
             { ok: false, error: "Fixture browser disconnected" },
@@ -169,7 +234,11 @@ export function installWorkspaceRemainingFixture(
           ok: true,
           image,
           mimeType: "image/png",
-          url: syntheticLocalUrl,
+          url: actualHook
+            ? (scopedBrowserUrls.get(session) ?? "about:blank")
+            : lifecycle
+              ? browserUrl
+              : syntheticLocalUrl,
         });
       }
       if (path.endsWith("/diff/version")) return Response.json({ files: [] });
@@ -181,6 +250,7 @@ export function installWorkspaceRemainingFixture(
   const local = state.startsWith("compact-local-");
   const canRun = state !== "offline" && state !== "compact-local-unstarted";
   const devServer: DevServerControls = {
+    stateSessionId: props.session.id,
     state: canRun
       ? {
           status: "ready",
@@ -195,6 +265,60 @@ export function installWorkspaceRemainingFixture(
   };
   return function RemainingFixture() {
     const [mode, setMode] = useState(state);
+    const [previewSession, setPreviewSession] = useState(props.session.id);
+    const [previewAvailable, setPreviewAvailable] = useState(!actualHook);
+    const actualDevServer = useDevServer({
+      sessionId: previewSession,
+      canRun: actualHook,
+    });
+    useEffect(() => {
+      if (actualHook)
+        record("actual-hook-state", {
+          sessionId: previewSession,
+          status: actualDevServer.state.status,
+        });
+    }, [previewSession, actualDevServer.state.status]);
+    const [previewState, setPreviewState] = useState<
+      DevServerControls["state"]
+    >(
+      state === "preview-lifecycle-first-idle" ||
+        state === "preview-lifecycle-external"
+        ? { status: "idle" }
+        : devServer.state,
+    );
+    useEffect(() => {
+      if (lifecycle)
+        Object.assign(window, {
+          fixturePreviewState: (
+            status: "idle" | "error" | "ready" | "starting",
+          ) =>
+            setPreviewState(
+              status === "ready"
+                ? devServer.state
+                : status === "error"
+                  ? { status, message: "Fixture unavailable" }
+                  : { status },
+            ),
+          fixturePreviewAvailable: setPreviewAvailable,
+          fixturePreviewSwitch: () => {
+            setPreviewSession("fixture-session-next");
+            if (!actualHook) setPreviewState({ status: "idle" });
+          },
+        });
+    }, []);
+    const previewDevServer: DevServerControls = actualHook
+      ? actualDevServer
+      : lifecycle
+        ? {
+            ...devServer,
+            stateSessionId: previewSession,
+            state: previewState,
+            handlePrimaryAction: async (options) => {
+              record("preview-start", { sessionId: previewSession, options });
+              setPreviewState({ status: "starting" });
+            },
+          }
+        : devServer;
     useEffect(() => {
       if (local) Object.assign(window, { fixtureCompactLocalState: setMode });
     }, []);
@@ -203,6 +327,7 @@ export function installWorkspaceRemainingFixture(
       ...props,
       session: {
         ...props.session,
+        id: lifecycle ? previewSession : props.session.id,
         repoName: local
           ? null
           : mode === "terminal-ime"
@@ -222,7 +347,11 @@ export function installWorkspaceRemainingFixture(
           }
         : props.refreshDiff,
       contextMessages: [],
-      hasSandbox: canRun,
+      hasSandbox: lifecycle ? previewAvailable : canRun,
+      prDeploymentUrl:
+        state === "preview-lifecycle-external"
+          ? "https://external-preview.invalid/"
+          : props.prDeploymentUrl,
       diffIsStale:
         mode === "offline" ||
         mode === "diff-stale" ||
@@ -257,7 +386,7 @@ export function installWorkspaceRemainingFixture(
 
       files: mode === "loading" || mode === "offline" ? [] : files,
       filesLoading: mode === "loading",
-      devServer,
+      devServer: previewDevServer,
       onMentionInChat: (mention) => record("mention", mention),
       refreshFiles: () => record("refresh-files"),
     };

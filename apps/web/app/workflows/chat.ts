@@ -3305,6 +3305,8 @@ export async function runAgentWorkflow(options: Options) {
   let exhaustedMaxSteps = false;
   const stepBudgetNotice =
     "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
+  const compactionUnconfirmedNotice =
+    "Context compaction could not be confirmed. Saved progress is available; send a follow-up to continue.";
   const settlementUnconfirmedNotice =
     "Billing could not be confirmed. This run stopped; saved progress is available.";
   let managedTerminalStepAttempted = false;
@@ -4074,7 +4076,9 @@ export async function runAgentWorkflow(options: Options) {
         }
         const latestUiId = effectiveMessages.at(-1)?.id;
         telemetry.recordStep("compactAndCheckpointStep");
-        const compacted = await compactAndCheckpointStep(
+        const compacted: Awaited<
+          ReturnType<typeof compactAndCheckpointStep>
+        > | null = await compactAndCheckpointStep(
           withoutUndefined({
             messages: withoutUndefined(modelMessages),
             modelId,
@@ -4096,8 +4100,26 @@ export async function runAgentWorkflow(options: Options) {
             `[chat-workflow] Pre-step compaction check failed for chat ${options.chatId}:`,
             err,
           );
-          return null;
+          return classifyChatError(err) === "durable_step_lost"
+            ? {
+                messages: modelMessages,
+                changed: false,
+                didCheckpoint: false,
+                publicationUnconfirmed: true as const,
+              }
+            : null;
         });
+        if (compacted?.publicationUnconfirmed) {
+          // Stop/supersession takes precedence; an unavailable read never
+          // authorizes a new model call. Exact final ownership CAS still
+          // protects the current chat if the control read is uncertain.
+          wasAborted = await checkChatCancelledStep(
+            options.chatId,
+            workflowRunId,
+          ).catch(() => false);
+          explicitStopCause = "compaction_unconfirmed";
+          break;
+        }
         if (compacted?.changed && compacted.messages.length > 0) {
           justCompactedBeforeStep = true;
           modelMessages.splice(0, modelMessages.length, ...compacted.messages);
@@ -4645,7 +4667,9 @@ export async function runAgentWorkflow(options: Options) {
           if (recoveryAction === "compact") {
             const latestUiId = effectiveMessages.at(-1)?.id;
             telemetry.recordStep("compactAndCheckpointStep");
-            const compacted = await compactAndCheckpointStep(
+            const compacted: Awaited<
+              ReturnType<typeof compactAndCheckpointStep>
+            > | null = await compactAndCheckpointStep(
               withoutUndefined({
                 messages: withoutUndefined(modelMessages),
                 modelId,
@@ -4659,7 +4683,24 @@ export async function runAgentWorkflow(options: Options) {
                 totalUiMessageCount: effectiveMessages.length,
                 ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
               }),
-            ).catch(() => null);
+            ).catch((err) =>
+              classifyChatError(err) === "durable_step_lost"
+                ? {
+                    messages: modelMessages,
+                    changed: false,
+                    didCheckpoint: false,
+                    publicationUnconfirmed: true as const,
+                  }
+                : null,
+            );
+            if (compacted?.publicationUnconfirmed) {
+              wasAborted = await checkChatCancelledStep(
+                options.chatId,
+                workflowRunId,
+              ).catch(() => false);
+              explicitStopCause = "compaction_unconfirmed";
+              break;
+            }
             if (compacted?.changed && compacted.messages.length > 0) {
               modelMessages.splice(
                 0,
@@ -5322,12 +5363,14 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse.parts,
       ),
     };
-    const usageVerificationNotice =
-      explicitStopCause === "settlement_unconfirmed"
-        ? settlementUnconfirmedNotice
-        : explicitStopCause === "usage_unverified"
-          ? "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound."
-          : undefined;
+    const executionVerificationNotice =
+      explicitStopCause === "compaction_unconfirmed"
+        ? compactionUnconfirmedNotice
+        : explicitStopCause === "settlement_unconfirmed"
+          ? settlementUnconfirmedNotice
+          : explicitStopCause === "usage_unverified"
+            ? "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound."
+            : undefined;
     const isManagedAutomatedRun = Boolean(
       options.automationRunId || options.prReviewRunId,
     );
@@ -5379,7 +5422,7 @@ export async function runAgentWorkflow(options: Options) {
       ? invalidReviewSubmissionNotice
       : exhaustedMaxSteps
         ? stepBudgetNotice
-        : (usageVerificationNotice ?? managedMissingTerminalNotice);
+        : (executionVerificationNotice ?? managedMissingTerminalNotice);
     terminalStopCause = resolveWorkflowStopCause({
       ...turnCompletionInput,
       hasPendingApproval: pendingAssistantResponse.parts.some(
@@ -5430,12 +5473,30 @@ export async function runAgentWorkflow(options: Options) {
             managedMissingTerminalNotice,
           )
         : null;
-    if (usageVerificationNotice) {
+    const compactionReceipt =
+      explicitStopCause === "compaction_unconfirmed" &&
+      !extractPlainText(pendingAssistantResponse.parts).trim()
+        ? createSyntheticTerminalTextReceipt(
+            workflowRunId,
+            "setup-error",
+            compactionUnconfirmedNotice,
+          )
+        : null;
+    if (executionVerificationNotice) {
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
+        parts: compactionReceipt
+          ? [
+              ...pendingAssistantResponse.parts,
+              syntheticTerminalTextPart(compactionReceipt),
+            ]
+          : pendingAssistantResponse.parts,
         metadata: {
           ...pendingAssistantResponse.metadata,
-          turnError: usageVerificationNotice,
+          ...(explicitStopCause === "compaction_unconfirmed"
+            ? { syntheticTerminalText: compactionReceipt }
+            : {}),
+          turnError: executionVerificationNotice,
           // A known provider estimate is distinct from unconfirmed wallet
           // settlement; do not relabel a known estimate as a lower bound.
           ...(explicitStopCause === "usage_unverified"
@@ -5444,7 +5505,7 @@ export async function runAgentWorkflow(options: Options) {
         },
       };
     }
-    if (managedMissingTerminalNotice && !usageVerificationNotice) {
+    if (managedMissingTerminalNotice && !executionVerificationNotice) {
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
         parts: managedReceipt
@@ -5705,15 +5766,24 @@ export async function runAgentWorkflow(options: Options) {
       ).catch(() => {});
     }
 
-    if (usageVerificationNotice) {
+    if (executionVerificationNotice) {
       workflowStatus = "failed";
-      await sendStepBudgetNotice(
-        writable,
-        usageVerificationNotice,
-        false,
-      ).catch(() => {});
+      if (compactionReceipt) {
+        await sendTextMessage(
+          writable,
+          "setup-error",
+          executionVerificationNotice,
+          compactionReceipt,
+        ).catch(() => {});
+      } else {
+        await sendStepBudgetNotice(
+          writable,
+          executionVerificationNotice,
+          false,
+        ).catch(() => {});
+      }
     }
-    if (managedMissingTerminalNotice && !usageVerificationNotice) {
+    if (managedMissingTerminalNotice && !executionVerificationNotice) {
       workflowStatus = "failed";
       await sendStepBudgetNotice(
         writable,
@@ -6159,11 +6229,13 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
-                        (terminalStopCause === "settlement_unconfirmed"
-                          ? settlementUnconfirmedNotice
-                          : terminalStopCause === "usage_unverified"
-                            ? "The model’s complete usage cost could not be verified."
-                            : undefined) ??
+                        (terminalStopCause === "compaction_unconfirmed"
+                          ? compactionUnconfirmedNotice
+                          : terminalStopCause === "settlement_unconfirmed"
+                            ? settlementUnconfirmedNotice
+                            : terminalStopCause === "usage_unverified"
+                              ? "The model’s complete usage cost could not be verified."
+                              : undefined) ??
                         managedMissingTerminalNotice ??
                         (invalidReviewSubmission
                           ? invalidReviewSubmissionNotice

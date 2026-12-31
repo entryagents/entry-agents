@@ -79,6 +79,7 @@ test.skipIf(!port || port > 65535)(
         "retry-vacant",
         "retry-tier1",
         "retry-nonjson",
+        "genuine-noop",
       ]) {
         await sql`insert into chats(id,session_id,title,status,active_stream_id) values (${id},'fixture-session','Fixture','running','wrun_fixture')`;
         await sql`insert into chat_messages(id,chat_id,role,parts) values (${id + "-anchor"},${id},'user',${sql.json([{ type: "text", text: "Synthetic task" }])})`;
@@ -117,7 +118,7 @@ test.skipIf(!port || port > 65535)(
           return { workflowRunId: "wrun_fixture" };
         },
       }));
-      let mode: "tier2" | "tier1" = "tier2";
+      let mode: "tier2" | "tier1" | "noop" = "tier2";
       let job:
         | {
             entered: ReturnType<typeof gate>;
@@ -226,7 +227,10 @@ test.skipIf(!port || port > 65535)(
         () => sql`update chats set status='cancelled' where id='stopped'`,
       );
       expect(await snapshot("stopped")).toEqual(zero);
-      expect(stopped.didCheckpoint).toBe(false);
+      expect(stopped).toMatchObject({
+        didCheckpoint: false,
+        publicationUnconfirmed: true,
+      });
       const superseded = await run(
         "superseded",
         () =>
@@ -236,6 +240,13 @@ test.skipIf(!port || port > 65535)(
       expect(superseded.didCheckpoint).toBe(false);
       const valid = await run("valid");
       expect(valid.didCheckpoint).toBe(true);
+      expect(valid.publicationUnconfirmed).toBeUndefined();
+      mode = "noop";
+      const noop = await run("genuine-noop");
+      expect(noop.changed).toBe(false);
+      expect(noop.publicationUnconfirmed).toBeUndefined();
+      expect(await snapshot("genuine-noop")).toEqual(zero);
+      mode = "tier2";
       expect(await snapshot("valid")).toEqual({
         checkpoints: 1,
         notices: 1,

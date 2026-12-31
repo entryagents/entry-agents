@@ -24,6 +24,7 @@ export type WorkflowStopCause =
   | "identical_tool_loop"
   | "usage_unverified"
   | "settlement_unconfirmed"
+  | "compaction_unconfirmed"
   | "invalid_review_submission"
   | "sandbox_capacity_blocked"
   | "workspace_recovery_blocked"

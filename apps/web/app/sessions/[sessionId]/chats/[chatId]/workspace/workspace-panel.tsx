@@ -361,19 +361,23 @@ export function WorkspacePanel({
                   onMentionInChat={onMentionInChat}
                 />
               )}
-              {def.id === "preview" && (
-                <WorkspacePreviewTab
-                  devServer={devServer}
-                  isActive={isActive}
-                  sessionId={gitPanelProps.session.id}
-                  messages={messages}
-                  previewDeploymentTargetUrl={previewTargetUrl}
-                  isDeploymentStale={gitPanelProps.isDeploymentStale}
-                  isDeploymentFailed={gitPanelProps.isDeploymentFailed}
-                  canRun={gitPanelProps.hasSandbox}
-                  onMentionInChat={onMentionInChat}
-                />
-              )}
+              {def.id === "preview" &&
+                (devServer.stateSessionId === gitPanelProps.session.id ? (
+                  <WorkspacePreviewTab
+                    key={gitPanelProps.session.id}
+                    devServer={devServer}
+                    isActive={isActive}
+                    sessionId={gitPanelProps.session.id}
+                    messages={messages}
+                    previewDeploymentTargetUrl={previewTargetUrl}
+                    isDeploymentStale={gitPanelProps.isDeploymentStale}
+                    isDeploymentFailed={gitPanelProps.isDeploymentFailed}
+                    canRun={gitPanelProps.hasSandbox}
+                    onMentionInChat={onMentionInChat}
+                  />
+                ) : (
+                  <RailPaneLoading />
+                ))}
               {def.id === "terminal" && (
                 <WorkspaceTerminalTab
                   sessionId={gitPanelProps.session.id}
