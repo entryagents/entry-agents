@@ -35,6 +35,7 @@ let quoteCurrency: "NGN" | "USD" =
   query.get("currency") === "NGN" ? "NGN" : "USD";
 const pendingQuotes: Array<() => void> = [];
 let authStatus = "ready";
+let monthlyStatus: "ready" | "error" | "wrong-period" = "ready";
 let receiptOverride: string | undefined;
 const pendingAuth: Array<() => void> = [];
 const currency = query.get("currency") === "NGN" ? "NGN" : "USD";
@@ -227,14 +228,22 @@ window.fetch = Object.assign(
     if (currentState === "error")
       return Response.json({ error: "Fixture unavailable" }, { status: 503 });
     if (url.pathname === "/api/billing/monthly") {
+      if (monthlyStatus === "error") {
+        return Response.json(
+          { error: "Monthly fixture unavailable" },
+          { status: 503 },
+        );
+      }
       const now = new Date();
+      const month =
+        now.getUTCMonth() - (monthlyStatus === "wrong-period" ? 1 : 0);
       return Response.json({
         userId: quoteAccount,
         start: new Date(
-          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+          Date.UTC(now.getUTCFullYear(), month, 1),
         ).toISOString(),
         end: new Date(
-          Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+          Date.UTC(now.getUTCFullYear(), month + 1, 1),
         ).toISOString(),
         modelDebitCents: 123,
         sandboxDebitCents: 24,
@@ -373,6 +382,18 @@ function RevalidationControl() {
       },
       fixtureRecoverAuth: () => {
         authStatus = "ready";
+      },
+      fixtureSetMonthlyStatus: (next: typeof monthlyStatus) => {
+        monthlyStatus = next;
+      },
+      fixtureRevalidateMonthly: async () => {
+        const now = new Date();
+        const month = new Date(
+          Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+        ).toISOString();
+        await mutate(["/api/billing/monthly", quoteAccount, month]).catch(
+          () => {},
+        );
       },
       fixtureSwitchQuoteAccount: async () => {
         quoteAccount = "fixture-next";
