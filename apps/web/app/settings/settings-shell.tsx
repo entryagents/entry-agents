@@ -220,7 +220,7 @@ function SettingsLayout({
     ],
     [sidebarItems],
   );
-  useIdleRoutePrefetch(prefetchHrefs, {
+  const prefetchRoute = useIdleRoutePrefetch(prefetchHrefs, {
     enabled: shouldPrefetch,
     delayMs: 100,
   });
@@ -235,7 +235,9 @@ function SettingsLayout({
           <li key={item.id}>
             <Link
               href={item.href}
-              prefetch={true}
+              prefetch={false}
+              onMouseEnter={() => prefetchRoute(item.href)}
+              onFocus={() => prefetchRoute(item.href)}
               onClick={() => setMobileSidebarOpen(false)}
               className={cn(
                 "flex h-8 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] font-medium transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98]",
@@ -260,7 +262,9 @@ function SettingsLayout({
           <div className="flex items-center gap-4 px-5 py-4">
             <Link
               href="/chats"
-              prefetch={true}
+              prefetch={false}
+              onMouseEnter={() => prefetchRoute("/chats")}
+              onFocus={() => prefetchRoute("/chats")}
               className="flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground"
             >
               <ArrowLeft className="size-4 shrink-0" strokeWidth={1.5} />
@@ -297,7 +301,9 @@ function SettingsLayout({
           <div className="flex items-center gap-4 px-5 py-4">
             <Link
               href="/chats"
-              prefetch={true}
+              prefetch={false}
+              onMouseEnter={() => prefetchRoute("/chats")}
+              onFocus={() => prefetchRoute("/chats")}
               onClick={() => setMobileSidebarOpen(false)}
               className="flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground"
             >
