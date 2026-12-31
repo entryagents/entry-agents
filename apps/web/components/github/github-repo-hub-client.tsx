@@ -310,7 +310,12 @@ export function GitHubRepoHubClient({
               pullRequests={data?.pullRequests ?? []}
               selectedPrNumber={reviewPrNumber}
               onSelectPrNumber={navigateReviewPr}
-              liveMetadataAvailable={Boolean(data?.repo && !errorMessage)}
+              liveMetadataAvailable={Boolean(
+                data?.repo &&
+                !errorMessage &&
+                data.repo.owner.toLowerCase() === owner.toLowerCase() &&
+                data.repo.repo.toLowerCase() === repo.toLowerCase(),
+              )}
             />
           ) : loading ? (
             <div className="space-y-3">

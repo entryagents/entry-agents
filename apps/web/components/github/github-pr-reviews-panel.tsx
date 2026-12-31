@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -46,6 +46,8 @@ import {
 } from "@/lib/github/review-history";
 import type { RepoOverviewPullRequest } from "@/lib/github/repo-overview";
 import { fetcherNoStore } from "@/lib/swr";
+
+import { useReviewDiscovery } from "./use-review-discovery";
 
 interface RepoReviewConfigDto {
   id: string;
@@ -560,6 +562,7 @@ export function GitHubPrReviewsPanel({
   } = useSWR<ReviewHistoryPage>(historyUrl, fetcherNoStore, {
     refreshInterval: (data) => (data?.runs.some(isActiveReview) ? 15000 : 0),
     refreshWhenHidden: false,
+    refreshWhenOffline: false,
     revalidateOnFocus: true,
   });
   const {
@@ -572,6 +575,16 @@ export function GitHubPrReviewsPanel({
     caseAlias?: boolean;
   }>(configUrl, fetcherNoStore, {
     revalidateOnFocus: true,
+  });
+
+  const { mutate: mutateHistoryKey } = useSWRConfig();
+  useReviewDiscovery({
+    scope: historyUrl,
+    history,
+    pullRequests,
+    selectedPrNumber,
+    available: liveMetadataAvailable,
+    refresh: () => mutateHistoryKey<ReviewHistoryPage>(historyUrl),
   });
 
   const currentHistoryKey = useRef(historyUrl);
