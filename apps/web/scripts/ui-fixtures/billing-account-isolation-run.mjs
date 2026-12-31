@@ -129,6 +129,29 @@ try {
             assert.equal(after.billing, before.billing);
             recovered = await snapshot();
           }
+          if (!baseline) {
+            await page.evaluate('window.fixtureSetMonthlyStatus("error")');
+            await page.evaluate("window.fixtureRevalidateMonthly()");
+            await page.wait(
+              `document.querySelector('[aria-label="Retry monthly usage"]') && !document.querySelector('[aria-label="Retry monthly usage"]').disabled`,
+            );
+            const before = await counts();
+            await page.evaluate(
+              `window.fixtureSetMonthlyStatus("delay");const retry=document.querySelector('[aria-label="Retry monthly usage"]');retry.click();retry.click();`,
+            );
+            await page.wait("window.fixtureMonthlyPending()===1");
+            await page.wait(
+              `document.querySelector('[aria-label="Retry monthly usage"]')?.disabled === true`,
+            );
+            assert.equal((await counts()).monthly, before.monthly + 1);
+            assert.equal((await counts()).billing, before.billing);
+            await page.evaluate("window.fixtureReleaseMonthly()");
+            await page.wait(
+              `document.querySelector('[aria-label="Monthly posted usage"]')?.innerText.includes("$1.23")`,
+            );
+            assert.ok((await monthlyText()).includes("$0.24"));
+            recovered = await snapshot();
+          }
         } else if (scenario === "race") {
           if (!baseline) {
             assert.ok(!initial.text.includes("$8.00"));

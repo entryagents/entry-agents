@@ -118,6 +118,8 @@ export default function SettingsBillingPage() {
     },
     { refreshInterval: 30000 },
   );
+  // SWR validation state updates on render; guard same-task clicks immediately.
+  const monthlyRetryTickets = useRef(new Map<string, symbol>());
   const searchParams = useSearchParams();
   const requestedTopup = readTopupPickerIntent(searchParams);
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
@@ -557,9 +559,21 @@ export default function SettingsBillingPage() {
                 aria-label="Retry monthly usage"
                 disabled={isMonthlyValidating}
                 onClick={() => {
-                  if (!isMonthlyValidating) {
-                    void refreshMonthly().catch(() => {});
-                  }
+                  const key = JSON.stringify([monthlyAccountId, reportMonth]);
+                  if (
+                    isMonthlyValidating ||
+                    monthlyRetryTickets.current.has(key)
+                  )
+                    return;
+                  const ticket = Symbol();
+                  monthlyRetryTickets.current.set(key, ticket);
+                  void refreshMonthly()
+                    .catch(() => {})
+                    .finally(() => {
+                      if (monthlyRetryTickets.current.get(key) === ticket) {
+                        monthlyRetryTickets.current.delete(key);
+                      }
+                    });
                 }}
                 className="h-6 px-2 text-xs"
               >

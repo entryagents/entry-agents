@@ -35,7 +35,8 @@ let quoteCurrency: "NGN" | "USD" =
   query.get("currency") === "NGN" ? "NGN" : "USD";
 const pendingQuotes: Array<() => void> = [];
 let authStatus = "ready";
-let monthlyStatus: "ready" | "error" | "wrong-period" = "ready";
+let monthlyStatus: "ready" | "error" | "wrong-period" | "delay" = "ready";
+const pendingMonthly: Array<() => void> = [];
 let receiptOverride: string | undefined;
 const pendingAuth: Array<() => void> = [];
 const currency = query.get("currency") === "NGN" ? "NGN" : "USD";
@@ -237,7 +238,7 @@ window.fetch = Object.assign(
       const now = new Date();
       const month =
         now.getUTCMonth() - (monthlyStatus === "wrong-period" ? 1 : 0);
-      return Response.json({
+      const receipt = {
         userId: quoteAccount,
         start: new Date(Date.UTC(now.getUTCFullYear(), month, 1)).toISOString(),
         end: new Date(
@@ -245,7 +246,14 @@ window.fetch = Object.assign(
         ).toISOString(),
         modelDebitCents: 123,
         sandboxDebitCents: 24,
-      });
+      };
+      if (monthlyStatus === "delay") {
+        monthlyStatus = "ready";
+        return new Promise<Response>((resolve) =>
+          pendingMonthly.push(() => resolve(Response.json(receipt))),
+        );
+      }
+      return Response.json(receipt);
     }
     if (url.pathname === "/api/billing/me") {
       const elapsedReplacement = state === "elapsed" && expiredReceiptServed;
@@ -383,6 +391,10 @@ function RevalidationControl() {
       },
       fixtureSetMonthlyStatus: (next: typeof monthlyStatus) => {
         monthlyStatus = next;
+      },
+      fixtureMonthlyPending: () => pendingMonthly.length,
+      fixtureReleaseMonthly: () => {
+        for (const resolve of pendingMonthly.splice(0)) resolve();
       },
       fixtureRevalidateMonthly: async () => {
         const now = new Date();
