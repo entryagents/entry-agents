@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 
 interface IdleRoutePrefetchOptions {
   enabled?: boolean;
@@ -9,17 +10,29 @@ interface IdleRoutePrefetchOptions {
 }
 
 /**
- * Prefetches Next.js App Router routes during browser idle time so sidebar and
- * tab navigations open immediately without a cold RSC fetch pause.
+ * Prefetch route candidates only when the connection proves spare bandwidth.
+ * Idle and pointer/keyboard intent share one deduped path. Actual Link
+ * navigation never depends on speculative warming.
  */
 export function useIdleRoutePrefetch(
   hrefs: readonly string[],
   options: IdleRoutePrefetchOptions = {},
-): void {
+): (href: string) => void {
   const { enabled = true, delayMs = 150 } = options;
   const router = useRouter();
   const prefetchedRef = useRef(new Set<string>());
   const hrefsKey = hrefs.join("\0");
+  const prefetch = useCallback(
+    (href: string) => {
+      if (!enabled || prefetchedRef.current.has(href)) return;
+      // Read live network information at dispatch time. A skipped hint is
+      // not cached, so the same route can warm on later verified intent.
+      if (prefetchOnFastConnection(router, href)) {
+        prefetchedRef.current.add(href);
+      }
+    },
+    [enabled, router],
+  );
 
   useEffect(() => {
     if (!enabled || hrefs.length === 0) {
@@ -28,13 +41,7 @@ export function useIdleRoutePrefetch(
 
     const targets = hrefsKey.split("\0").filter(Boolean);
     const run = () => {
-      for (const href of targets) {
-        if (prefetchedRef.current.has(href)) {
-          continue;
-        }
-        prefetchedRef.current.add(href);
-        router.prefetch(href);
-      }
+      for (const href of targets) prefetch(href);
     };
 
     const idleWindow = window as Window & {
@@ -58,5 +65,7 @@ export function useIdleRoutePrefetch(
     return () => {
       window.clearTimeout(timer);
     };
-  }, [delayMs, enabled, hrefs.length, hrefsKey, router]);
+  }, [delayMs, enabled, hrefs.length, hrefsKey, prefetch]);
+
+  return prefetch;
 }
