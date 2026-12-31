@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const originalSecret = process.env.CRON_SECRET;
 const count = mock(async () => 5);
+const overdueCount = mock(async () => 7);
 const stuck = mock(async () => [{ id: "legacy-only" }]);
 const kick = mock((_sessionId: string, _prefix: string) => {});
 const reap = mock(async () => ({
@@ -27,6 +28,7 @@ mock.module("@/lib/sandbox/verified-cleanup-maintenance-schedule", () => ({
 }));
 mock.module("@/lib/db/sessions", () => ({
   getRetainedArchivedBoxdMachineCount: count,
+  getOverdueRetainedBoxdMachineCount: overdueCount,
   getStuckArchivedSessions: stuck,
 }));
 mock.module("@/lib/sandbox/archive-sandbox-kick", () => ({
@@ -60,6 +62,7 @@ describe("authenticated archived-reference reconciliation", () => {
     process.env.CRON_SECRET = "fixture-secret";
     for (const spy of [
       count,
+      overdueCount,
       stuck,
       kick,
       reap,
@@ -92,6 +95,8 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(response.status).toBe(200);
     const result = await response.json();
     expect(result.retainedArchivedBoxdMachineCount).toBe(5);
+    expect(result.overdueRetainedBoxdMachineCount).toBe(7);
+    expect(overdueCount).toHaveBeenCalledTimes(1);
     expect(result.stuckSessionsRekicked).toBe(1);
     expect(kick).toHaveBeenCalledTimes(1);
     expect(kick).toHaveBeenCalledWith("legacy-only", "[Cron reconciliation]");
@@ -121,6 +126,18 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(kick).toHaveBeenCalledTimes(1);
   });
 
+  test("overdue reference diagnostic failure is unknown and never re-kicks Boxd", async () => {
+    overdueCount.mockImplementationOnce(async () => {
+      throw new Error("DB unavailable");
+    });
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(result.overdueRetainedBoxdMachineCount).toBeNull();
+    expect(result.retainedArchivedBoxdMachineCount).toBe(5);
+    expect(kick).toHaveBeenCalledTimes(1);
+  });
+
   test("scheduler listing failure does not falsely report zero held", async () => {
     overdue.mockImplementationOnce(async () => {
       throw new Error("Unavailable");
@@ -138,6 +155,7 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(pruneAuto).not.toHaveBeenCalled();
     expect(pruneSnap).not.toHaveBeenCalled();
     expect(count).not.toHaveBeenCalled();
+    expect(overdueCount).not.toHaveBeenCalled();
     expect(stuck).not.toHaveBeenCalled();
     expect(kick).not.toHaveBeenCalled();
     expect(reap).not.toHaveBeenCalled();

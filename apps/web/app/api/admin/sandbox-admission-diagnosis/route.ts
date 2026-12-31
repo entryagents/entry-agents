@@ -1,6 +1,7 @@
 import { and, eq, ne, or, sql } from "drizzle-orm";
 import { inspectExistingBoxdMachine } from "@entry-agents/sandbox";
 import { db } from "@/lib/db/client";
+import { getOverdueRetainedBoxdMachineCount } from "@/lib/db/sessions";
 import { sandboxAdmissions, sessions } from "@/lib/db/schema";
 import { isUserAdmin } from "@/lib/db/users";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
@@ -67,10 +68,36 @@ export async function GET(req: Request) {
   if (limited) return limited;
   try {
     const original = await readReceipt(userId, sessionId);
-    if (!original) return response({ error: "Receipt not found." }, 404);
+    if (!original) {
+      // A terminal capacity refusal may already have released its waiting
+      // receipt. Resolve only an existing, exact owner/session pair before
+      // returning aggregate metadata; absent/mismatched ownership stays 404.
+      const [owned] = await db
+        .select({ sessionExists: sql<boolean>`true` })
+        .from(sessions)
+        .where(and(eq(sessions.userId, userId), eq(sessions.id, sessionId)))
+        .limit(1);
+      if (!owned) return response({ error: "Receipt not found." }, 404);
+      const overdueRetainedBoxdMachineCount =
+        await getOverdueRetainedBoxdMachineCount(userId).catch(() => null);
+      return response({
+        state: "no-receipt",
+        overdueRetainedBoxdMachineCount,
+      });
+    }
     const { receipt, session } = original;
-    if (receipt.status === "waiting")
-      return response({ state: "waiting", recoveryRequired: false });
+    if (receipt.status === "waiting") {
+      // Account-scoped observation to help support distinguish a queued
+      // request from retained overdue handles. No mutation, provider call,
+      // capacity adjustment, or conclusion that a machine is safe to stop.
+      const overdueRetainedBoxdMachineCount =
+        await getOverdueRetainedBoxdMachineCount(userId).catch(() => null);
+      return response({
+        state: "waiting",
+        recoveryRequired: false,
+        overdueRetainedBoxdMachineCount,
+      });
+    }
     const base = {
       state: receipt.status,
       recoveryRequired: true,

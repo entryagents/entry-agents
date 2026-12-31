@@ -538,6 +538,51 @@ export async function getRetainedArchivedBoxdMachineCount(): Promise<number> {
   return result?.count ?? 0;
 }
 
+/**
+ * Read-only diagnostic, never admission or cleanup authority. Counts distinct
+ * machine IDs having at least one overdue, apparently idle, unscheduled active
+ * session reference. An alias may still be busy; the count neither establishes
+ * provider existence nor implies that any handle is safe to clear.
+ * Use the explicit recorded deadline only, so unknown deadlines stay unknown.
+ */
+export async function getOverdueRetainedBoxdMachineCount(
+  userId?: string,
+  now = new Date(),
+): Promise<number> {
+  const [result] = await db
+    .select({
+      count: sql<number>`COUNT(DISTINCT ${sessions.sandboxState}->>'machineId')::int`,
+    })
+    .from(sessions)
+    .where(
+      and(
+        userId === undefined ? undefined : eq(sessions.userId, userId),
+        eq(sessions.lifecycleState, "active"),
+        ne(sessions.status, "archived"),
+        sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+        sql`jsonb_typeof(${sessions.sandboxState}->'machineId') = 'string'`,
+        sql`NULLIF(btrim(${sessions.sandboxState}->>'machineId'), '') IS NOT NULL`,
+        sql`${sessions.hibernateAfter} <= ${now.toISOString()}`,
+        isNull(sessions.lifecycleRunId),
+        isNull(sessions.activeSandboxCommand),
+        isNull(sessions.sandboxProvisioningRunId),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${chats}
+          WHERE ${chats.sessionId} = ${sessions.id}
+          AND (
+            ${chats.activeStreamId} IS NOT NULL
+            OR ${chats.status} IN ('queued', 'running', 'sleeping', 'resuming')
+          )
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${sandboxAdmissions}
+          WHERE ${sandboxAdmissions.sessionId} = ${sessions.id}
+        )`,
+      ),
+    );
+  return result?.count ?? 0;
+}
+
 export async function getArchivedSessionCountByUserId(
   userId: string,
   options?: Pick<GetSessionsWithUnreadByUserIdOptions, "excludeDesktop">,
