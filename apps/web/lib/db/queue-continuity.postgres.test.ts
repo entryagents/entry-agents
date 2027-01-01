@@ -171,6 +171,67 @@ test.skipIf(!testPort)(
             })
           ).dequeued?.message.id,
         ).toBe("legacy-drain-id");
+        // Legacy drain must not discard a queued command if an existing same-ID
+        // row contains a different actual body. Prior code consumed the head
+        // and launched against the previously stored text.
+        const exactDrain = {
+          sessionId: "fixture-session",
+          userId: "fixture-user",
+          kind: "interactive" as const,
+        };
+        const queueItem = {
+          id: "queue-body-id",
+          text: "Build the new fixture",
+          payload: { text: "Build the new fixture" },
+          modelId: "model-a",
+          reasoningEffort: "low",
+          createdAt: "2026-01-01T00:00:00Z",
+        };
+        const setExactQueue = async (entry: typeof queueItem) =>
+          observer`update chats set queued_prompts=${observer.json([entry])} where id='legacy-drain'`;
+        const exactQueue = async () =>
+          (
+            await observer`select queued_prompts from chats where id='legacy-drain'`
+          )[0]?.queued_prompts;
+        const exactSaved = async () =>
+          (
+            await observer`select parts,metadata from chat_messages where id='queue-body-id'`
+          )[0];
+        await setExactQueue(queueItem);
+        await observer`insert into chat_messages (id,chat_id,role,parts) values ('queue-body-id','legacy-drain','user',${observer.json([{ type: "text", text: "Old /plan fixture" }])})`;
+        const oldBody = await exactSaved();
+        await expect(dequeue("legacy-drain", exactDrain)).rejects.toThrow(
+          "Queued user message ID/body conflict",
+        );
+        expect(await exactQueue()).toEqual([queueItem]);
+        expect(await exactSaved()).toEqual(oldBody);
+        await observer`delete from chat_messages where id='queue-body-id'`;
+        expect(
+          (await dequeue("legacy-drain", exactDrain)).dequeued?.message.id,
+        ).toBe(queueItem.id);
+        expect(await exactQueue()).toBeNull();
+        const currentBody = await exactSaved();
+        expect(currentBody?.metadata?.queuedUserBodyV1).toMatch(
+          /^[0-9a-f]{64}$/,
+        );
+        await setExactQueue({ ...queueItem, modelId: "model-b" });
+        await expect(dequeue("legacy-drain", exactDrain)).rejects.toThrow(
+          "Queued user message ID/body conflict",
+        );
+        expect(await exactQueue()).toEqual([
+          { ...queueItem, modelId: "model-b" },
+        ]);
+        expect(await exactSaved()).toEqual(currentBody);
+        await setExactQueue({ ...queueItem, reasoningEffort: "high" });
+        await expect(dequeue("legacy-drain", exactDrain)).rejects.toThrow(
+          "Queued user message ID/body conflict",
+        );
+        await setExactQueue(queueItem);
+        expect(
+          (await dequeue("legacy-drain", exactDrain)).dequeued?.message.id,
+        ).toBe(queueItem.id);
+        expect(await exactQueue()).toBeNull();
+        expect(await exactSaved()).toEqual(currentBody);
       } finally {
         if (savedFlag !== undefined)
           process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = savedFlag;

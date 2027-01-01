@@ -83,7 +83,9 @@ export function userIngressBodyMetadata(body: UserIngressBody) {
 export function existingUserIngressBodyMatches(
   row: { id: string; role: string; parts: unknown; metadata?: unknown },
   body: UserIngressBody,
+  receipt?: Readonly<{ key: string; digest: string }>,
 ): boolean {
+  const expected = receipt ?? { key: receiptKey, digest: body.digest };
   if (
     row.id !== body.id ||
     row.role !== "user" ||
@@ -110,9 +112,11 @@ export function existingUserIngressBodyMatches(
       metadata &&
       typeof metadata === "object" &&
       !Array.isArray(metadata) &&
-      Object.hasOwn(metadata, receiptKey)
+      Object.hasOwn(metadata, expected.key)
     ) {
-      return (metadata as Record<string, unknown>)[receiptKey] === body.digest;
+      return (
+        (metadata as Record<string, unknown>)[expected.key] === expected.digest
+      );
     }
     // Legacy rows have no authoritative raw-body receipt. They may confirm
     // exact retained parts only, never a lossy placeholder equivalence.

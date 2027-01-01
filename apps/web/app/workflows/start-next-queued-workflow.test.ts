@@ -84,6 +84,10 @@ mock.module("@/lib/db/client", () => ({
                     },
                   ];
                 }
+                if ("id" in fields) {
+                  expect(lock).toBe("share");
+                  return [{ id: sessionRecord.id }];
+                }
                 expect(lock).toBe("update");
                 return [
                   {
@@ -115,8 +119,11 @@ mock.module("@/lib/db/client", () => ({
         }),
         update: () => ({
           set: (patch: { queuedPrompts: QueuedItem[] | null }) => ({
-            where: async () => {
+            where: () => {
               queuedPrompts = patch.queuedPrompts;
+              return Object.assign(Promise.resolve(), {
+                returning: async () => [{ id: chatRow?.id }],
+              });
             },
           }),
         }),
