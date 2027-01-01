@@ -1446,6 +1446,7 @@ export function normalizeStoredChatMessage(row: {
 type QueuedPromptAdmission = {
   dequeued: DequeuedUserPrompt | null;
   blockedReason?: string;
+  stagedMaterializationReceipt?: import("@/lib/db/queued-materialization-v2").QueueMaterializationReceiptV2;
 };
 
 /** Admission, exact user-message persistence and queue consumption commit
@@ -1458,8 +1459,11 @@ export async function dequeueQueuedPromptWithAdmission(
     userId: string;
     kind: string;
     allowFromCancelled?: boolean;
+    /** Explicit staged source/fixture only, never supplied by runtime callers. */
+    stagedMaterializationV2?: import("@/lib/db/queued-materialization-v2").StagedQueueMaterializationV2;
   },
 ): Promise<QueuedPromptAdmission> {
+  const stagedV2 = expected?.stagedMaterializationV2;
   let verifyingBilling = false;
   const unavailable =
     "Plan verification is temporarily unavailable. Try again shortly.";
@@ -1500,6 +1504,18 @@ export async function dequeueQueuedPromptWithAdmission(
               .limit(1)
           )[0];
       if (!candidate) return { dequeued: null };
+      if (stagedV2) {
+        if (candidate.kind !== "interactive")
+          throw new Error("Queue materialization V2 is not eligible");
+        // Match the existing ingress foundation: owner SHARE, session SHARE,
+        // chat UPDATE before reading the exact enrollment/attempt state.
+        const [owner] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, candidate.ownerId))
+          .for("share");
+        if (!owner) throw new Error("Queue materialization V2 is not eligible");
+      }
       const feature = managedFeatureForSessionKind(candidate.kind);
       if (feature) {
         verifyingBilling = true;
@@ -1589,6 +1605,8 @@ export async function dequeueQueuedPromptWithAdmission(
       ) {
         return { dequeued: null };
       }
+      if (stagedV2 && !["idle", "completed", "failed"].includes(row.status))
+        throw new Error("Queue materialization V2 is not eligible");
       const rawQueue = row.queuedPrompts;
       if (!Array.isArray(rawQueue) || rawQueue.length === 0)
         return { dequeued: null };
@@ -1673,6 +1691,28 @@ export async function dequeueQueuedPromptWithAdmission(
         queuedReasoningEffort,
       );
 
+      const v2 = stagedV2
+        ? await import("@/lib/db/queued-materialization-v2")
+        : undefined;
+      const v2Scope = stagedV2
+        ? {
+            chatId,
+            userId: candidate.ownerId,
+            sessionId: candidate.sessionId,
+            ownershipEpoch: stagedV2.ownershipEpoch,
+          }
+        : undefined;
+      const commitV2 =
+        v2 && v2Scope && stagedV2
+          ? await v2.reserveQueueMaterializationV2(
+              tx,
+              v2Scope,
+              stagedV2,
+              prepared,
+              rest.length,
+            )
+          : undefined;
+
       // The queued item is not consumed until its exact user-message row
       // is durable. Both writes commit (or roll back) in this transaction.
       const [inserted] = await tx
@@ -1687,6 +1727,8 @@ export async function dequeueQueuedPromptWithAdmission(
         .onConflictDoNothing({ target: chatMessages.id })
         .returning({ id: chatMessages.id });
       if (!inserted) {
+        if (stagedV2)
+          throw new Error("Queue materialization V2 requires first insertion");
         const [existing] = await tx
           .select({
             id: chatMessages.id,
@@ -1720,7 +1762,10 @@ export async function dequeueQueuedPromptWithAdmission(
       // materialization. A skipped UPDATE must roll back the saved row too.
       const [updated] = await removeHead.returning({ id: chats.id });
       if (!updated) throw new Error("Queued prompt removal was not applied");
+      const stagedMaterializationReceipt =
+        commitV2 && inserted ? await commitV2() : undefined;
       if (
+        !stagedV2 &&
         inserted &&
         shadowScope &&
         journal &&
@@ -1739,6 +1784,9 @@ export async function dequeueQueuedPromptWithAdmission(
       }
 
       return {
+        ...(stagedMaterializationReceipt
+          ? { stagedMaterializationReceipt }
+          : {}),
         dequeued: withoutUndefined({
           message: userMessage,
           rawItem: first,
