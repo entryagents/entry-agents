@@ -622,6 +622,8 @@ const STEP_BUDGET_NOTICE =
   "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
 const REPEATED_MODEL_INTERRUPT_NOTICE =
   "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.";
+const UNVERIFIED_USAGE_NOTICE =
+  "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound.";
 
 /** Display-only policy. Only a structured server signal can recommend
  * account changes; provider failures and ordinary assistant prose cannot. */
@@ -779,6 +781,20 @@ export function resolveTurnStopNotice(
       text: "Step limit reached",
       detail: "Progress saved. Send a follow-up to continue.",
     });
+  }
+  // This is a terminal accounting uncertainty, not proof of an exhausted
+  // balance or a failed provider request that can be safely replayed.
+  // Keep it visible to assistive technology and preserve all saved work.
+  if (
+    metadata?.usageCostUnverified === true &&
+    errorText === UNVERIFIED_USAGE_NOTICE
+  ) {
+    return {
+      text: "Usage cost unverified",
+      detail: "Progress saved. Any recorded cost is a lower bound.",
+      isHardError: true,
+      ...(syntheticPartIndex !== undefined ? { syntheticPartIndex } : {}),
+    };
   }
   if (errorText === REPEATED_MODEL_INTERRUPT_NOTICE) {
     return {

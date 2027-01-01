@@ -1510,6 +1510,23 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
     await bodyContains(page, "Step limit reached");
     await bodyContains(page, "Model request interrupted");
     await bodyContains(page, "Send a follow-up or switch models.");
+    await bodyContains(page, "Existing model progress is preserved.");
+    await bodyContains(page, "Usage cost unverified");
+    await bodyContains(page, "Any recorded cost is a lower bound.");
+    const usageNotice = await page.evaluate(
+      `(()=>{const node=document.querySelector('[data-find-msg-id="fixture-usage-uncertain"] [data-chat-notice]');if(!node)return null;return {role:node.getAttribute('role'),actions:node.querySelectorAll('button,a').length,title:node.querySelector('.font-medium.text-foreground')?.textContent,detail:node.innerText}})()`,
+    );
+    assert.equal(usageNotice?.role, "alert");
+    assert.equal(usageNotice?.actions, 0);
+    assert.equal(usageNotice?.title, "Usage cost unverified");
+    assert.ok(
+      usageNotice?.detail.includes("Any recorded cost is a lower bound."),
+    );
+    assert.ok(
+      !usageNotice?.detail.includes(
+        "complete usage cost could not be verified",
+      ),
+    );
     const rendered = await text();
     equal(rendered.split("Step limit reached").length - 1, 2);
     equal(rendered.split("Model request interrupted").length - 1, 2);
@@ -1531,7 +1548,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       await page.evaluate(
         "document.querySelectorAll('#fixture-transcript [data-chat-notice]').length",
       ),
-      4,
+      5,
     );
     assert.equal(
       await page.evaluate(
