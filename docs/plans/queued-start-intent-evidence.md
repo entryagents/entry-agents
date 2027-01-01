@@ -1,0 +1,104 @@
+# Queue-start intent: remaining authority boundary
+
+This is an evidence checkpoint, not a release controller or dispatcher.
+Entry's direct-ingress foundation has an owner/session/chat scope, database
+ownership epoch, revision CAS, unique open-attempt and reservation/run
+constraints. It intentionally excludes queued origins. Do not weaken that
+exclusion, add an unrelated queue-start table, or claim that a queue event
+read creates authority to launch a Workflow run.
+
+## What the existing data can (and cannot) establish
+
+The queue shadow journal's `queue_prompt_accepted` event hashes the accepted
+command payload and model parameters. It is an admission replay receipt,
+not the final editable queue head. A legitimate queue edit changes the
+payload under the same logical message ID. The subsequent
+`queued_prompt_materialized` V1 event hashes only version, kind, message ID
+and queue-after-count. It intentionally retains its first sequence/hash on
+same-ID reconstruction after a user-row deletion. It is a first historical
+materialization fact, not an immutable current-body or dispatch receipt.
+
+The exact body acknowledgement merged in #804 stores a queue-specific digest in
+the materialized message metadata. That protects scoped same-ID body retries
+while the row exists. Its digest is **not** bound to an immutable first
+materialization generation: the row may be deleted and recreated, and its
+new digest may now accompany the old V1 event. No composition of those two
+fields can retrospectively establish the original body or release.
+
+The disposable PostgreSQL fixture records the original admission and actual
+first materialization, synthesizes a legacy restored queue and deleted
+transcript row, uses the real queue-edit helper, and materializes a different
+`/plan` body. The actual V1 events remain identical even though the
+current message's queue-specific body receipt changes. The original admission
+replay still returns its same historical receipt, and a different same-ID
+admission is refused. The real direct-ingress ledger rejects the queue-origin
+message before and after both materializations, without increasing its
+revision or inserting an attempt. The fixture does not claim that every
+production route permits the exact synthesized ordering.
+
+The separate retained-release fixture demonstrates that an SDK start can
+throw after actual queue commit, while the run record and correct-release
+delivery exist. Neither a thrown start nor absence from a single read proves
+no durable run or queue delivery. The existing unverified-dispatch state
+retains its reservation and does not authorize retry. It must not be bypassed
+by a second start authority.
+
+## Required staged shape before a queued producer can be wired
+
+1. Evolve the existing journal/attempt admission boundary to record a **new
+   explicitly versioned, immutable queue materialization generation**. Bind
+   exact owner/session/chat/ownership epoch, logical message and queue
+   mutation identity, canonical body/model/reasoning digest, and committed
+   first materialization sequence. Allocate a monotonically increasing
+   materialization generation under the existing journal/chat lock, within
+   the owner epoch; persist that generation and digest in the immutable
+   journal itself. A committed generation is never recycled for a deleted
+   or rebuilt row; an owner epoch change invalidates the old binding. A
+   commit-acknowledgement loss is lookup/reconciliation only. A legacy V1
+   event cannot be upgraded merely by hashing today's row. Define explicit
+   user action or quarantine for ambiguous old rows.
+2. Extend the same existing single-open-attempt authority with an explicit
+   queued-origin discriminator and immutable materialization reference.
+   Atomically under owner/session/chat authority: confirm queue head and
+   body, materialize exact user row, remove head, reserve origin and attempt
+   generation, acknowledge commit. Resolve conflicting direct/queued
+   admission under the same locks. Legacy direct attempts must not be
+   retrospectively reclassified. No release selector comes from request
+   metadata or mutable row attributes.
+3. The trusted controller must supply the independently verified **current
+   serving** release and held admission generation for a new queue-origin
+   turn. Only a genuine continuation uses the predecessor's retained
+   release. Do not derive the current release from the predecessor process,
+   a SHA assertion, a mutable Workflow attribute, or `deploymentId: latest`.
+4. Reserve at most one dispatch ordinal before any external SDK effect.
+   Preserve the attempt if commit acknowledgement, start acknowledgement,
+   or exact run ownership is uncertain. Resolve by the retained authority
+   and exact World observation; a positive run release alone does not prove
+   the owner/body. No automatic queue restoration or second dispatch after
+   the external boundary. Subsequent user cancellation requests may close
+   admission but cannot erase an ambiguous reservation. Recovery that relies
+   on retained Hooks needs independently attested retention/capability and
+   real fencing.
+5. Do not activate until previous producers and workers are fenced,
+   independent reviews and migration/replay/crash/rollback tests pass, and
+   current and retained release workers have an authoritative, durable
+   controller binding. A source/test patch is not deployment evidence.
+
+These fields and authorities are not present together in the current
+repository. Consequently this checkpoint introduces no start-intent ledger,
+no additional write authority, migration, runtime routing, or activation
+switch. It is unsafe to ship one that fabricates the missing bindings.
+
+## Reproduce
+
+Use the existing disposable-local PostgreSQL fixture convention:
+
+```sh
+QUEUE_CONTINUITY_TEST_PORT=<local-fixture-port> bun test \
+  apps/web/lib/db/queued-start-intent-evidence.postgres.test.ts
+```
+
+The fixture derives its own test DB, creates synthetic messages and queue
+records, invokes the real application queue and ingress database paths, and
+drops only that database. It never launches a Workflow, model, sandbox, or
+external service.
