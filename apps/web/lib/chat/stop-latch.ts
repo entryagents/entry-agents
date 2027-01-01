@@ -1,5 +1,66 @@
 const STORAGE_KEY = "entry:user-stopped-chats";
 const stoppedChatsInMemory = new Set<string>();
+// A remote cancellation is not proof of an explicit local Stop. Keep this
+// passive-only observation separate and never persist it as user intent.
+const remotelyCancelledChats = new Set<string>();
+const explicitActionEpochs = new Map<string, number>();
+const pendingExplicitSends = new Map<string, number>();
+
+export function hasPendingExplicitChatSend(chatId: string): boolean {
+  return pendingExplicitSends.has(chatId);
+}
+
+/** Only a dedicated explicit UI send entry may allocate a one-shot intent.
+ * The generic SDK send/resume functions never obtain or consume one. */
+export function beginExplicitChatSend(chatId: string): number {
+  clearChatStoppedByUser(chatId);
+  const intent = getChatExplicitActionEpoch(chatId);
+  pendingExplicitSends.set(chatId, intent);
+  return intent;
+}
+
+export function consumeExplicitChatSend(
+  chatId: string,
+  intent: number,
+): boolean {
+  if (
+    pendingExplicitSends.get(chatId) !== intent ||
+    getChatExplicitActionEpoch(chatId) !== intent ||
+    isChatStoppedByUser(chatId)
+  )
+    return false;
+  pendingExplicitSends.delete(chatId);
+  return true;
+}
+
+export function discardExplicitChatSend(chatId: string, intent: number): void {
+  if (pendingExplicitSends.get(chatId) === intent)
+    pendingExplicitSends.delete(chatId);
+}
+
+export function getChatExplicitActionEpoch(chatId: string): number {
+  return explicitActionEpochs.get(chatId) ?? 0;
+}
+
+export function markRemoteChatCancellation(chatId: string): boolean {
+  if (!chatId || hasPendingExplicitChatSend(chatId)) return false;
+  remotelyCancelledChats.add(chatId);
+  return true;
+}
+
+export function hasRemoteChatCancellation(chatId: string): boolean {
+  return remotelyCancelledChats.has(chatId);
+}
+
+/** No automatic reader attachment or SDK continuation after either stop
+ * observation. Only the existing explicit user action clears these guards. */
+export function isChatAutoRecoveryBlocked(chatId: string): boolean {
+  return (
+    isChatStoppedByUser(chatId) ||
+    hasRemoteChatCancellation(chatId) ||
+    hasPendingExplicitChatSend(chatId)
+  );
+}
 
 function readStorage(): Set<string> {
   if (typeof window === "undefined") {
@@ -47,6 +108,8 @@ function writeStorage(chatIds: Set<string>): void {
  */
 export function markChatStoppedByUser(chatId: string): void {
   if (!chatId) return;
+  pendingExplicitSends.delete(chatId);
+  explicitActionEpochs.set(chatId, getChatExplicitActionEpoch(chatId) + 1);
   const set = readStorage();
   set.add(chatId);
   writeStorage(set);
@@ -58,6 +121,9 @@ export function markChatStoppedByUser(chatId: string): void {
  */
 export function clearChatStoppedByUser(chatId: string): void {
   if (!chatId) return;
+  remotelyCancelledChats.delete(chatId);
+  pendingExplicitSends.delete(chatId);
+  explicitActionEpochs.set(chatId, getChatExplicitActionEpoch(chatId) + 1);
   const set = readStorage();
   if (set.delete(chatId)) {
     writeStorage(set);

@@ -27,6 +27,7 @@ import {
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
 import { shouldClearWorkspaceRecoveryNotice } from "@/lib/sandbox/workspace-notice-receipt";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
+import { getChatExplicitActionEpoch } from "@/lib/chat/stop-latch";
 import {
   matchesTerminalSnapshotExpectation,
   type TerminalSnapshotExpectation,
@@ -741,6 +742,7 @@ export function SessionChatContent({
   );
   const {
     chat,
+    sendExplicitMessage,
     contextLimit,
     stopChatStream,
     stopLocalChatStream,
@@ -1408,9 +1410,11 @@ export function SessionChatContent({
       )
         return false;
       const observedRun = snapshotRunGetterRef.current();
+      const observedActionEpoch = getChatExplicitActionEpoch(chatInfo.id);
       const isCurrent = () =>
         snapshotScopeRef.current === scope &&
         snapshotRunGetterRef.current() === observedRun &&
+        getChatExplicitActionEpoch(chatInfo.id) === observedActionEpoch &&
         !shouldSkipServerSnapshotOverwriteRef.current;
       const response = await fetch(
         `/api/sessions/${session.id}/chats/${chatInfo.id}`,
@@ -1889,8 +1893,6 @@ export function SessionChatContent({
 
   const sendMessageWithPendingState = useCallback(
     async (message: Parameters<typeof sendMessage>[0]) => {
-      const { clearChatStoppedByUser } = await import("@/lib/chat/stop-latch");
-      clearChatStoppedByUser(chatInfo.id);
       setHasPendingResponse(true);
       setUserStopped(false);
       lastSendTimestampRef.current = Date.now();
@@ -1902,7 +1904,7 @@ export function SessionChatContent({
       });
 
       try {
-        await sendMessage(message);
+        await sendExplicitMessage(message);
       } catch (error) {
         setHasPendingResponse(false);
         void setChatStreaming(chatInfo.id, false);
@@ -1936,7 +1938,13 @@ export function SessionChatContent({
         throw error;
       }
     },
-    [chatInfo.id, scrollToBottom, sendMessage, setChatStreaming, setMessages],
+    [
+      chatInfo.id,
+      scrollToBottom,
+      sendExplicitMessage,
+      setChatStreaming,
+      setMessages,
+    ],
   );
 
   const [reviewFixSelection, setReviewFixSelection] =

@@ -64,7 +64,7 @@ export function getEffectiveAssistantCheckpointRevision(
 }
 
 export type TerminalSnapshotExpectation = {
-  status: "completed" | "failed";
+  status: "completed" | "failed" | "cancelled";
   minimumRevision?: number;
   activeStreamId?: string | null;
   lastSettledStreamId?: string | null;
@@ -76,7 +76,9 @@ export function getTerminalSnapshotExpectation(
   if (
     !chat ||
     chat.isStreaming ||
-    (chat.status !== "completed" && chat.status !== "failed")
+    (chat.status !== "completed" &&
+      chat.status !== "failed" &&
+      chat.status !== "cancelled")
   )
     return undefined;
   const revision = chat.assistantCheckpointRevision;
