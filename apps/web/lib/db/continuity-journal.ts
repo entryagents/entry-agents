@@ -25,6 +25,25 @@ export function isBoundedContinuityId(value: string): boolean {
   return !!value && Buffer.byteLength(value) <= 256 && !value.includes("\0");
 }
 
+/** Caller MUST own the chat row lock in this transaction. The generation
+ * is committed with its journal event; a rolled-back allocation is not a
+ * materialization receipt. */
+export async function allocateContinuitySequence(
+  tx: ContinuityJournalTx,
+  chatId: string,
+): Promise<bigint> {
+  const [head] = await tx
+    .insert(chatContinuityHeads)
+    .values({ chatId, lastSequence: sql<bigint>`1` })
+    .onConflictDoUpdate({
+      target: chatContinuityHeads.chatId,
+      set: { lastSequence: sql`${chatContinuityHeads.lastSequence} + 1` },
+    })
+    .returning({ sequence: chatContinuityHeads.lastSequence });
+  if (!head) throw new Error("Chat continuity journal head was not allocated");
+  return head.sequence;
+}
+
 /** Caller MUST own the chat row lock in this same transaction, and must have
  * already applied the factual domain mutation. All producers share this
  * allocator: one per-chat order, no global sequence or replay allocation. */
@@ -35,19 +54,9 @@ export async function appendContinuityEvent(
     "sequence" | "createdAt"
   >,
 ): Promise<string> {
-  const [head] = await tx
-    .insert(chatContinuityHeads)
-    .values({ chatId: event.chatId, lastSequence: sql<bigint>`1` })
-    .onConflictDoUpdate({
-      target: chatContinuityHeads.chatId,
-      set: { lastSequence: sql`${chatContinuityHeads.lastSequence} + 1` },
-    })
-    .returning({ sequence: chatContinuityHeads.lastSequence });
-  if (!head) throw new Error("Chat continuity journal head was not allocated");
-  await tx
-    .insert(chatContinuityEvents)
-    .values({ ...event, sequence: head.sequence });
-  return head.sequence.toString();
+  const sequence = await allocateContinuitySequence(tx, event.chatId);
+  await tx.insert(chatContinuityEvents).values({ ...event, sequence });
+  return sequence.toString();
 }
 
 /** Discover the configured tenant for an internal workflow; lock only the

@@ -102,3 +102,62 @@ The fixture derives its own test DB, creates synthetic messages and queue
 records, invokes the real application queue and ingress database paths, and
 drops only that database. It never launches a Workflow, model, sandbox, or
 external service.
+
+## Staged V2 receipt, without a start producer
+
+The additive 0119 migration allows event version 2 only for the existing
+`queued_prompt_materialized` kind. The existing unique
+(chat, kind, command/message ID) index covers both V1 and V2; historical V1
+facts cannot be upgraded or coexist as another V2 generation. The exact event
+payload hash binds owner, current owned session, chat, enrolled ownership
+epoch, message ID, canonical queue body/model/reasoning digest, queue-after
+count and the existing journal's committed per-chat sequence. Only this
+committed sequence is a generation. An allocation rolled back before its
+event commits is not evidence and may be allocated again.
+
+A minimal adjunct lifetime-binding relation links the exact message row and
+journal generation by foreign keys. The message FK cascades on deletion,
+but the first journal event remains; even an identical reinserted message
+and copied metadata cannot reacquire that generation. This relation is
+receipt evidence only, not a new start or admission authority. The staged
+lookup also verifies the actual row body against the server-owned witness,
+exact current enrollment scope, event kind/version/sequence and binding.
+A message row from another chat, archived/read-only/changed ownership,
+changed body/model/reasoning, missing binding or unavailable read is not
+authority. No retrospective receipt is generated. Arbitrary privileged DB
+modification is outside this application contract.
+
+An explicitly supplied internal staged option in the existing dequeue
+transaction (no runtime caller or environment activation switch) adds the
+V2 preflight. It requires exact scope, enrollment epoch/revision and
+selected head ID, an interactive inactive chat, existing queue acceptance,
+no conflicting/open attempt, and no prior V1/V2 materialization event.
+Under owner SHARE, session SHARE and chat UPDATE, it reserves only a local
+receipt callback bound to that transaction and exact canonical preparation.
+The callback executes only after an acknowledged first user INSERT and
+head removal, atomically allocating the journal generation, writing its V2
+event and binding the exact row lifetime. If an insert, journal or binding
+is suppressed or fails, the entire transaction rolls back; the lookup
+operation is read-only. Lost commit acknowledgement leaves the committed
+receipt recoverable by exact lookup; no replay mutation.
+
+Existing ordinary queue materialization and shadow V1 producers do not
+invoke this staged option. Runtime still lacks the release controller,
+queued-origin attempt producer and old-worker admission fence. A legacy
+writer may still attempt a later ordinary queue operation on the same
+message; this staged receipt is not a replacement for that fence and does
+not permit dispatch. Do not enable it merely because the fixture passes.
+
+Migration 0119 is one atomic DDL statement in both migration paths. It
+preserves all V1 event shapes, validates exact completed PostgreSQL 17
+catalog structure on replay, and fails closed on drift. Fresh and replay
+both take the message table's FK lock before the journal lock, fail fast
+with NOWAIT on known table locks and try the migration advisory lock without
+waiting. Incidental DDL/catalog waits are capped at one second (or an
+existing stricter timeout), with session settings restored and the entire
+migration rolled back if busy. A busy live writer is a retryable release
+blocker, not permission to continue partial DDL. Legacy chat message
+reads/column projections are unchanged; no payload content is duplicated
+in the journal, and only the staged path adds indexed receipt queries and
+one narrow row binding. No active producer or production migration has
+been enabled by this source work.

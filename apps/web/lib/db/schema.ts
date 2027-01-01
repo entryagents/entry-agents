@@ -574,13 +574,13 @@ export const chatContinuityEvents = pgTable(
     ),
     check(
       "chat_continuity_event_v1_shape",
-      sql`${table.version} = 1 and (
+      sql`(${table.version} = 1 and (
       (${table.kind} = 'queue_prompt_accepted' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} between 1 and 20 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)
       or
       (${table.kind} = 'assistant_terminal_settled' and ${table.queueAfterCount} is null and ${table.assistantMessageId} is not null and octet_length(${table.assistantMessageId}) between 1 and 256 and ${table.terminalStatus} is not null and ${table.terminalStatus} in ('completed', 'failed') and ${table.appliedCheckpointRevision} is not null and ${table.appliedCheckpointRevision} >= 0)
       or
       (${table.kind} = 'queued_prompt_materialized' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} >= 0 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)
-    )`,
+    )) or (${table.version} = 2 and ${table.kind} = 'queued_prompt_materialized' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} between 0 and 19 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)`,
     ),
     check(
       "chat_continuity_event_command_bound",
@@ -753,6 +753,35 @@ export const chatMessages = pgTable("chat_messages", {
   metadata: jsonb("metadata"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+// Staged queue V2 materialization lifetime binding. A journal event stays
+// immutable after user-row deletion; this binding disappears with the exact
+// row, so a later same-ID insertion cannot inherit its receipt. Not a start
+// attempt ledger or release authority.
+export const chatQueueMaterializationBindings = pgTable(
+  "chat_queue_materialization_bindings",
+  {
+    messageId: text("message_id")
+      .primaryKey()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    chatId: text("chat_id").notNull(),
+    sequence: bigint("sequence", { mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.chatId, table.sequence],
+      foreignColumns: [
+        chatContinuityEvents.chatId,
+        chatContinuityEvents.sequence,
+      ],
+      name: "chat_queue_materialization_event_fk",
+    }).onDelete("cascade"),
+    uniqueIndex("chat_queue_materialization_event_unique").on(
+      table.chatId,
+      table.sequence,
+    ),
+  ],
+);
 
 export const chatReads = pgTable(
   "chat_reads",
