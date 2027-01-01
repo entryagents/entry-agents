@@ -1,5 +1,4 @@
 import { normalizePlanId } from "@/lib/billing/plans";
-import { formatUsdCents } from "@/lib/format-usd";
 
 /** Account-specific, authoritative model credit values from /api/models.
  * The balance is shared across models, not a separate per-model allowance. */
@@ -22,6 +21,37 @@ export interface ModelCreditNotice {
   title: string;
   description: string;
   short: string;
+}
+
+/** The tariff is represented on the server as String(multiplier). Multiply
+ * that canonical decimal by integer cents before flooring so binary floating
+ * error cannot remove or add a displayed cent. This never changes a debit. */
+function floorModelPriceUsageCents(
+  credit: number,
+  multiplier: number,
+): number | null {
+  const [mantissa, exponent = "0"] = String(multiplier).split("e");
+  const [whole, fraction = ""] = mantissa.split(".");
+  const shift = Number(exponent) - fraction.length;
+  const numerator = BigInt(credit) * BigInt(whole + fraction);
+  // The web app targets ES2017; BigInt literals require ES2020.
+  // oxlint-disable-next-line unicorn/prefer-bigint-literals
+  const ten = BigInt(10);
+  const floored =
+    shift >= 0
+      ? numerator * ten ** BigInt(shift)
+      : numerator / ten ** BigInt(-shift);
+  return floored <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(floored) : null;
+}
+
+/** Keep the cent remainder separate from whole dollars. The quote accepts
+ * safe-integer cents, and division alone can round a very large amount up
+ * by a cent even after exact tariff arithmetic. Ordinary USD formatting
+ * remains identical (en-US grouping and exactly two fractional digits). */
+function formatNoticeCreditCents(cents: number): string {
+  const remainder = cents % 100;
+  const dollars = (cents - remainder) / 100;
+  return `$${dollars.toLocaleString("en-US")}.${String(remainder).padStart(2, "0")}`;
 }
 
 export function getModelCreditNotice(
@@ -71,17 +101,15 @@ export function getModelCreditNotice(
       short: "No model credit charged",
     };
   }
-  const modelWorth = credit * multiplier;
-  if (!Number.isSafeInteger(Math.floor(modelWorth)) || modelWorth < 0) {
-    return null;
-  }
+  const modelWorth = floorModelPriceUsageCents(credit, multiplier);
+  if (modelWorth === null) return null;
   // Round down to avoid advertising more usage than the remaining balance buys.
   // A verified zero is zero, not an unknown or a positive sub-cent amount.
   const worth =
-    modelWorth > 0 && modelWorth < 1
+    modelWorth === 0 && credit > 0
       ? "less than $0.01"
-      : formatUsdCents(Math.floor(modelWorth));
-  const face = formatUsdCents(credit);
+      : formatNoticeCreditCents(modelWorth);
+  const face = formatNoticeCreditCents(credit);
   const factor = `${multiplier}×`;
   const short = `Remaining ${face} credit → up to ${worth} model-price usage`;
   const debit = 1 / multiplier;

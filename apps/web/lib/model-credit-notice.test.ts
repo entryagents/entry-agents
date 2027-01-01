@@ -63,6 +63,75 @@ describe("authoritative model credit notices", () => {
     );
   });
 
+  test("uses the decimal tariff exactly while conservatively flooring real fractional cents", () => {
+    const cases = [
+      [50, 0.58, "$0.29"],
+      [100, 1.15, "$1.15"],
+      [100, 2.3, "$2.30"],
+      [320, 3, "$9.60"],
+      [320, 0.5, "$1.60"],
+      [51, 0.58, "$0.29"],
+      [100, Number("0.5799999999999999"), "$0.57"],
+      [100, Number("1.1499999999999997"), "$1.14"],
+      [3, 0.3333333333333333, "less than $0.01"],
+      [1, 0.05, "less than $0.01"],
+      [20, 0.05, "$0.01"],
+      [10, 20, "$2.00"],
+      [10000000, 1e-7, "$0.01"],
+      [1, 1e-7, "less than $0.01"],
+      [0, 1e-7, "$0.00"],
+    ] as const;
+    for (const [creditBalanceCents, multiplier, worth] of cases) {
+      const result = notice({
+        creditBalanceCents,
+        byModel: { astra: multiplier },
+      });
+      expect(result?.short).toEndWith(`up to ${worth} model-price usage`);
+    }
+    expect(
+      notice({
+        creditBalanceCents: Number.MAX_SAFE_INTEGER,
+        byModel: { astra: 20 },
+      }),
+    ).toBeNull();
+    expect(
+      notice({
+        creditBalanceCents: 1,
+        byModel: { astra: Number.MIN_VALUE },
+      }),
+    ).toBeNull();
+  });
+
+  test("prints exact integer cents throughout the accepted synthetic safe-integer range", () => {
+    // Actual account balances are bounded by the database integer type.
+    // Synthetic safe integers accepted by the notice must not display a
+    // rounded-up cent when dividing by 100 loses precision.
+    expect(
+      notice({
+        creditBalanceCents: Number.MAX_SAFE_INTEGER - 12,
+        byModel: { astra: 1 },
+      })?.short,
+    ).toBe(
+      "Remaining $90,071,992,547,409.79 credit → up to $90,071,992,547,409.79 model-price usage",
+    );
+    expect(
+      notice({
+        creditBalanceCents: 3002399751580329,
+        byModel: { astra: 3 },
+      })?.short,
+    ).toBe(
+      "Remaining $30,023,997,515,803.29 credit → up to $90,071,992,547,409.87 model-price usage",
+    );
+    expect(
+      notice({
+        creditBalanceCents: Number.MAX_SAFE_INTEGER,
+        byModel: { astra: 1 },
+      })?.short,
+    ).toBe(
+      "Remaining $90,071,992,547,409.91 credit → up to $90,071,992,547,409.91 model-price usage",
+    );
+  });
+
   test("no fabricated quote on absent, mismatched, standard, free or invalid values", () => {
     expect(notice({}, "astra", "different-account")).toBeNull();
     expect(notice({}, "unknown")).toBeNull();
