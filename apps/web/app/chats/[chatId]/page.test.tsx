@@ -14,6 +14,12 @@ const chat = {
   modelId: "fixture-model",
   title: "Fixture chat",
   updatedAt: new Date("2026-01-01T00:00:01Z"),
+  queuedPrompts: [
+    {
+      id: "queued",
+      payload: { parts: [{ type: "file", url: "A".repeat(128_000) }] },
+    },
+  ],
 };
 const dbMessages = [
   {
@@ -32,6 +38,7 @@ const dbMessages = [
 let catalogMode: "ready" | "pending" | "error" = "ready";
 let viewerId = user.id;
 let catalogCalls = 0;
+let chatReadOptions: Array<{ omitQueuedPrompts?: boolean } | undefined> = [];
 let finishCatalog: ((models: AvailableModel[]) => void) | undefined;
 const model = {
   id: chat.modelId,
@@ -60,7 +67,15 @@ mock.module("@/lib/session/get-server-session", () => ({
   }),
 }));
 mock.module("@/lib/db/sessions", () => ({
-  getChatById: async () => chat,
+  getChatById: async (
+    _id: string,
+    options?: { omitQueuedPrompts?: boolean },
+  ) => {
+    chatReadOptions.push(options);
+    if (!options?.omitQueuedPrompts) return chat;
+    const { queuedPrompts: _queuedPrompts, ...metadata } = chat;
+    return metadata;
+  },
   getChatMessages: async () => dbMessages,
   getChatsBySessionId: async () => [chat],
   getChatSummariesBySessionId: async () => [chat],
@@ -107,7 +122,7 @@ mock.module("@/app/sessions/[sessionId]/session-layout-shell", () => ({
 }));
 mock.module("./loading", () => ({ default: () => null }));
 
-const { default: ChatPage } = await import("./page");
+const { default: ChatPage, generateMetadata } = await import("./page");
 type RouteElement = ReactElement<{ children: ReactElement }>;
 const params = { params: Promise.resolve({ chatId: chat.id }) };
 async function renderRoute() {
@@ -131,10 +146,23 @@ beforeEach(() => {
   catalogMode = "ready";
   viewerId = user.id;
   catalogCalls = 0;
+  chatReadOptions = [];
   finishCatalog = undefined;
 });
 
 describe("existing chat first paint", () => {
+  test("metadata and initial page do not transfer separately hydrated queued payloads", async () => {
+    const metadata = await generateMetadata(params);
+    const route = await renderRoute();
+    expect(metadata.title).toBe(chat.title);
+    expect(chatReadOptions).toEqual([
+      { omitQueuedPrompts: true },
+      { omitQueuedPrompts: true },
+    ]);
+    expect(route.chat).not.toHaveProperty("queuedPrompts");
+    expect(route.chat).toMatchObject({ id: chat.id, modelId: chat.modelId });
+    expect(route.initialMessages).toHaveLength(2);
+  });
   test("warm catalog preserves the selected model and live context metadata", async () => {
     const route = await renderRoute();
     expect(route.chat.modelId).toBe(chat.modelId);

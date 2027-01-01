@@ -6,6 +6,11 @@ import { ArrowDownWideNarrow, Download, Search } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AdminPaymentTelemetry } from "@/lib/admin/payment-telemetry";
 import type { AdminSubscriptionOverview } from "@/lib/admin/subscriptions";
+import {
+  matchesSubscriberPlanFilter,
+  SUBSCRIBER_PLAN_FILTERS,
+  type SubscriberPlanFilter,
+} from "@/lib/admin/subscription-reporting";
 import type { AdminDeepAnalytics } from "@/lib/db/admin-deep-analytics";
 import { AdminEconomicsPanel } from "../components/admin-economics-panel";
 import { AdminGlobalLedgerTab } from "./global-ledger-tab";
@@ -40,13 +45,13 @@ export function AdminSubscriptionsTabs({
   paymentTelemetry: AdminPaymentTelemetry;
 }) {
   const [query, setQuery] = useState("");
-  const [planFilter, setPlanFilter] = useState<string>("all");
+  const [planFilter, setPlanFilter] = useState<SubscriberPlanFilter>("all");
   const [sortBy, setSortBy] = useState<SubscriberSortKey>("default");
 
   const filteredSubscribers = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = overview.subscribers.filter((sub) => {
-      if (planFilter !== "all" && sub.planId !== planFilter) return false;
+      if (!matchesSubscriberPlanFilter(sub.planId, planFilter)) return false;
       if (!q) return true;
       return (
         sub.username.toLowerCase().includes(q) ||
@@ -153,25 +158,20 @@ export function AdminSubscriptionsTabs({
                 />
               </div>
 
-              <div className="flex items-center gap-1 rounded-md border border-border/80 bg-muted/20 p-0.5 text-xs">
-                {(["all", "entry", "plus", "free"] as const).map((tier) => (
+              <div className="flex flex-wrap items-center gap-1 rounded-md border border-border/80 bg-muted/20 p-0.5 text-xs">
+                {SUBSCRIBER_PLAN_FILTERS.map(({ value, label }) => (
                   <button
-                    key={tier}
+                    key={value}
                     type="button"
-                    onClick={() => setPlanFilter(tier)}
+                    aria-pressed={planFilter === value}
+                    onClick={() => setPlanFilter(value)}
                     className={`rounded px-2 py-1 font-medium transition-colors duration-150 ${
-                      planFilter === tier
+                      planFilter === value
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {tier === "all"
-                      ? "All"
-                      : tier === "entry"
-                        ? "Builder"
-                        : tier === "plus"
-                          ? "Plus"
-                          : "Free"}
+                    {label}
                   </button>
                 ))}
               </div>
