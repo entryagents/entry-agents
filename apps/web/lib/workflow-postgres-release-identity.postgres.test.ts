@@ -41,6 +41,9 @@ test.skipIf(raw === undefined)(
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("pass 1");
     expect(result.stdout).toContain("Synthetic worker delivery counts");
+    expect(result.stdout).toContain(
+      "Exact release continuation/current and committed unknown-start evidence",
+    );
   },
   40_000,
 );
