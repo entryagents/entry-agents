@@ -1240,9 +1240,15 @@ test.each(["base-late", "base-missing"] as const)(
 test("newest deferred head alone launches after prior terminal, rechecks permission", async () => {
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
   currentHead = "b".repeat(40);
-  await event({ head: currentHead });
+  expect(await (await event({ head: currentHead })).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { alreadyRunning: 1, notTriggered: 0, startUnconfirmed: 0 },
+  });
   currentHead = "c".repeat(40);
-  await event({ head: currentHead });
+  expect(await (await event({ head: currentHead })).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { alreadyRunning: 1, notTriggered: 0, startUnconfirmed: 0 },
+  });
   expect(startCount).toBe(1);
   run = { ...run, status: "completed" };
   permitted = false;
@@ -1497,6 +1503,27 @@ test("stale explicitly cancelled staged review is discarded, never restarted", a
   expect(await reconcileDeferredAutomaticReviews()).toBe(0);
   expect(intents.get(sha)?.state).toBe("discarded");
   expect(startCount).toBe(0);
+});
+
+test("automatic launch acknowledgement loss reports unconfirmed on replay without starting again", async () => {
+  startShouldThrow = true;
+  const initial = await event();
+  expect(initial.status).toBe(200);
+  expect(await initial.json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { startUnconfirmed: 1, notTriggered: 0, alreadyRunning: 0 },
+  });
+  expect(intents.get(sha)?.state).toBe("starting");
+  expect(startCount).toBe(1);
+  startShouldThrow = false;
+  const repeated = await event();
+  expect(repeated.status).toBe(200);
+  expect(await repeated.json()).toMatchObject({
+    reviewsTriggered: 0,
+    reviewOutcomes: { startUnconfirmed: 1, notTriggered: 0, alreadyRunning: 0 },
+  });
+  expect(intents.get(sha)?.state).toBe("starting");
+  expect(startCount).toBe(1);
 });
 
 test("stale starting receipt remains ambiguous and cannot be requeued", async () => {
