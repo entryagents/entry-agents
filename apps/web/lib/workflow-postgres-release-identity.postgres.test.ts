@@ -42,6 +42,9 @@ test.skipIf(raw === undefined)(
     expect(result.stdout).toContain("pass 1");
     expect(result.stdout).toContain("Synthetic worker delivery counts");
     expect(result.stdout).toContain(
+      "Both valid releases; default and latest queue alias still target retained producer",
+    );
+    expect(result.stdout).toContain(
       "Exact release continuation/current and committed unknown-start evidence",
     );
   },
