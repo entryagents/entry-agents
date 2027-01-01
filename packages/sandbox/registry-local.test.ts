@@ -64,6 +64,7 @@ describe("local provider discoverability", () => {
       killCommand: true,
       publicPorts: false,
       credentialBrokering: false,
+      scopedGuestExecution: false,
       timeoutExtension: false,
       workspaceMigration: false,
       maxTimeoutMs: null,

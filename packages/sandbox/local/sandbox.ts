@@ -1,3 +1,4 @@
+import { assertLegacyWorkspaceState } from "../state.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -543,6 +544,7 @@ export async function connectLocal(
   state: LocalState,
   options?: LocalSandboxConnectOptions,
 ): Promise<Sandbox> {
+  assertLegacyWorkspaceState(state);
   await fs.mkdir(state.rootDir, { recursive: true });
   const sandbox = new LocalSandboxImpl(state.rootDir, options);
   if (options?.hooks?.afterStart) {

@@ -1,7 +1,7 @@
 import type { Sandbox, SandboxHooks } from "./interface.ts";
 import type { SandboxStatus, DriveMountConfig } from "./types.ts";
 import { requireSandboxProvider } from "./registry.ts";
-import { hasPersonalWorkspaceMarker, type SandboxState } from "./state.ts";
+import { assertLegacyWorkspaceState, type SandboxState } from "./state.ts";
 import type {
   BoxdAllocationScope,
   BoxdCreatedCandidate,
@@ -44,7 +44,7 @@ export interface ConnectOptions {
   vcpus?: number;
   /** Explicit Boxd machine size class ("1x4" | "2x8" | "4x16") enforced & verified at boot */
   boxdSize?: "1x4" | "2x8" | "4x16";
-  /** Optional working directory override inside the sandbox (e.g. per-session isolation) */
+  /** Optional working directory override inside the sandbox (not a security boundary) */
   workingDirectory?: string;
   /** Aggressive lifecycle timeouts (seconds) enforced per subscription tier */
   autoSuspendSeconds?: number;
@@ -128,9 +128,7 @@ export async function connectSandbox(
 
   // A future scoped personal workspace needs a proven private root and
   // an exact operation grant. Never fall back to the legacy global root.
-  if (hasPersonalWorkspaceMarker(state)) {
-    throw new Error("Personal workspace requires scoped recovery.");
-  }
+  assertLegacyWorkspaceState(state);
   const provider = requireSandboxProvider(String(state.type));
   return provider.connect(state, options);
 }

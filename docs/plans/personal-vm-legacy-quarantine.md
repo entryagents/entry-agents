@@ -29,3 +29,32 @@ an end-to-end fencing contract. Observed alias checks are not a global writer
 fence. Keep prior Workflow releases pinned to their exact artifacts until
 drained. No production data, sandbox, R2 or credentials are required by
 the synthetic provider and disposable PostgreSQL tests.
+
+## Provider-side preflight
+
+A marked session must also be rejected by each provider's legacy state builder
+and direct connector, before it can be rewritten or dispatched. The provider
+registry reports `scopedGuestExecution: false` for every current adapter;
+this capability declaration is not a guest operation grant.
+
+Boxd's currently pinned TypeScript SDK (0.2.14) exposes machine-level
+`exec` and `streamExec`; the options include a command, environment and
+working directory, but no root-scoped authenticated guest principal. Its
+`isolated` machine flag controls machine/network isolation, not chat roots
+inside the same host. Boxd describes direct commands as using the machine
+user with passwordless sudo ([execution model](https://docs.boxd.sh/use-cases/oss-integrations/uni-agent),
+[SDK reference](https://docs.boxd.sh/reference/typescript-sdk)). A different
+cwd, mounted disk or verified archive receipt alone cannot prove a private root.
+
+A future trusted guest execution boundary must bind every operation to the
+durable owner, active chat/project scope, physical machine receipt and exact
+lease/workspace generation, authenticate the guest independently of
+agent-writable state, and enforce least-privilege filesystem, process and
+credential isolation across all command, file, preview and lifecycle writers.
+The current adapter cannot provide that authority. Do not turn on shared
+private-root attachments until it has been demonstrated end to end.
+Until then, keep the existing one-VM entitlement and reuse only the existing
+compatible legacy workspace; other private scopes must wait for eligible
+verified cleanup before a separate VM can be admitted. Do not allocate a
+second simultaneous VM for a one-VM plan or treat a blocked attachment as
+permission to create an empty root.
