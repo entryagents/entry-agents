@@ -1454,7 +1454,7 @@ type QueuedPromptAdmission = {
  * unavailable billing or a denied plan never mutates the queue. */
 export async function dequeueQueuedPromptWithAdmission(
   chatId: string,
-  expected?: {
+  inputExpected?: {
     sessionId: string;
     userId: string;
     kind: string;
@@ -1463,6 +1463,16 @@ export async function dequeueQueuedPromptWithAdmission(
     stagedMaterializationV2?: import("@/lib/db/queued-materialization-v2").StagedQueueMaterializationV2;
   },
 ): Promise<QueuedPromptAdmission> {
+  // The admission scope and fixture witness must not change while dynamic
+  // imports or transaction locks are pending.
+  const expected = inputExpected && {
+    ...inputExpected,
+    ...(inputExpected.stagedMaterializationV2
+      ? {
+          stagedMaterializationV2: { ...inputExpected.stagedMaterializationV2 },
+        }
+      : {}),
+  };
   const stagedV2 = expected?.stagedMaterializationV2;
   let verifyingBilling = false;
   const unavailable =

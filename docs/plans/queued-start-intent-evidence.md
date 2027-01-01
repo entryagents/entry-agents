@@ -161,3 +161,50 @@ reads/column projections are unchanged; no payload content is duplicated
 in the journal, and only the staged path adds indexed receipt queries and
 one narrow row binding. No active producer or production migration has
 been enabled by this source work.
+
+## Staged admission-only composition
+
+A separate internal fixture entry point in the existing ingress foundation
+accepts only a new turn, not regeneration or continuation, from a verified
+V2 receipt. It uses the existing owner SHARE, session SHARE, chat UPDATE,
+epoch, revision and single-open-attempt authority. It recomputes the
+materialization receipt from the server-owned exact body and settings
+within that very transaction, locks the exact current row SHARE NOWAIT,
+and checks the supplied generation and attempt payload hash against the
+immutable journal/binding. A V1 event or a reconstructed same-ID row
+cannot pass. A malformed or reintroduced live queue item remains
+unverified. An earlier V2 generation without a matching terminal attempt
+must not be bypassed by a later one. This uses an indexed existence check
+without transferring historical transcript content.
+
+No new table/authority or schema change is required at this stage. The
+existing attempt stores the exact V2 event digest as its payload hash for
+a new turn; the V2 materializer already rejects prior attempts for the
+same message, and ordinary direct admission rejects existing queue origin
+facts. Direct receipt replay now also refuses queue origin facts. Staged
+receipt replay verifies the same immutable lifetime proof again, so a
+lost admission-commit acknowledgement can recover the original pending
+attempt, but deletion/recreation or an uncertain read cannot. Explicit
+owner Stop remains available for that exact attempt even if the message
+lifetime is no longer verifiable.
+
+This is a deliberately narrower interim step than item 2 above. It does
+not atomically create the attempt during initial dequeue, establish global
+order against the legacy producer or independent direct turns, or persist
+an explicit versioned origin discriminator for future effect transitions.
+A surviving V2 journal fact is enough to quarantine this staged admission
+from direct prepare/reserve/gate paths; all those paths remain unavailable
+for queued attempts. The release/controller must still supply the exact
+current serving release, durable origin binding, old-worker fencing and
+atomic producer handoff before any effect transition is introduced. No
+runtime caller, routing flag, dispatch, SDK call, deployment or automatic
+fallback is added.
+
+The caller-owned inputs are detached synchronously before transaction setup.
+TypeScript readonly alone does not guarantee immutability across awaits.
+The queue verifier closes over the canonical prepared witness from a deep
+copy of the body and exact scalar settings/scope; it checks that the
+transaction's locked scope is identical. The admission rechecks the
+returned receipt identity, generation and digest against the immutable
+decision target. This also protects the standalone receipt lookup and
+prevents a later caller mutation from redirecting the admitted message.

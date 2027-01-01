@@ -13,6 +13,7 @@ import {
   evaluateIngress,
 } from "@/lib/chat/continuity-eval/ingress-attempt-contract";
 import type { DrizzleClient } from "./client-impl";
+import { createQueueMaterializationV2Verifier } from "./queued-materialization-v2";
 import {
   isReleaseBoundIngressReservation,
   matchesIngressReleaseWitness,
@@ -113,8 +114,8 @@ function rowAttempt(row: Row, scope: Scope): Attempt {
 }
 
 /** Billing owner SHARE -> authorized session SHARE -> exact chat UPDATE.
- * The old managed queue writer takes the same order. No provider I/O,
- * no callback, no secret or content read inside the transaction. */
+ * The old managed queue writer takes the same order. This lock helper
+ * performs no provider I/O, callback, secret or transcript-content read. */
 async function lockScope(tx: ContinuityJournalTx, scope: OwnerScope) {
   const [owner] = await tx
     .select({ plan: users.plan, isAdmin: users.isAdmin })
@@ -156,8 +157,9 @@ async function lockScope(tx: ContinuityJournalTx, scope: OwnerScope) {
  * head remains quarantined and is never silently re-enrolled. */
 export async function enrollIngressFoundation(
   db: Db,
-  scope: OwnerScope,
+  inputScope: OwnerScope,
 ): Promise<Enrollment> {
+  const scope = { ...inputScope };
   return db.transaction(async (tx) => {
     const locked = await lockScope(tx, scope);
     if (!locked) return { kind: "not_found" };
@@ -198,7 +200,7 @@ export async function enrollIngressFoundation(
   });
 }
 
-async function queueOrigin(
+async function queuedIdPresent(
   tx: ContinuityJournalTx,
   scope: Scope,
   messageId: string,
@@ -220,7 +222,15 @@ async function queueOrigin(
     })
     .from(chats)
     .where(eq(chats.id, scope.chatId));
-  if (matched?.hasQueuedId) return true;
+  return matched?.hasQueuedId === true;
+}
+
+async function queueOrigin(
+  tx: ContinuityJournalTx,
+  scope: Scope,
+  messageId: string,
+): Promise<boolean> {
+  if (await queuedIdPresent(tx, scope, messageId)) return true;
   const [prior] = await tx
     .select({ id: chatContinuityEvents.commandId })
     .from(chatContinuityEvents)
@@ -236,6 +246,46 @@ async function queueOrigin(
     )
     .limit(1);
   return !!prior;
+}
+
+/** A staged queue admission cannot rely on legacy's absent interpretation
+ * for malformed queue state. Exact live ID or malformed JSON is uncertain. */
+async function queueMaterializationStillSelected(
+  tx: ContinuityJournalTx,
+  scope: Scope,
+  messageId: string,
+  generation: bigint,
+): Promise<boolean> {
+  const [state] = await tx
+    .select({
+      clear: sql<boolean>`(
+      ${chats.queuedPrompts} is null or
+      (
+        jsonb_typeof(${chats.queuedPrompts}) = 'array' and not exists (
+          select 1 from jsonb_array_elements(
+            case when jsonb_typeof(${chats.queuedPrompts}) = 'array'
+              then ${chats.queuedPrompts} else '[]'::jsonb end
+          ) as queued_item(item)
+          where jsonb_typeof(queued_item.item->'id') is distinct from 'string'
+            or queued_item.item->>'id' = ${messageId}
+        )
+      )
+    ) and not exists (
+      select 1 from ${chatContinuityEvents} e
+      where e.chat_id = ${scope.chatId}
+        and e.kind = 'queued_prompt_materialized' and e.version = 2
+        and e.sequence < ${generation}
+        and not exists (
+          select 1 from ${chatIngressAttempts} a
+          where a.chat_id = e.chat_id and a.user_message_id = e.command_id
+            and a.payload_hash = e.payload_hash and a.mode = 'new'
+            and a.status in ('cancelled','completed','failed')
+        )
+    )`,
+    })
+    .from(chats)
+    .where(eq(chats.id, scope.chatId));
+  return state?.clear === true;
 }
 
 async function existingUserRow(
@@ -328,6 +378,57 @@ async function attemptProjection(
   };
 }
 
+type StagedQueueAdmission = Readonly<{
+  message: Parameters<typeof createQueueMaterializationV2Verifier>[1];
+  modelId: string | null;
+  reasoningEffort: string | null;
+  generation: string;
+}>;
+
+/** Admission evidence only. The same existing ledger and CAS serialize
+ * direct and staged queue intents. Neither this wrapper nor its outcomes
+ * authorize prepare, release selection, dispatch or gate claims. */
+export async function admitStagedQueueIngressFoundation(
+  db: Db,
+  inputCommand: Extract<Command, { type: "admit" }>,
+  proof: EligibilityProof,
+  inputOrigin: StagedQueueAdmission,
+): Promise<Result> {
+  // Take private snapshots before transaction setup or the first await.
+  // Readonly TypeScript types do not freeze an input held by the caller.
+  const command = { ...inputCommand, scope: { ...inputCommand.scope } };
+  if (!inputOrigin) return { outcome: "invalid" };
+  const origin = { ...inputOrigin };
+  if (
+    command.type !== "admit" ||
+    command.mode !== "new" ||
+    origin.message?.id !== command.userMessageId ||
+    origin.message?.role !== "user" ||
+    (origin.modelId !== null && typeof origin.modelId !== "string") ||
+    (origin.reasoningEffort !== null &&
+      typeof origin.reasoningEffort !== "string") ||
+    typeof origin.generation !== "string" ||
+    !/^[1-9][0-9]{0,18}$/.test(origin.generation)
+  )
+    return { outcome: "invalid" };
+  const verify = createQueueMaterializationV2Verifier(
+    {
+      chatId: command.scope.chatId,
+      sessionId: command.scope.sessionId,
+      userId: command.scope.tenantId,
+      ownershipEpoch: command.scope.ownershipEpoch,
+    },
+    origin.message,
+    origin.modelId,
+    origin.reasoningEffort,
+  );
+  if (!verify) return { outcome: "invalid" };
+  return applyFoundation(db, command, proof, undefined, {
+    verify,
+    generation: origin.generation,
+  });
+}
+
 /** Actual transaction/CAS foundation for fixture evaluation only. No new
  * legacy chat status, stream, queue, journal event or message is written.
  * A reserve/gate outcome here is synthetic state, not permission to call
@@ -338,6 +439,29 @@ export async function applyIngressFoundation(
   proof: EligibilityProof,
   releaseWitness?: IngressReleaseWitness,
 ): Promise<Result> {
+  return applyFoundation(db, command, proof, releaseWitness);
+}
+
+async function applyFoundation(
+  db: Db,
+  inputCommand: FoundationCommand,
+  inputProof: EligibilityProof,
+  inputReleaseWitness?: IngressReleaseWitness,
+  queueAdmission?: Readonly<{
+    verify: NonNullable<
+      ReturnType<typeof createQueueMaterializationV2Verifier>
+    >;
+    generation: string;
+  }>,
+): Promise<Result> {
+  // All command/proof/witness fields are scalar except scope. Snapshot
+  // those private inputs before any await, for direct and staged paths.
+  const command = { ...inputCommand, scope: { ...inputCommand.scope } };
+  const proof = { ...inputProof };
+  const releaseWitness = inputReleaseWitness && {
+    ...inputReleaseWitness,
+    scope: { ...inputReleaseWitness.scope },
+  };
   // Bound every identifier used in an attempt DB lookup before SQL. The
   // authenticated owner/session/chat scope itself is supplied by the caller.
   if (
@@ -445,18 +569,57 @@ export async function applyIngressFoundation(
       modeled = command;
     }
     const decision = evaluateIngress(snapshot, modeled);
+    // The V2 producer refuses every previous attempt for this user ID,
+    // and its journal identity survives row deletion. Thus the immutable
+    // verified digest is also the staged attempt's payloadHash; a separate
+    // origin ledger would split admission authority. Legacy direct calls
+    // must not obtain a receipt for this staged origin, even on a retry.
+    if (
+      command.type === "admit" &&
+      (decision.outcome === "accepted" || decision.outcome === "receipt")
+    ) {
+      if (queueAdmission) {
+        if (!snapshot.eligibleInteractive || snapshot.legacyStreamId !== null)
+          return unchanged("conflict");
+        const receipt = await queueAdmission.verify(tx, {
+          chatId: scope.chatId,
+          sessionId: scope.sessionId,
+          userId: scope.tenantId,
+          ownershipEpoch: scope.ownershipEpoch,
+        });
+        const admitted = decision.snapshot.attempts.find(
+          (attempt) => attempt.id === decision.attemptId,
+        );
+        if (
+          !receipt ||
+          receipt.version !== 2 ||
+          receipt.userMessageId !== command.userMessageId ||
+          receipt.generation !== queueAdmission.generation ||
+          receipt.digest !== command.payloadHash ||
+          admitted?.userMessageId !== receipt.userMessageId ||
+          admitted.payloadHash !== receipt.digest ||
+          admitted.commandId !== command.commandId ||
+          admitted.mode !== "new" ||
+          (decision.outcome === "accepted" &&
+            admitted.id !== command.attemptId) ||
+          !(await queueMaterializationStillSelected(
+            tx,
+            scope,
+            command.userMessageId,
+            BigInt(receipt.generation),
+          ))
+        )
+          return unchanged("conflict");
+      } else if (await queueOrigin(tx, scope, command.userMessageId)) {
+        return unchanged("conflict");
+      }
+    }
     if (decision.snapshot === snapshot)
       return {
         outcome: decision.outcome,
         revision,
         attemptId: decision.attemptId,
       };
-    if (
-      decision.outcome === "accepted" &&
-      command.type === "admit" &&
-      (await queueOrigin(tx, scope, command.userMessageId))
-    )
-      return unchanged("conflict");
     if (
       decision.outcome === "dispatch_reserved" ||
       decision.outcome === "gate_claimed"

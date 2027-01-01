@@ -211,20 +211,19 @@ async function appendQueueMaterializationV2(
  * This is evidence of materialization, not permission to dispatch. */
 export async function readQueueMaterializationV2(
   db: Pick<DrizzleClient, "transaction">,
-  scope: Scope,
-  message: Parameters<typeof prepareQueuedUserBody>[1],
+  inputScope: Scope,
+  inputMessage: Parameters<typeof prepareQueuedUserBody>[1],
   modelId: string | null,
   reasoningEffort: string | null,
 ): Promise<QueueMaterializationReceiptV2 | null> {
-  if (!boundedScope(scope, message.id)) return null;
-  // Compute the actual canonical witness within this boundary. A caller
-  // cannot supply a previously copied or asserted digest as evidence.
-  const prepared = prepareQueuedUserBody(
+  const scope = { ...inputScope };
+  const verify = createQueueMaterializationV2Verifier(
     scope,
-    message,
+    inputMessage,
     modelId,
     reasoningEffort,
   );
+  if (!verify) return null;
   return db.transaction(async (tx) => {
     const [owner] = await tx
       .select({ id: users.id })
@@ -261,73 +260,116 @@ export async function readQueueMaterializationV2(
       )
       .for("update");
     if (!chat || !(await enrollment(tx, scope))) return null;
-    // Lock the exact current row BEFORE looking up its lifetime binding.
-    // Legacy transcript deletion may acquire the message before the chat;
-    // NOWAIT prevents inversions and uncertainty remains unverified.
-    const [row] = await tx
-      .select({
-        id: chatMessages.id,
-        role: chatMessages.role,
-        parts: chatMessages.parts,
-        metadata: chatMessages.metadata,
-      })
-      .from(chatMessages)
-      .where(
-        and(
-          eq(chatMessages.id, prepared.body.id),
-          eq(chatMessages.chatId, scope.chatId),
-          eq(chatMessages.role, "user"),
-        ),
-      )
-      .for("share", { noWait: true });
+    return verify(tx, scope);
+  });
+}
+
+/** Synchronous canonical preparation, detached from every caller-owned object.
+ * The returned read-only verifier must be used under the exact owner SHARE,
+ * session SHARE, chat UPDATE and enrollment/eligibility guards. It cannot
+ * return a receipt for a different locked scope or accept a copied digest. */
+export function createQueueMaterializationV2Verifier(
+  inputScope: Scope,
+  inputMessage: Parameters<typeof prepareQueuedUserBody>[1],
+  modelId: string | null,
+  reasoningEffort: string | null,
+) {
+  const scope = { ...inputScope };
+  if (!boundedScope(scope, inputMessage?.id)) return null;
+  let prepared: Prepared;
+  try {
+    prepared = prepareQueuedUserBody(
+      scope,
+      structuredClone(inputMessage),
+      modelId,
+      reasoningEffort,
+    );
+  } catch {
+    return null;
+  }
+  return async (tx: ContinuityJournalTx, lockedScope: Scope) => {
     if (
-      !row ||
-      !row.metadata ||
-      typeof row.metadata !== "object" ||
-      (row.metadata as Record<string, unknown>)[prepared.receipt.key] !==
-        prepared.receipt.digest ||
-      !existingQueuedUserBodyMatches(row, prepared)
+      lockedScope.chatId !== scope.chatId ||
+      lockedScope.sessionId !== scope.sessionId ||
+      lockedScope.userId !== scope.userId ||
+      lockedScope.ownershipEpoch !== scope.ownershipEpoch
     )
       return null;
-    const [fact] = await tx
-      .select({
-        sequence: events.sequence,
-        payloadHash: events.payloadHash,
-        queueAfterCount: events.queueAfterCount,
-      })
-      .from(bindings)
-      .innerJoin(
-        events,
-        and(
-          eq(events.chatId, bindings.chatId),
-          eq(events.sequence, bindings.sequence),
-        ),
-      )
-      .where(
-        and(
-          eq(bindings.messageId, prepared.body.id),
-          eq(bindings.chatId, scope.chatId),
-          eq(events.tenantId, scope.userId),
-          eq(events.kind, QUEUE_MATERIALIZED_KIND),
-          eq(events.version, 2),
-          eq(events.commandId, prepared.body.id),
-        ),
-      )
-      .limit(1);
-    if (!fact || fact.queueAfterCount === null) return null;
-    const generation = fact.sequence.toString();
-    const expectedHash = digest(
-      scope,
-      prepared,
-      generation,
-      fact.queueAfterCount,
-    );
-    if (fact.payloadHash !== expectedHash) return null;
-    return {
-      version: 2,
-      generation,
-      userMessageId: prepared.body.id,
-      digest: expectedHash,
-    };
-  });
+    return verifyLockedQueueMaterializationV2(tx, scope, prepared);
+  };
+}
+
+async function verifyLockedQueueMaterializationV2(
+  tx: ContinuityJournalTx,
+  scope: Scope,
+  prepared: Prepared,
+): Promise<QueueMaterializationReceiptV2 | null> {
+  // Lock the exact current row BEFORE looking up its lifetime binding.
+  // Legacy transcript deletion may acquire the message before the chat;
+  // NOWAIT prevents inversions and uncertainty remains unverified.
+  const [row] = await tx
+    .select({
+      id: chatMessages.id,
+      role: chatMessages.role,
+      parts: chatMessages.parts,
+      metadata: chatMessages.metadata,
+    })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.id, prepared.body.id),
+        eq(chatMessages.chatId, scope.chatId),
+        eq(chatMessages.role, "user"),
+      ),
+    )
+    .for("share", { noWait: true });
+  if (
+    !row ||
+    !row.metadata ||
+    typeof row.metadata !== "object" ||
+    (row.metadata as Record<string, unknown>)[prepared.receipt.key] !==
+      prepared.receipt.digest ||
+    !existingQueuedUserBodyMatches(row, prepared)
+  )
+    return null;
+  const [fact] = await tx
+    .select({
+      sequence: events.sequence,
+      payloadHash: events.payloadHash,
+      queueAfterCount: events.queueAfterCount,
+    })
+    .from(bindings)
+    .innerJoin(
+      events,
+      and(
+        eq(events.chatId, bindings.chatId),
+        eq(events.sequence, bindings.sequence),
+      ),
+    )
+    .where(
+      and(
+        eq(bindings.messageId, prepared.body.id),
+        eq(bindings.chatId, scope.chatId),
+        eq(events.tenantId, scope.userId),
+        eq(events.kind, QUEUE_MATERIALIZED_KIND),
+        eq(events.version, 2),
+        eq(events.commandId, prepared.body.id),
+      ),
+    )
+    .limit(1);
+  if (!fact || fact.queueAfterCount === null) return null;
+  const generation = fact.sequence.toString();
+  const expectedHash = digest(
+    scope,
+    prepared,
+    generation,
+    fact.queueAfterCount,
+  );
+  if (fact.payloadHash !== expectedHash) return null;
+  return {
+    version: 2,
+    generation,
+    userMessageId: prepared.body.id,
+    digest: expectedHash,
+  };
 }
