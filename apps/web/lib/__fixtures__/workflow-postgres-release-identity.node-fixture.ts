@@ -9,6 +9,8 @@ import { resumeHook, start } from "workflow/api";
 import { setWorld } from "workflow/runtime";
 import { startConfiguredWorkflowWorker } from "../workflow-postgres-startup.ts";
 import { observeRetainedRunRelease } from "../release-admission/retained-run-release.ts";
+import { releaseBuildIdentity } from "../release-build-identity.ts";
+import { startChatQueuedTurn } from "../release-admission/start.ts";
 
 const raw = process.env.QUEUE_CONTINUITY_TEST_PORT;
 const port = raw && /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
@@ -96,6 +98,11 @@ test(
           PORT: String((loopback.address() as AddressInfo).port),
           WORKFLOW_LOCAL_BASE_URL: origin,
         };
+        // Both retained and current processes can have perfectly consistent
+        // build and worker identities. This is not a serving authority.
+        const buildIdentity = releaseBuildIdentity(env);
+        assert.equal(buildIdentity.deploymentId, deployment);
+        assert.equal(await buildIdentity.generateBuildId?.(), deployment);
         const load = loadFor(deployment);
         await assert.rejects(
           startConfiguredWorkflowWorker(
@@ -313,6 +320,54 @@ test(
               run.id === delivery.id && run.deployment === delivery.deployment,
           ),
         ),
+      );
+
+      // Actual production compatibility alias, configured to the retained
+      // process's World. Both releases passed startup/build identity checks.
+      // Without a controller, an independent intent does not affect SDK
+      // routing: default and "latest" both use this old World's identity.
+      // No real Entry workflow is executed by these synthetic workers.
+      assert.equal(await oldProducer.getDeploymentId(), oldRun.deployment);
+      assert.equal(await currentProducer.getDeploymentId(), newRun.deployment);
+      assert.equal(oldProducer.resolveLatestDeploymentId, undefined);
+      setWorld(oldProducer);
+      const defaultQueued = await startChatQueuedTurn(
+        { workflowId: workflowName },
+        [],
+        { runtime: "node" },
+      );
+      const latestQueued = await startChatQueuedTurn(
+        { workflowId: workflowName },
+        [],
+        { runtime: "node", deploymentId: "latest" },
+      );
+      runs.push(
+        { id: defaultQueued.runId, deployment: oldRun.deployment },
+        { id: latestQueued.runId, deployment: oldRun.deployment },
+      );
+      await waitFor(() =>
+        [defaultQueued.runId, latestQueued.runId].every((id) =>
+          deliveries.some((delivery) => delivery.id === id),
+        ),
+      );
+      for (const id of [defaultQueued.runId, latestQueued.runId]) {
+        const observed = await observeRetainedRunRelease(currentProducer, {
+          runId: id,
+          workflowName,
+        });
+        assert.equal(observed.kind, "observed");
+        if (observed.kind !== "observed")
+          throw new Error("fixture observation unavailable");
+        assert.equal(observed.deploymentId, oldRun.deployment);
+        assert.ok(
+          deliveries
+            .filter((delivery) => delivery.id === id)
+            .every((delivery) => delivery.deployment === oldRun.deployment),
+        );
+      }
+      setWorld(currentProducer);
+      console.log(
+        "Both valid releases; default and latest queue alias still target retained producer",
       );
 
       // Actual SDK, real World commit, synthetic transport lost acknowledgement.
