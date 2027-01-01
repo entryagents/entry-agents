@@ -113,3 +113,47 @@ export async function readStagedPersonalRestoreBinding(
     },
   ];
 }
+
+/** Exact physical identity observation within the same staged transaction.
+ * The preceding binding read holds lease/workspace/chat locks until the caller
+ * closes the transaction. This second projection never lists provider machines. */
+export async function readStagedPersonalAttachment(
+  tx: TransactionSql,
+  binding: Binding,
+): Promise<
+  readonly {
+    registry: PersonalRestoreRegistryRow;
+    physical: {
+      providerAccount: string;
+      machineId: string;
+      createReceiptSha: string;
+    };
+  }[]
+> {
+  const rows = await readStagedPersonalRestoreBinding(tx, binding);
+  if (rows.length !== 1 || !rows[0]) return [];
+  const leases = await tx<
+    {
+      provider_account: string;
+      machine_id: string;
+      create_receipt_sha: string;
+    }[]
+  >`
+    SELECT provider_account,machine_id,create_receipt_sha
+    FROM entry_personal_vm_draft.leases
+    WHERE owner_id=${binding.ownerId}
+      AND lease_generation=${binding.leaseGeneration}
+      AND state='active' FOR SHARE`;
+  const [lease] = leases;
+  if (leases.length !== 1 || !lease) return [];
+  return [
+    {
+      registry: rows[0],
+      physical: {
+        providerAccount: lease.provider_account,
+        machineId: lease.machine_id,
+        createReceiptSha: lease.create_receipt_sha,
+      },
+    },
+  ];
+}
