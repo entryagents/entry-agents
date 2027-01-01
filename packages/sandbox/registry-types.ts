@@ -43,6 +43,9 @@ export interface SandboxCapabilities {
   publicPorts: boolean;
   /** Supports injecting short-lived credentials into a running sandbox. */
   credentialBrokering: boolean;
+  /** Supports owner- and scope-bound guest execution (not just a different cwd).
+   * Metadata is never an operation grant. No current adapter implements it. */
+  scopedGuestExecution: boolean;
   /** Supports extending a running sandbox's lifetime. */
   timeoutExtension: boolean;
   /**
@@ -108,6 +111,7 @@ export const MODAL_CAPABILITIES: SandboxCapabilities = {
   publicPorts: true,
   // Per-exec env injection; see modal/sandbox.ts setGitHubAuthToken().
   credentialBrokering: true,
+  scopedGuestExecution: false,
   // No API to extend a live sandbox past its configured timeout.
   timeoutExtension: false,
   // The Volume makes migration unnecessary rather than merely cheap.
@@ -132,6 +136,7 @@ export const BOXD_CAPABILITIES: SandboxCapabilities = {
   killCommand: true,
   publicPorts: true,
   credentialBrokering: true,
+  scopedGuestExecution: false,
   timeoutExtension: false,
   workspaceMigration: false,
   maxTimeoutMs: null,
@@ -151,6 +156,7 @@ export const NOVITA_CAPABILITIES: SandboxCapabilities = {
   killCommand: true,
   publicPorts: true,
   credentialBrokering: true,
+  scopedGuestExecution: false,
   timeoutExtension: false,
   workspaceMigration: false,
   maxTimeoutMs: 24 * 60 * 60 * 1000,
@@ -170,6 +176,7 @@ export const LOCAL_CAPABILITIES: SandboxCapabilities = {
   killCommand: true,
   publicPorts: false,
   credentialBrokering: false,
+  scopedGuestExecution: false,
   timeoutExtension: false,
   workspaceMigration: false,
   maxTimeoutMs: null,
@@ -310,6 +317,7 @@ export function getSandboxCapabilities(id: string): SandboxCapabilities {
       killCommand: false,
       publicPorts: false,
       credentialBrokering: false,
+      scopedGuestExecution: false,
       timeoutExtension: false,
       workspaceMigration: false,
       maxTimeoutMs: null,

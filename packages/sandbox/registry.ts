@@ -14,7 +14,7 @@
 
 import type { Sandbox } from "./interface.ts";
 import type { ConnectOptions } from "./factory.ts";
-import type { SandboxState } from "./state.ts";
+import { assertLegacyWorkspaceState, type SandboxState } from "./state.ts";
 import type { Source } from "./types.ts";
 import {
   SANDBOX_PROVIDER_METADATA,
@@ -87,6 +87,7 @@ const boxdProvider: SandboxProvider = {
   capabilities: SANDBOX_PROVIDER_METADATA.boxd.capabilities,
 
   async connect(state, options) {
+    assertLegacyWorkspaceState(state);
     if (state.type !== "boxd")
       throw new UnsupportedSandboxProviderError(String(state.type));
     const { connectBoxd } = await import("./boxd/connect.ts");
@@ -94,6 +95,7 @@ const boxdProvider: SandboxProvider = {
   },
 
   async buildProvisionState({ existing, sessionId, source }) {
+    assertLegacyWorkspaceState(existing);
     const current =
       existing?.type === "boxd"
         ? (existing as { type: "boxd" } & BoxdState)
@@ -138,12 +140,14 @@ const modalProvider: SandboxProvider = {
   capabilities: SANDBOX_PROVIDER_METADATA.modal.capabilities,
 
   async connect(state, _options) {
+    assertLegacyWorkspaceState(state);
     throw new UnsupportedSandboxProviderError(
       `${String(state.type)} is fully retired. All sandboxes now use Boxd workspace.`,
     );
   },
 
-  async buildProvisionState({ sessionId, source }) {
+  async buildProvisionState({ existing, sessionId, source }) {
+    assertLegacyWorkspaceState(existing);
     // Automatically migrate retired modal sessions to Boxd
     return await boxdProvider.buildProvisionState({
       sessionId,
@@ -162,6 +166,7 @@ const localProvider: SandboxProvider = {
   capabilities: SANDBOX_PROVIDER_METADATA.local.capabilities,
 
   async connect(state, options) {
+    assertLegacyWorkspaceState(state);
     if (state.type !== "local") {
       throw new UnsupportedSandboxProviderError(String(state.type));
     }
@@ -173,6 +178,7 @@ const localProvider: SandboxProvider = {
   },
 
   buildProvisionState({ existing, sessionId, fresh }) {
+    assertLegacyWorkspaceState(existing);
     const current = existing?.type === "local" ? existing : undefined;
     const rootDir =
       !fresh && current?.rootDir
@@ -192,12 +198,14 @@ const novitaProvider: SandboxProvider = {
   capabilities: SANDBOX_PROVIDER_METADATA.novita.capabilities,
 
   async connect(state, _options) {
+    assertLegacyWorkspaceState(state);
     throw new UnsupportedSandboxProviderError(
       `${String(state.type)} is fully retired. All sandboxes now use Boxd workspace.`,
     );
   },
 
-  async buildProvisionState({ sessionId, source }) {
+  async buildProvisionState({ existing, sessionId, source }) {
+    assertLegacyWorkspaceState(existing);
     // Automatically migrate retired novita sessions to Boxd
     return await boxdProvider.buildProvisionState({
       sessionId,

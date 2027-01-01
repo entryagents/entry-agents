@@ -137,6 +137,28 @@ describe("connectBoxd stability", () => {
     }
   });
 
+  test("direct Boxd connect rejects reserved marker before credentials or provider I/O", async () => {
+    const clientCount = clientOptions.length;
+    for (const personalWorkspace of [
+      null,
+      undefined,
+      false,
+      {},
+      { ownerId: "fixture-owner" },
+    ]) {
+      const state = {
+        machineName: "entry-test",
+        machineId: "vm_1",
+        personalWorkspace,
+      };
+      await expect(
+        connectBoxd(state, { createIfMissing: true }),
+      ).rejects.toThrow("Personal workspace requires scoped recovery");
+    }
+    expect(clientOptions.length).toBe(clientCount);
+    expect(calls).toEqual([]);
+  });
+
   test("lightweight connect on a running VM skips waitUntilReady, timeout updates, proxies, and bootstrap", async () => {
     const sandbox = await connectBoxd(
       { machineId: "vm_1", machineName: "entry-test" },

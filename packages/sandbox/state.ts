@@ -50,3 +50,11 @@ export function hasPersonalWorkspaceMarker(state: unknown): boolean {
     Object.hasOwn(state, "personalWorkspace")
   );
 }
+
+/** Legacy adapters must fail before erasing a reserved marker or performing I/O.
+ * This rejects unsupported attachment; it does not authorize any guest operation. */
+export function assertLegacyWorkspaceState(state: unknown): void {
+  if (hasPersonalWorkspaceMarker(state)) {
+    throw new Error("Personal workspace requires scoped recovery.");
+  }
+}

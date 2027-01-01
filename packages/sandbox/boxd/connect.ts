@@ -5,6 +5,7 @@ import {
 } from "./allocation-evidence.ts";
 import type { ConnectOptions } from "../factory.ts";
 import type { Sandbox } from "../interface.ts";
+import { assertLegacyWorkspaceState } from "../state.ts";
 import {
   BOXD_DISK,
   BOXD_DISK_ROOT,
@@ -420,6 +421,7 @@ export async function connectBoxd(
   state: BoxdState,
   options?: ConnectOptions,
 ): Promise<Sandbox> {
+  assertLegacyWorkspaceState(state);
   if (state.machineId) assertNotProtectedHostingMachine(state.machineId);
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
