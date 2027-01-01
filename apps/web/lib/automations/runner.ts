@@ -482,6 +482,7 @@ async function reconcileAutomaticReviewReceipt(
     const recovered = await recoverAutomaticReviewStart(receipt);
     return {
       triggered: false,
+      ...(recovered ? {} : { code: "REVIEW_START_UNCONFIRMED" as const }),
       reason: recovered
         ? "Existing launch confirmation reconciled."
         : "Unconfirmed automatic launch remains blocked; no duplicate start.",
@@ -668,6 +669,7 @@ async function reconcileAutomaticReviewReceipt(
         }));
       return {
         triggered: false,
+        code: "REVIEW_ALREADY_RUNNING",
         runId: deferred.id,
         reason: DEFERRED_PR_REVIEW_REASON,
       };
@@ -1205,6 +1207,7 @@ async function triggerPrReviewRunInternal(
         runId: runRecord.id,
         chatId: chatRecord.id,
         sessionId: sessionRecord.id,
+        code: "REVIEW_START_UNCONFIRMED",
         reason: "Automatic review launch confirmation pending.",
       };
     }
