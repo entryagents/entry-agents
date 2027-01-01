@@ -323,8 +323,12 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         ]);
         rival = writer`insert into entry_personal_vm_draft.workspaces values
           ('owner-A','project','racing-project','racing-root-B','lease-new','new')`.execute();
-        // Register the rejection handler before opening the first writer.
-        const rejected = expect(rival).rejects.toThrow();
+        // Bun's rejects assertion waits synchronously; attach a non-blocking
+        // rejection handler now and assert the exact constraint after release.
+        const rejected = rival.then(
+          () => null,
+          (error: unknown) => error,
+        );
         let blocked = false;
         for (let attempt = 0; attempt < 100; attempt++) {
           const [row] =
@@ -338,7 +342,10 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         expect(blocked).toBe(true);
         commitRoot.release();
         await firstProject;
-        await rejected;
+        expect(await rejected).toMatchObject({
+          code: "23505",
+          constraint_name: "one_current_workspace_generation",
+        });
       } finally {
         commitRoot.release();
         await Promise.allSettled([firstProject, rival]);
