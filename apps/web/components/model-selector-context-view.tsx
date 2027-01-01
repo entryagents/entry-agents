@@ -10,7 +10,7 @@ import {
   contextEstimateDescription,
   type SessionUsageTotals,
   deriveContextWindowBreakdown,
-  formatCostUsd,
+  getSessionCostDisplay,
   formatCacheWriteTotal,
   cacheWriteTotalDescription,
   formatPercentDisplay,
@@ -167,6 +167,18 @@ export function ModelSelectorContextView({
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
+  const cost = getSessionCostDisplay(info.sessionTotals);
+  const costRow = (
+    <div
+      title={cost.title}
+      className="col-span-2 flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5 text-[11px]"
+    >
+      <span className="min-w-0 text-muted-foreground">{cost.label}</span>
+      <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
+        {cost.value}
+      </span>
+    </div>
+  );
 
   return (
     <div className="p-2.5">
@@ -306,15 +318,18 @@ export function ModelSelectorContextView({
                 {info.compactionCount}
               </div>
             </div>
-            <div className="col-span-2 flex items-center justify-between rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
-              <span className="text-muted-foreground">Cost</span>
-              <span className="font-mono font-medium text-foreground tabular-nums">
-                {formatCostUsd(info.sessionTotals.costUsd)}
-              </span>
-            </div>
+            {costRow}
           </div>
         ) : (
-          <p className="text-muted-foreground">No recorded token usage yet.</p>
+          <>
+            <p className="text-muted-foreground">
+              No recorded token usage yet.
+            </p>
+            {info.sessionTotals.costUnverified ||
+            info.sessionTotals.costUsd !== undefined
+              ? costRow
+              : null}
+          </>
         )}
 
         {info.onCompact ? (

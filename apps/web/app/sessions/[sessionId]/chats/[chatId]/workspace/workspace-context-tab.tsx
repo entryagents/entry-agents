@@ -16,7 +16,7 @@ import {
   type ContextSegment,
   deriveContextWindowBreakdown,
   contextEstimateDescription,
-  formatCostUsd,
+  getSessionCostDisplay,
   formatCacheWriteTotal,
   cacheWriteTotalDescription,
   formatPercentDisplay,
@@ -196,6 +196,7 @@ export function WorkspaceContextTab({
   const hasContext = view.total > 0 && view.max > 0;
   const estimate = contextEstimateDescription(view.provenance);
   const pctDisplay = formatPercentDisplay(view.pct);
+  const cost = getSessionCostDisplay(view.sessionTotals);
 
   return (
     <div className="rail-col">
@@ -392,10 +393,7 @@ export function WorkspaceContextTab({
               />
               <Stat label="Compactions" value={String(compactionCount)} />
               <Stat label="Turns" value={String(view.sessionTotals.turns)} />
-              <Stat
-                label="Cost"
-                value={formatCostUsd(view.sessionTotals.costUsd)}
-              />
+              <Stat label={cost.label} value={cost.value} title={cost.title} />
             </div>
           </section>
         </div>
