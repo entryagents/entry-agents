@@ -10,9 +10,11 @@ import {
   admitStagedQueueIngressFoundation,
   applyIngressFoundation,
   enrollIngressFoundation,
+  prepareStagedQueueIngressFoundation,
 } from "./ingress-attempt-foundation";
 import { readQueueMaterializationV2 } from "./queued-materialization-v2";
 import type { QueuedPrompt } from "@/lib/chat/queue-mutations";
+import { deriveIngressReleaseWitness } from "@/lib/chat/continuity-eval/ingress-release-binding";
 
 const raw = process.env.QUEUE_CONTINUITY_TEST_PORT;
 const port = raw && /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
@@ -978,6 +980,339 @@ test.skipIf(!(port > 0 && port <= 65_535))(
           },
         ),
       ).toMatchObject({ outcome: "conflict", revision: 0 });
+      // Preparation is still a staged ledger-only proof, not a dispatcher.
+      const createPreparation = async (suffix: string) => {
+        const fixture = await makeScope("queue-prepare-" + suffix);
+        const qp = prompt("queue-prepare-prompt-" + suffix);
+        await add(fixture, qp);
+        const receipt = (await run(fixture, qp.id))
+          .stagedMaterializationReceipt!;
+        const ownerScope = {
+          chatId: fixture.chatId,
+          sessionId: fixture.sessionId,
+          tenantId: fixture.userId,
+          ownershipEpoch: fixture.ownershipEpoch,
+        };
+        const attemptId = "prepare-attempt-" + suffix,
+          commandId = "prepare-command-" + suffix;
+        const witness = {
+          message: {
+            id: qp.id,
+            role: "user" as const,
+            parts: [{ type: "text" as const, text: qp.text }],
+          },
+          modelId: qp.modelId ?? null,
+          reasoningEffort: qp.reasoningEffort ?? null,
+          generation: receipt.generation,
+          commandId,
+          payloadHash: receipt.digest,
+        };
+        expect(
+          await admitStagedQueueIngressFoundation(
+            db,
+            {
+              type: "admit",
+              scope: ownerScope,
+              expectedRevision: 0,
+              commandId,
+              attemptId,
+              userMessageId: qp.id,
+              mode: "new",
+              payloadHash: receipt.digest,
+            },
+            allowed,
+            witness,
+          ),
+        ).toMatchObject({ outcome: "accepted", revision: 1 });
+        return {
+          fixture,
+          qp,
+          receipt,
+          witness,
+          command: {
+            type: "prepare" as const,
+            scope: ownerScope,
+            attemptId,
+            expectedRevision: 1,
+          },
+        };
+      };
+      const preparedFixture = await createPreparation("first");
+      const {
+        fixture: pf,
+        qp: pp,
+        receipt: pr,
+        witness: pw,
+        command: pc,
+      } = preparedFixture;
+      const prepare = (c = pc, w = pw) =>
+        prepareStagedQueueIngressFoundation(db, c, allowed, w);
+      const prepareLedger = async () =>
+        (
+          await observer`
+        select h.revision::text as revision,a.status,a.prepared,a.reservation_id,a.run_id,a.gate_id,a.payload_hash
+        from chat_ingress_attempt_heads h join chat_ingress_attempts a on a.chat_id=h.chat_id
+        where h.chat_id=${pf.chatId}`
+        )[0];
+      expect(await prepare({ ...pc, expectedRevision: 0 })).toMatchObject({
+        outcome: "stale",
+        revision: 1,
+      });
+      expect(
+        await prepare({
+          ...pc,
+          scope: { ...pc.scope, ownershipEpoch: crypto.randomUUID() },
+        }),
+      ).toMatchObject({ outcome: "not_found" });
+      expect(
+        await prepare({ ...pc, attemptId: "wrong-attempt" }),
+      ).toMatchObject({ outcome: "not_found", revision: 1 });
+      expect(
+        await prepare(pc, { ...pw, commandId: "wrong-command" }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await prepare(pc, { ...pw, payloadHash: "b".repeat(64) }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(await prepare(pc, { ...pw, generation: "99" })).toMatchObject({
+        outcome: "conflict",
+        revision: 1,
+      });
+      expect(
+        await prepare(pc, { ...pw, modelId: "wrong-model" }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await prepare(pc, { ...pw, reasoningEffort: "wrong-effort" }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await prepare(pc, {
+          ...pw,
+          message: { ...pw.message, id: "wrong-message" },
+        }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await prepare(pc, {
+          ...pw,
+          message: {
+            ...pw.message,
+            parts: [{ type: "text", text: "wrong text" }],
+          },
+        }),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await prepareStagedQueueIngressFoundation(
+          db,
+          pc,
+          { ...allowed, allowed: false },
+          pw,
+        ),
+      ).toMatchObject({ outcome: "blocked", revision: 1 });
+      expect(await applyIngressFoundation(db, pc, allowed)).toMatchObject({
+        outcome: "conflict",
+        revision: 1,
+      });
+      await observer`update sessions set status='archived' where id=${pf.sessionId}`;
+      expect(await prepare()).toMatchObject({
+        outcome: "blocked",
+        revision: 1,
+      });
+      await observer`update sessions set status='completed' where id=${pf.sessionId}`;
+      await observer`update chats set status='running' where id=${pf.chatId}`;
+      expect(await prepare()).toMatchObject({
+        outcome: "blocked",
+        revision: 1,
+      });
+      await observer`update chats set status='idle' where id=${pf.chatId}`;
+      await observer`update chats set queued_prompts=${JSON.stringify([pp])}::jsonb where id=${pf.chatId}`;
+      expect(await prepare()).toMatchObject({
+        outcome: "conflict",
+        revision: 1,
+      });
+      await observer`update chats set queued_prompts='[]'::jsonb where id=${pf.chatId}`;
+      await lockWriter.begin(async (tx) => {
+        await tx`select id from chat_messages where id=${pp.id} for update`;
+        await expect(prepare()).rejects.toMatchObject({
+          cause: { code: "55P03" },
+        });
+      });
+      expect(await prepareLedger()).toMatchObject({
+        revision: "1",
+        status: "pending",
+        prepared: false,
+        reservation_id: null,
+        run_id: null,
+        gate_id: null,
+        payload_hash: pr.digest,
+      });
+      // Real DB commit, then the caller loses the prepare acknowledgement.
+      loseCommitAcknowledgement = true;
+      await expect(
+        prepareStagedQueueIngressFoundation(dequeueDb, pc, allowed, pw),
+      ).rejects.toThrow("fixture materialization commit acknowledgement lost");
+      expect(await prepareLedger()).toMatchObject({
+        revision: "2",
+        status: "prepared",
+        prepared: true,
+        reservation_id: null,
+        run_id: null,
+        gate_id: null,
+        payload_hash: pr.digest,
+      });
+      expect(await prepare()).toMatchObject({
+        outcome: "receipt",
+        revision: 2,
+        attemptId: pc.attemptId,
+      });
+      await observer`update chats set status='running' where id=${pf.chatId}`;
+      expect(await prepare()).toMatchObject({ outcome: "stale", revision: 2 });
+      await observer`update chats set status='idle' where id=${pf.chatId}`;
+      expect(await prepare({ ...pc, expectedRevision: 2 })).toMatchObject({
+        outcome: "blocked",
+        revision: 2,
+      });
+      expect(await prepare(pc, { ...pw, generation: "99" })).toMatchObject({
+        outcome: "conflict",
+        revision: 2,
+      });
+      expect(
+        await prepareStagedQueueIngressFoundation(
+          db,
+          pc,
+          { ...allowed, allowed: false },
+          pw,
+        ),
+      ).toMatchObject({ outcome: "blocked", revision: 2 });
+      // A syntactically valid release pin is not a serving-controller
+      // attestation. The existing direct reserve must STILL refuse it.
+      const pinnedRelease = deriveIngressReleaseWitness({
+        scope: pc.scope,
+        attemptId: pc.attemptId,
+        commandId: pw.commandId,
+        userMessageId: pp.id,
+        payloadHash: pw.payloadHash,
+        mode: "new",
+        releaseSha: "b".repeat(40),
+        deploymentId: "entry-" + "b".repeat(40),
+      })!;
+      expect(pinnedRelease).not.toBeNull();
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "reserve_dispatch",
+            scope: pc.scope,
+            attemptId: pc.attemptId,
+            expectedRevision: 2,
+            reservationId: pinnedRelease.reservationId,
+          },
+          allowed,
+          pinnedRelease,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "reserve_dispatch",
+            scope: pc.scope,
+            attemptId: pc.attemptId,
+            expectedRevision: 2,
+            reservationId: "unverified",
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
+      expect(await prepareLedger()).toMatchObject({
+        revision: "2",
+        status: "prepared",
+        prepared: true,
+        reservation_id: null,
+        run_id: null,
+        gate_id: null,
+      });
+      const [priorPreparedRow] =
+        await observer`select parts,metadata from chat_messages where id=${pp.id}`;
+      await observer`delete from chat_messages where id=${pp.id}`;
+      await observer`insert into chat_messages(id,chat_id,role,parts,metadata) values (${pp.id},${pf.chatId},'user',${JSON.stringify(priorPreparedRow!.parts)}::jsonb,${JSON.stringify(priorPreparedRow!.metadata)}::jsonb)`;
+      expect(await prepare()).toMatchObject({
+        outcome: "conflict",
+        revision: 2,
+      });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "stop",
+            scope: pc.scope,
+            attemptId: pc.attemptId,
+            expectedRevision: 2,
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "cancelled", revision: 3 });
+      expect(await prepare()).toMatchObject({
+        outcome: "conflict",
+        revision: 3,
+      });
+      // A duplicate concurrent preparation has at most one state change.
+      const racedPrepare = await createPreparation("race");
+      const prepResults = await Promise.all(
+        [1, 2].map(() =>
+          prepareStagedQueueIngressFoundation(
+            db,
+            racedPrepare.command,
+            allowed,
+            racedPrepare.witness,
+          ),
+        ),
+      );
+      expect(prepResults.map((x) => x.outcome).sort()).toEqual([
+        "prepared",
+        "receipt",
+      ]);
+      expect(
+        (
+          await observer`select revision::text as revision from chat_ingress_attempt_heads where chat_id=${racedPrepare.fixture.chatId}`
+        )[0],
+      ).toEqual({ revision: "2" });
+      // Mutate caller data at the first transaction await. A wrong original
+      // witness cannot be swapped for the valid body and a correct original
+      // remains bound even if its nested parts/scalars change.
+      const mutPreparing = await createPreparation("mutation");
+      const wrongPreparing = {
+        ...mutPreparing.witness,
+        message: {
+          ...mutPreparing.witness.message,
+          parts: [{ type: "text" as const, text: "wrong" }],
+        },
+      };
+      expect(
+        await prepareStagedQueueIngressFoundation(
+          afterCall(() => {
+            wrongPreparing.message.parts[0]!.text = mutPreparing.qp.text;
+          }),
+          mutPreparing.command,
+          allowed,
+          wrongPreparing,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      const validPreparing = structuredClone(mutPreparing.witness);
+      const mutablePreparingCommand = structuredClone(mutPreparing.command);
+      const mutablePreparingProof = { ...allowed };
+      expect(
+        await prepareStagedQueueIngressFoundation(
+          afterCall(() => {
+            mutablePreparingCommand.scope.chatId = "wrong-chat";
+            validPreparing.message.parts[0]!.text = "wrong text";
+            validPreparing.commandId = "wrong command";
+            validPreparing.payloadHash = "b".repeat(64);
+            mutablePreparingProof.allowed = false;
+          }),
+          mutablePreparingCommand,
+          mutablePreparingProof,
+          validPreparing,
+        ),
+      ).toMatchObject({ outcome: "prepared", revision: 2 });
+
       // A rollback can reallocate an uncommitted number; committed generations
       // are monotonic and never reissued as a new receipt for the same ID.
     } finally {
