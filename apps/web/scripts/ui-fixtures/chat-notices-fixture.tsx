@@ -192,6 +192,21 @@ export function ChatNoticesFixture({
           ],
           metadata: { turnError: stepBudgetText },
         },
+        { ...user, id: "fixture-user-usage-uncertain" },
+        {
+          id: "fixture-usage-uncertain",
+          role: "assistant",
+          parts: [
+            ...toolParts,
+            { type: "text", text: "Existing model progress is preserved." },
+          ],
+          metadata: {
+            turnError:
+              "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound.",
+            usageCostUnverified: true,
+            totalMessageCost: 0.0123,
+          },
+        },
       ]
     : ["limits", "readonly-limits", "unowned-limits"].includes(state)
       ? [

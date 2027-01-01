@@ -37,6 +37,66 @@ describe("compact chat notice presentation", () => {
     checkNeutral(html);
   });
 
+  test("unverified model usage remains an explicit compact billing uncertainty without replay or upsell", () => {
+    const exact =
+      "The model’s complete usage cost could not be verified. Saved progress is available; any recorded cost is a lower bound.";
+    const notice = resolveTurnStopNotice(
+      { turnError: exact, usageCostUnverified: true },
+      false,
+    )!;
+    expect(notice).toEqual({
+      text: "Usage cost unverified",
+      detail: "Progress saved. Any recorded cost is a lower bound.",
+      isHardError: true,
+    });
+    const html = renderToStaticMarkup(
+      <TurnStopNoticeRow notice={notice} showAction />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("Usage cost unverified");
+    expect(html).toContain("Any recorded cost is a lower bound.");
+    expect(html).not.toContain(exact);
+    expect(html).not.toContain("Retry");
+    expect(html).not.toContain("/settings/");
+    checkNeutral(html);
+    expect(
+      resolveTurnStopNotice(
+        { turnError: exact, usageCostUnverified: true },
+        true,
+      ),
+    ).toBeNull();
+    expect(resolveTurnStopNotice({ turnError: exact }, false)?.text).toBe(
+      exact,
+    );
+    for (const showStopNoticeAction of [true, false]) {
+      const transcript = renderToStaticMarkup(
+        <SableTurnView
+          message={{
+            id: "fixture-usage-uncertainty",
+            role: "assistant",
+            parts: [
+              { type: "text", text: "Existing model progress is preserved." },
+              { type: "text", text: exact },
+            ],
+            metadata: { turnError: exact, usageCostUnverified: true },
+          }}
+          isStreaming={false}
+          durationMs={null}
+          startedAt={null}
+          renderTextChunk={(chunk) => chunk.part.text}
+          renderShowChunk={() => null}
+          renderWorkItem={() => null}
+          showStopNoticeAction={showStopNoticeAction}
+        />,
+      );
+      expect(transcript).toContain("Existing model progress is preserved.");
+      expect(transcript).toContain(exact); // Ordinary matching prose remains.
+      expect(transcript).toContain("Usage cost unverified");
+      expect(transcript).not.toContain("/settings/");
+      checkNeutral(transcript);
+    }
+  });
+
   test("read-only notice keeps the factual stop without account links", () => {
     const notice = resolveTurnStopNotice({ windowExhausted: true }, false)!;
     const html = renderToStaticMarkup(
