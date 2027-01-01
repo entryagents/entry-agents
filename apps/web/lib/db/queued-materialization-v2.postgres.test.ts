@@ -7,6 +7,7 @@ import postgres from "postgres";
 import * as schema from "./schema";
 import { admitQueuedPrompt } from "./queue-continuity";
 import {
+  admitStagedQueueIngressFoundation,
   applyIngressFoundation,
   enrollIngressFoundation,
 } from "./ingress-attempt-foundation";
@@ -506,6 +507,477 @@ test.skipIf(!(port > 0 && port <= 65_535))(
         generation: "1",
         queued: 1,
       });
+      // New staged queue admission shares the exact existing attempt ledger.
+      // No prepare/reserve/gate is enabled for a queue-origin attempt.
+      const staged = await makeScope("staged-admission");
+      const sp = prompt("staged-prompt");
+      await add(staged, sp);
+      const sr = (await run(staged, sp.id)).stagedMaterializationReceipt!;
+      const stagedScope = {
+        chatId: staged.chatId,
+        sessionId: staged.sessionId,
+        tenantId: staged.userId,
+        ownershipEpoch: staged.ownershipEpoch,
+      };
+      const admission = {
+        type: "admit" as const,
+        mode: "new" as const,
+        scope: stagedScope,
+        expectedRevision: 0,
+        attemptId: "queue-attempt",
+        commandId: "queue-command",
+        userMessageId: sp.id,
+        payloadHash: sr.digest,
+      };
+      const origin = {
+        message: {
+          id: sp.id,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text: sp.text }],
+        },
+        modelId: sp.modelId ?? null,
+        reasoningEffort: sp.reasoningEffort ?? null,
+        generation: sr.generation,
+      };
+      const allowed = {
+        allowed: true,
+        plan: "builder_monthly" as const,
+        isAdmin: false,
+      };
+      const admit = (c = admission, o = origin) =>
+        admitStagedQueueIngressFoundation(db, c, allowed, o);
+      const ledger = async () =>
+        (
+          await observer`select h.revision::text as revision,count(a.attempt_id)::int as attempts,count(a.reservation_id)::int as reservations from chat_ingress_attempt_heads h left join chat_ingress_attempts a on a.chat_id=h.chat_id where h.chat_id=${staged.chatId} group by h.revision`
+        )[0];
+      expect(await admit({ ...admission, expectedRevision: 9 })).toMatchObject({
+        outcome: "stale",
+        revision: 0,
+      });
+      expect(
+        await admit({
+          ...admission,
+          scope: { ...stagedScope, ownershipEpoch: crypto.randomUUID() },
+        }),
+      ).toMatchObject({ outcome: "not_found" });
+      expect(
+        await admit({ ...admission, payloadHash: "b".repeat(64) }),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(
+        await admit(admission, { ...origin, generation: "9" }),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(
+        await admit(admission, { ...origin, modelId: "wrong" }),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(
+        await admit(admission, { ...origin, reasoningEffort: "high" }),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(
+        await admit(admission, {
+          ...origin,
+          message: {
+            ...origin.message,
+            parts: [{ type: "text", text: "wrong" }],
+          },
+        }),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(
+        await admitStagedQueueIngressFoundation(
+          db,
+          admission,
+          { ...allowed, allowed: false },
+          origin,
+        ),
+      ).toMatchObject({ outcome: "blocked", revision: 0 });
+      await observer`update chats set queued_prompts=${JSON.stringify([sp])}::jsonb where id=${staged.chatId}`;
+      expect(await admit()).toMatchObject({ outcome: "conflict", revision: 0 });
+      await observer`update chats set queued_prompts='{}'::jsonb where id=${staged.chatId}`;
+      expect(await admit()).toMatchObject({ outcome: "conflict", revision: 0 });
+      await observer`update chats set queued_prompts='[{}]'::jsonb where id=${staged.chatId}`;
+      expect(await admit()).toMatchObject({ outcome: "conflict", revision: 0 });
+      await observer`update chats set queued_prompts='[]'::jsonb where id=${staged.chatId}`;
+      await lockWriter.begin(async (tx) => {
+        await tx`select id from chat_messages where id=${sp.id} for update`;
+        await expect(admit()).rejects.toMatchObject({
+          cause: { code: "55P03" },
+        });
+      });
+      await observer`update sessions set status='archived' where id=${staged.sessionId}`;
+      expect(await admit()).toMatchObject({ outcome: "blocked", revision: 0 });
+      await observer`update sessions set status='completed' where id=${staged.sessionId}`;
+      expect(
+        await applyIngressFoundation(db, admission, allowed),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      expect(await ledger()).toEqual({
+        revision: "0",
+        attempts: 0,
+        reservations: 0,
+      });
+      // Actual native commit followed by deliberately lost caller acknowledgement.
+      loseCommitAcknowledgement = true;
+      await expect(
+        admitStagedQueueIngressFoundation(
+          dequeueDb,
+          admission,
+          allowed,
+          origin,
+        ),
+      ).rejects.toThrow("fixture materialization commit acknowledgement lost");
+      expect(await ledger()).toEqual({
+        revision: "1",
+        attempts: 1,
+        reservations: 0,
+      });
+      expect(await admit()).toMatchObject({
+        outcome: "receipt",
+        revision: 1,
+        attemptId: admission.attemptId,
+      });
+      expect(
+        await applyIngressFoundation(db, admission, allowed),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await admit({
+          ...admission,
+          attemptId: "other-queue-attempt",
+          commandId: "other-queue-command",
+          expectedRevision: 1,
+        }),
+      ).toMatchObject({ outcome: "blocked", revision: 1 });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "prepare",
+            scope: stagedScope,
+            attemptId: admission.attemptId,
+            expectedRevision: 1,
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "reserve_dispatch",
+            scope: stagedScope,
+            attemptId: admission.attemptId,
+            expectedRevision: 1,
+            reservationId: "unverified-release",
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "reconcile_required", revision: 1 });
+      expect(await ledger()).toEqual({
+        revision: "1",
+        attempts: 1,
+        reservations: 0,
+      });
+      // Independent negative: mutable caller origin must never recertify a different logical ID while transaction awaits.
+      const swapped = await makeScope("mutable-staged-admission");
+      const actualPrompt = prompt("mutable-actual");
+      await add(swapped, actualPrompt);
+      const actualReceipt = (await run(swapped, actualPrompt.id))
+        .stagedMaterializationReceipt!;
+      const otherLogicalId = "mutable-unmaterialized";
+      const mutableCommand = {
+        ...admission,
+        scope: {
+          chatId: swapped.chatId,
+          sessionId: swapped.sessionId,
+          tenantId: swapped.userId,
+          ownershipEpoch: swapped.ownershipEpoch,
+        },
+        userMessageId: otherLogicalId,
+        payloadHash: actualReceipt.digest,
+      };
+      const mutableOrigin = {
+        ...origin,
+        generation: actualReceipt.generation,
+        message: {
+          id: otherLogicalId,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text: "unmaterialized" }],
+        },
+      };
+      const afterCall = (mutate: () => void) =>
+        new Proxy(db, {
+          get(target, key) {
+            if (key === "transaction")
+              return async (
+                callback: Parameters<typeof db.transaction>[0],
+                config?: Parameters<typeof db.transaction>[1],
+              ) => {
+                await Promise.resolve();
+                mutate();
+                return db.transaction(callback, config);
+              };
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      const mutatedResult = await admitStagedQueueIngressFoundation(
+        afterCall(() => {
+          mutableOrigin.message = {
+            id: actualPrompt.id,
+            role: "user",
+            parts: [{ type: "text", text: actualPrompt.text }],
+          };
+        }),
+        mutableCommand,
+        allowed,
+        mutableOrigin,
+      );
+      const wrongAttempt =
+        await observer`select user_message_id,payload_hash,status from chat_ingress_attempts where chat_id=${swapped.chatId}`;
+      expect(mutatedResult.outcome).toBe("conflict");
+      expect(wrongAttempt).toHaveLength(0);
+      // A valid original input stays bound even when its caller changes
+      // nested parts, the command/owner epoch, entitlement and settings
+      // while transaction creation is suspended.
+      const originalCommand = {
+        ...mutableCommand,
+        userMessageId: actualPrompt.id,
+        scope: { ...mutableCommand.scope },
+      };
+      const originalOrigin = {
+        ...mutableOrigin,
+        message: {
+          id: actualPrompt.id,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text: actualPrompt.text }],
+        },
+      };
+      const originalProof = { ...allowed };
+      const preserved = await admitStagedQueueIngressFoundation(
+        afterCall(() => {
+          originalCommand.scope.chatId = "wrong-chat";
+          originalCommand.userMessageId = "wrong-message";
+          originalCommand.payloadHash = "a".repeat(64);
+          originalOrigin.message.parts[0]!.text = "changed nested text";
+          originalOrigin.modelId = "wrong-model";
+          originalOrigin.generation = "99";
+          originalProof.allowed = false;
+        }),
+        originalCommand,
+        originalProof,
+        originalOrigin,
+      );
+      expect(preserved).toMatchObject({ outcome: "accepted", revision: 1 });
+      expect(
+        Array.from(
+          await observer`select user_message_id,payload_hash,status from chat_ingress_attempts where chat_id=${swapped.chatId}`,
+        ),
+      ).toEqual([
+        {
+          user_message_id: actualPrompt.id,
+          payload_hash: actualReceipt.digest,
+          status: "pending",
+        },
+      ]);
+      const readScope = { ...swapped };
+      const readMessage = {
+        id: actualPrompt.id,
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: actualPrompt.text }],
+      };
+      expect(
+        await readQueueMaterializationV2(
+          afterCall(() => {
+            readScope.chatId = "wrong-chat";
+            readMessage.parts[0]!.text = "changed";
+          }),
+          readScope,
+          readMessage,
+          actualPrompt.modelId ?? null,
+          actualPrompt.reasoningEffort ?? null,
+        ),
+      ).toEqual(actualReceipt);
+
+      const directScope = await makeScope("mutable-direct");
+      const directCommand = {
+        ...admission,
+        scope: {
+          chatId: directScope.chatId,
+          sessionId: directScope.sessionId,
+          tenantId: directScope.userId,
+          ownershipEpoch: directScope.ownershipEpoch,
+        },
+        userMessageId: "direct-mutable-original",
+      };
+      const directProof = { ...allowed };
+      expect(
+        await applyIngressFoundation(
+          afterCall(() => {
+            directCommand.scope.chatId = "wrong-chat";
+            directCommand.userMessageId = "wrong-id";
+            directProof.allowed = false;
+          }),
+          directCommand,
+          directProof,
+        ),
+      ).toMatchObject({ outcome: "accepted", revision: 1 });
+      expect(
+        Array.from(
+          await observer`select user_message_id from chat_ingress_attempts where chat_id=${directScope.chatId}`,
+        ),
+      ).toEqual([{ user_message_id: "direct-mutable-original" }]);
+
+      const dequeueScope = await makeScope("mutable-dequeue");
+      const dq = prompt("mutable-dequeue-original");
+      await add(dequeueScope, dq);
+      const expected = {
+        ...dequeueScope,
+        kind: "interactive",
+        stagedMaterializationV2: {
+          ownershipEpoch: dequeueScope.ownershipEpoch,
+          expectedMessageId: dq.id,
+          expectedRevision: 0,
+        },
+      };
+      const pending = dequeue(dequeueScope.chatId, expected);
+      expected.userId = "wrong-owner";
+      expected.stagedMaterializationV2.expectedMessageId = "wrong-message";
+      expect((await pending).stagedMaterializationReceipt).toMatchObject({
+        userMessageId: dq.id,
+        generation: "2",
+      });
+      // Recreate exact body + metadata after original row lifetime ended.
+      const [stagedSaved] =
+        await observer`select parts,metadata from chat_messages where id=${sp.id}`;
+      await observer`delete from chat_messages where id=${sp.id}`;
+      await observer`insert into chat_messages(id,chat_id,role,parts,metadata) values (${sp.id},${staged.chatId},'user',${JSON.stringify(stagedSaved!.parts)}::jsonb,${JSON.stringify(stagedSaved!.metadata)}::jsonb)`;
+      expect(await admit()).toMatchObject({ outcome: "conflict", revision: 1 });
+      expect(await ledger()).toEqual({
+        revision: "1",
+        attempts: 1,
+        reservations: 0,
+      });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "stop",
+            scope: stagedScope,
+            attemptId: admission.attemptId,
+            expectedRevision: 1,
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "cancelled", revision: 2 });
+
+      const ordered = await makeScope("ordered-admission");
+      const op1 = prompt("ordered-first"),
+        op2 = prompt("ordered-second");
+      await add(ordered, op1);
+      await add(ordered, op2);
+      const or1 = (await run(ordered, op1.id)).stagedMaterializationReceipt!;
+      const or2 = (await run(ordered, op2.id)).stagedMaterializationReceipt!;
+      const orderedScope = {
+        chatId: ordered.chatId,
+        sessionId: ordered.sessionId,
+        tenantId: ordered.userId,
+        ownershipEpoch: ordered.ownershipEpoch,
+      };
+      const orderedAdmit = (
+        p: QueuedPrompt,
+        r: typeof or1,
+        expectedRevision: number,
+      ) =>
+        admitStagedQueueIngressFoundation(
+          db,
+          {
+            ...admission,
+            scope: orderedScope,
+            attemptId: "attempt-" + p.id,
+            commandId: "command-" + p.id,
+            userMessageId: p.id,
+            payloadHash: r.digest,
+            expectedRevision,
+          },
+          allowed,
+          {
+            message: {
+              id: p.id,
+              role: "user",
+              parts: [{ type: "text", text: p.text }],
+            },
+            modelId: p.modelId ?? null,
+            reasoningEffort: p.reasoningEffort ?? null,
+            generation: r.generation,
+          },
+        );
+      expect(await orderedAdmit(op2, or2, 0)).toMatchObject({
+        outcome: "conflict",
+        revision: 0,
+      });
+      const duplicate = await Promise.all([
+        orderedAdmit(op1, or1, 0),
+        orderedAdmit(op1, or1, 0),
+      ]);
+      expect(duplicate.map((x) => x.outcome).sort()).toEqual([
+        "accepted",
+        "receipt",
+      ]);
+      expect(await orderedAdmit(op2, or2, 1)).toMatchObject({
+        outcome: "blocked",
+        revision: 1,
+      });
+      expect(
+        await applyIngressFoundation(
+          db,
+          {
+            type: "stop",
+            scope: orderedScope,
+            attemptId: "attempt-" + op1.id,
+            expectedRevision: 1,
+          },
+          allowed,
+        ),
+      ).toMatchObject({ outcome: "cancelled", revision: 2 });
+      expect(await orderedAdmit(op2, or2, 2)).toMatchObject({
+        outcome: "accepted",
+        revision: 3,
+      });
+      expect(await orderedAdmit(op1, or1, 0)).toMatchObject({
+        outcome: "receipt",
+        revision: 3,
+      });
+      // Genuine V1 materialization with its still-existing row cannot be
+      // recertified just by passing its current body to staged admission.
+      const older = await makeScope("v1-admission");
+      const oldPrompt = prompt("v1-admission-prompt");
+      await add(older, oldPrompt);
+      expect(
+        (await dequeue(older.chatId, { ...older, kind: "interactive" }))
+          .dequeued?.message.id,
+      ).toBe(oldPrompt.id);
+      expect(
+        await admitStagedQueueIngressFoundation(
+          db,
+          {
+            ...admission,
+            scope: {
+              chatId: older.chatId,
+              sessionId: older.sessionId,
+              tenantId: older.userId,
+              ownershipEpoch: older.ownershipEpoch,
+            },
+            userMessageId: oldPrompt.id,
+          },
+          allowed,
+          {
+            ...origin,
+            message: {
+              id: oldPrompt.id,
+              role: "user",
+              parts: [{ type: "text", text: oldPrompt.text }],
+            },
+            generation: "2",
+          },
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
       // A rollback can reallocate an uncommitted number; committed generations
       // are monotonic and never reissued as a new receipt for the same ID.
     } finally {
