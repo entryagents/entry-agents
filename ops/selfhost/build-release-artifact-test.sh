@@ -11,7 +11,11 @@ cat > "$work/bin/git" <<'EOF'
 set -eu
 [[ -z ${PRODUCTION_SENTINEL:-} ]]
 case "$1" in
-  clone) mkdir -p "${@: -1}/apps/web";;
+  clone)
+    mkdir -p "${@: -1}/apps/web"
+    printf '%s\n' 'PUBLIC_PLACEHOLDER=' > "${@: -1}/apps/web/.env.example"
+    printf '%s\n' 'retain me' > "${@: -1}/apps/web/env.example.md"
+    ;;
   rev-parse) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
   *) exit 99;;
 esac
@@ -26,6 +30,10 @@ case "$*" in
   'pnpm --dir apps/web exec next build --webpack')
     [[ $NEXT_PUBLIC_APP_URL == https://fixture.example ]]
     [[ $ENTRY_SELF_HOST_RELEASE_SHA == aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ]]
+    [[ -f apps/web/.env.example ]]
+    if [[ $NEXT_PUBLIC_GITHUB_APP_SLUG == fixture-private-env ]]; then
+      printf '%s\n' 'SYNTHETIC_PRIVATE_VALUE=not-a-real-secret' > apps/web/.env.local
+    fi
     mkdir -p apps/web/.next
     printf '%s\n' "$NEXT_DEPLOYMENT_ID" > apps/web/.next/BUILD_ID
     printf '{"config":{"deploymentId":"%s"}}\n' "$NEXT_DEPLOYMENT_ID" > apps/web/.next/required-server-files.json
@@ -50,6 +58,26 @@ EOF
 bash "$here/build-release-artifact.sh" "$sha" "$work/config.json" "$work/good"
 test -s "$work/good/receipt.json"
 test -s "$work/good/entry-release-$sha.tar.gz"
+tar -tzf "$work/good/entry-release-$sha.tar.gz" > "$work/members.txt"
+if grep -Fx './apps/web/.env.example' "$work/members.txt"; then
+  echo "Public setup template leaked into release archive" >&2; exit 1
+fi
+grep -Fx './apps/web/env.example.md' "$work/members.txt"
+# Match the deployed restore filter's private-name check on every component
+# of this known fixture archive, without weakening or invoking that filter.
+python3 - "$work/good/entry-release-$sha.tar.gz" <<'PYTEST'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    assert all(not any(p == ".git" or p == ".npmrc" or p.startswith(".env")
+                       for p in pathlib.PurePosixPath(member.name).parts)
+               for member in archive)
+PYTEST
+sed 's/"NEXT_PUBLIC_GITHUB_APP_SLUG":""/"NEXT_PUBLIC_GITHUB_APP_SLUG":"fixture-private-env"/' \
+  "$work/config.json" > "$work/private-env.json"
+if bash "$here/build-release-artifact.sh" "$sha" "$work/private-env.json" "$work/private-env"; then
+  echo "Unexpected private env success" >&2; exit 1
+fi
+[[ ! -e "$work/private-env/receipt.json" && ! -e "$work/private-env/entry-release-$sha.tar.gz" ]]
 if bash "$here/build-release-artifact.sh" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$work/config.json" "$work/mismatch"; then
   echo "Unexpected mismatched source success" >&2; exit 1
 fi
@@ -59,4 +87,4 @@ if bash "$here/build-release-artifact.sh" "$sha" "$work/bad.json" "$work/invalid
   echo "Unexpected non-allowlisted config success" >&2; exit 1
 fi
 [[ ! -e "$work/invalid/receipt.json" ]]
-echo "PASS: synthetic build, source mismatch, forbidden environment field"
+echo "PASS: synthetic build, exact public-template omission, private-env rejection, source mismatch, forbidden environment field"

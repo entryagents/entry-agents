@@ -64,7 +64,13 @@ mapfile -d '' -t public < "$work/public.env"
 rm -rf apps/web/.next/cache
 printf '%s\n' "$sha" > RELEASE_SHA
 artifact="$out/entry-release-$sha.tar.gz"
-tar --exclude='./.git' --exclude='*/.next/cache' --exclude='*/.turbo' -czf "$artifact.partial" .
+# The self-host restore filter rejects every .env-prefixed path component,
+# including the tracked public setup template. Keep that file in the source
+# checkout, but omit this exact non-runtime path from every sealed archive.
+# Do not broaden this to a wildcard: unexpected runtime env files must fail
+# the unchanged artifact verifier rather than be hidden.
+tar --exclude='./.git' --exclude='*/.next/cache' --exclude='*/.turbo' \
+  --anchored --exclude='./apps/web/.env.example' -czf "$artifact.partial" .
 digest=$(sha256sum "$artifact.partial" | cut -d ' ' -f1)
 python3 "$script_dir/verify-release-artifact.py" "$artifact.partial" --sha "$sha" --digest "$digest" > "$out/receipt.json.partial"
 mv -- "$artifact.partial" "$artifact"
