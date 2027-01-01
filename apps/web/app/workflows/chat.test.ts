@@ -1163,6 +1163,11 @@ beforeEach(() => {
     "gpt-4",
     "openai/gpt-5.4",
     "anthropic/claude-opus-4.6",
+    "gateway/latest-model",
+    "fixture/model-a",
+    "fixture/model-b",
+    "fixture/free",
+    "fixture/paid",
   ].map((id) => ({
     id,
     name: "Synthetic fixture",
@@ -2959,6 +2964,16 @@ describe("runAgentWorkflow", () => {
           prompt: "Synthetic required usage",
           stopWhen: realAiModule.stepCountIs(1),
         });
+      if (name === "unpriced" || name === "invalid-price") {
+        await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+          "pricing could not be verified",
+        );
+        expect(providerCalls).toBe(0);
+        expect(meteredDebits).not.toHaveBeenCalled();
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+        return;
+      }
       await runAgentWorkflow(makeOptions());
       expect(providerCalls).toBe(1);
       expect(
@@ -2973,11 +2988,7 @@ describe("runAgentWorkflow", () => {
           text: "Visible verified result",
         }),
       );
-      if (
-        name === "missing-both" ||
-        name === "unpriced" ||
-        name === "invalid-price"
-      ) {
+      if (name === "missing-both") {
         expect(final.metadata?.usageCostUnverified).toBe(true);
         expect(final.metadata?.stepBreakdown?.at(-1)?.usageCostUnverified).toBe(
           true,
@@ -3010,12 +3021,7 @@ describe("runAgentWorkflow", () => {
         expect(final.metadata?.stepBreakdown?.at(-1)?.cost).toBe(0);
         expect(final.metadata?.lastStepCost).toBe(0);
       }
-      if (
-        input === undefined ||
-        output === undefined ||
-        name === "unpriced" ||
-        name === "invalid-price"
-      ) {
+      if (input === undefined || output === undefined) {
         const notice = final.metadata?.turnError;
         expect(notice).toContain("lower bound");
         expect(spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3]).toBe(
@@ -3136,20 +3142,30 @@ describe("runAgentWorkflow", () => {
               }),
             },
           });
-        await runAgentWorkflow(
-          makeOptions(
-            kind === "review"
-              ? { prReviewRunId: "review-test", unattended: true, maxSteps: 10 }
-              : kind === "automation"
-                ? {
-                    automationRunId: "run-test",
-                    automationId: "auto-test",
-                    unattended: true,
-                    maxSteps: 10,
-                  }
-                : { maxSteps: 10 },
-          ),
+        const options = makeOptions(
+          kind === "review"
+            ? { prReviewRunId: "review-test", unattended: true, maxSteps: 10 }
+            : kind === "automation"
+              ? {
+                  automationRunId: "run-test",
+                  automationId: "auto-test",
+                  unattended: true,
+                  maxSteps: 10,
+                }
+              : { maxSteps: 10 },
         );
+        if (condition !== "missing-input") {
+          await expect(runAgentWorkflow(options)).rejects.toThrow(
+            "pricing could not be verified",
+          );
+          expect(toolCalls).toBe(0);
+          expect(providerCalls).toBe(0);
+          expect(meteredDebits).not.toHaveBeenCalled();
+          expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+          expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+          return;
+        }
+        await runAgentWorkflow(options);
         expect(toolCalls).toBe(1);
         expect(providerCalls).toBe(1);
         expect(
@@ -3164,11 +3180,6 @@ describe("runAgentWorkflow", () => {
             text: "Visible verified result",
           }),
         );
-        if (condition !== "missing-input") {
-          expect(final.metadata?.stepBreakdown?.at(-1)?.cost).toBeUndefined();
-          expect(final.metadata?.totalMessageCost).toBeUndefined();
-          expect(meteredDebits).not.toHaveBeenCalled();
-        }
         {
           const notice = final.metadata?.turnError;
           expect(notice).toContain("lower bound");
@@ -6773,8 +6784,18 @@ describe("runAgentWorkflow", () => {
     agentFinishReason = "other";
     agentRawFinishReason = "provider_other";
     mockModelCostCatalog = [
-      { id: "gpt-4", name: "Known model", modelType: "language" },
-      { id: "test-model", name: "Known provider model", modelType: "language" },
+      {
+        id: "gpt-4",
+        name: "Known model",
+        modelType: "language",
+        cost: { input: 0, output: 0 },
+      },
+      {
+        id: "test-model",
+        name: "Known provider model",
+        modelType: "language",
+        cost: { input: 0, output: 0 },
+      },
     ];
     agentResponseMessages = [
       {
@@ -7087,7 +7108,12 @@ describe("runAgentWorkflow", () => {
     agentRawFinishReason = undefined;
     agentPostFinishFault = true;
     mockModelCostCatalog = [
-      { id: "gpt-4", name: "Known model", modelType: "language" },
+      {
+        id: "gpt-4",
+        name: "Known model",
+        modelType: "language",
+        cost: { input: 0, output: 0 },
+      },
     ];
     agentAssistantParts = [
       { type: "step-start" },
@@ -7964,42 +7990,45 @@ describe("runAgentWorkflow", () => {
     );
   });
 
-  [true, false].forEach((withFinishPart) => {
-    test(`omits cost metadata and stops when model pricing is unavailable (finish part ${withFinishPart})`, async () => {
-      mockModelCostCatalog = [];
-      if (withFinishPart)
-        agentStreamParts = [
-          {
-            type: "finish-step",
-            finishReason: "stop",
-            rawFinishReason: "provider_stop",
-            usage: agentTotalUsage,
-          },
-        ];
-
-      await runAgentWorkflow(makeOptions());
-
-      const persistCalls = spies.persistAssistantMessageInternal.mock
-        .calls as unknown[][];
-      const persistedMessage = persistCalls.at(-1)?.[1] as {
-        metadata?: {
-          lastStepCost?: number;
-          totalMessageCost?: number;
-        };
-      };
-
-      expect(persistedMessage.metadata?.lastStepCost).toBeUndefined();
-      expect(persistedMessage.metadata?.totalMessageCost).toBeUndefined();
-      expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
-        "session-1",
-        "failed",
-        expect.objectContaining({ finishReason: "usage_unverified" }),
-        expect.any(String),
+  test.each([
+    { name: "catalog absent", cost: undefined },
+    { name: "model price absent", cost: null },
+    { name: "input-only price", cost: { input: 1 } },
+    { name: "output-only price", cost: { output: 2 } },
+    { name: "invalid rate", cost: { input: -1, output: 2 } },
+  ])(
+    "refuses an unpriced model before the first provider invocation ($name)",
+    async ({ cost }) => {
+      mockModelCostCatalog =
+        cost === undefined
+          ? []
+          : [
+              {
+                id: "gpt-4",
+                name: "Synthetic",
+                modelType: "language",
+                cost: cost ?? undefined,
+              },
+            ];
+      await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+        "pricing could not be verified",
       );
+      expect(agentStreamAttempts).toBe(0);
+      expect(meteredDebits).not.toHaveBeenCalled();
       expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
       expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
-    });
-  });
+      const final = spies.persistAssistantMessage.mock.calls.at(
+        -1,
+      )?.[1] as WebAgentUIMessage;
+      expect(final.metadata?.turnError).toContain(
+        "pricing could not be verified",
+      );
+      expect(final.metadata?.usageCostUnverified).toBeUndefined();
+      expect(final.metadata?.totalMessageCost).toBeUndefined();
+      const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
+      expect(recorded.at(-1)?.[5]).toMatchObject({ status: "failed" });
+    },
+  );
 
   test("refreshes lifecycle activity before clearing the active stream", async () => {
     acquireFixtureWorkspace();

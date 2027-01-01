@@ -227,6 +227,7 @@ import {
   toFriendlyChatErrorText,
   toSafeChatError,
   CONTINUATION_CHECKPOINT_UNCONFIRMED,
+  MODEL_PRICING_UNAVAILABLE_NOTICE,
 } from "@/lib/chat/friendly-error";
 import {
   sanitizeSelectedModelIdForSession,
@@ -7116,8 +7117,8 @@ const runAgentStep = async (
       cost: activeModel?.cost,
     });
     if (spendCap.blockReason === "unpriced") {
-      throw new Error(
-        "Model credit limits cannot be verified without model pricing. Choose a model with a known price.",
+      throw new FatalError(
+        toSafeChatError(MODEL_PRICING_UNAVAILABLE_NOTICE).message,
       );
     }
     if (spendCap.blockReason === "turn") {
@@ -7142,6 +7143,23 @@ const runAgentStep = async (
       throw new DOMException(
         "Credit balance exhausted before step start",
         "AbortError",
+      );
+    }
+
+    // Even neutral-credit and admin turns must not spend against a catalog
+    // we cannot verify. This admission-only check uses the same rate and model
+    // identity validation as the existing post-inference estimator; it never
+    // records a debit, changes tariffs, or changes priced-turn output caps.
+    if (
+      estimateStepCost(
+        undefined,
+        modelId,
+        { inputTokens: estimatedInputTokens, outputTokens: 0 },
+        modelCostCatalog,
+      ) === undefined
+    ) {
+      throw new FatalError(
+        toSafeChatError(MODEL_PRICING_UNAVAILABLE_NOTICE).message,
       );
     }
 
