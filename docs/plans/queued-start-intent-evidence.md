@@ -208,3 +208,41 @@ transaction's locked scope is identical. The admission rechecks the
 returned receipt identity, generation and digest against the immutable
 decision target. This also protects the standalone receipt lookup and
 prevents a later caller mutation from redirecting the admitted message.
+
+## Staged queue preparation, not reservation
+
+An internal, unwired prepareStagedQueueIngressFoundation now verifies the
+same immutable V2 origin against the exact already-admitted attempt under
+the existing owner/session/chat and current message-row locks. It requires
+the new-turn mode, exact command ID, user message ID, payload hash,
+materialization generation, entitlement, revision and current attempt.
+Its canonical detached body/settings witness is prepared synchronously
+before any await and recertified against the original lifetime binding
+in the transaction. No new attempt table, schema field or separate
+authority is introduced.
+
+A successful staged preparation advances only the existing attempt's
+pending-to-prepared CAS. If the commit acknowledgement was lost, an exact
+retry at the immediately previous revision can return the already-committed
+receipt for the same current prepared attempt, only if its receipt is
+still verified and there is no reservation, run, gate, revoked entitlement
+or legacy owner. The retry cannot mutate state or constitute a second
+authorization. Terminal, stale or reconstructed origins do not qualify.
+Explicit exact Stop remains available.
+
+**Reservation stays unavailable.** The direct prepare and effect
+boundaries still exclude queue-origin facts. Even a syntactically valid
+release-bound reservation witness is not a current-serving controller
+attestation; the native database fixture proves such a witness cannot
+reserve a staged prepared queue attempt. The existing Node 24/Workflow SDK
+and actual disposable Postgres World fixture continues to demonstrate
+old-release continuation affinity and a committed queue effect whose caller
+lost the acknowledgement. That demonstrates the need for a real
+controller; it does not prove the serving release for independent queued
+work or that an unknown start can be repeated safely.
+
+The stage is not mounted on a runtime route or producer. No dispatch SDK
+call, model call, release promotion, fallback, migration or live activation
+is added. Atomic first queue materialization + admission handoff, explicit
+origin discriminator, current-serving release control, and old-worker
+fencing remain prerequisites for any actual reservation or execution.
