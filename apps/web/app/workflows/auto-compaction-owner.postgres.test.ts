@@ -80,6 +80,12 @@ test.skipIf(!port || port > 65535)(
         "retry-tier1",
         "retry-nonjson",
         "genuine-noop",
+        "unpriced-gateway",
+        "unpriced-scaledown",
+        "unpriced-invalid",
+        "unpriced-fetch-failure",
+        "zero-priced",
+        "priced-scaledown",
       ]) {
         await sql`insert into chats(id,session_id,title,status,active_stream_id) values (${id},'fixture-session','Fixture','running','wrun_fixture')`;
         await sql`insert into chat_messages(id,chat_id,role,parts) values (${id + "-anchor"},${id},'user',${sql.json([{ type: "text", text: "Synthetic task" }])})`;
@@ -126,6 +132,11 @@ test.skipIf(!port || port > 65535)(
           }
         | undefined;
       let summaries = 0;
+      let scaleDownCalls = 0;
+      let catalogCalls = 0;
+      let scaleDownConfigured = false;
+      let catalogMode: "priced" | "zero" | "missing" | "invalid" | "error" =
+        "priced";
       let fixtureSummary = "Synthetic summary";
       let tailMutation = false;
       let nonJsonProjection = false;
@@ -178,10 +189,31 @@ test.skipIf(!port || port > 65535)(
         selectProtectedRecentStart: () => 12,
         estimateMessagesTokens: () => 1000,
         SYSTEM_AND_TOOLS_OVERHEAD_TOKENS: 100,
-        isScaleDownConfigured: () => false,
+        isScaleDownConfigured: () => scaleDownConfigured,
+        scaleDownSummarize: async () => {
+          scaleDownCalls++;
+          return "Synthetic ScaleDown summary";
+        },
       }));
       mock.module("@/lib/models-with-context", () => ({
         resolveGatewayModel: async () => ({}),
+        fetchModelCostCatalog: async () => {
+          catalogCalls++;
+          if (catalogMode === "error")
+            throw new Error("Synthetic catalog error");
+          if (catalogMode === "missing") return [];
+          return [
+            {
+              id: "fixture-model",
+              cost:
+                catalogMode === "invalid"
+                  ? { input: 1, output: -1 }
+                  : catalogMode === "zero"
+                    ? { input: 0, output: 0 }
+                    : { input: 1, output: 2 },
+            },
+          ];
+        },
       }));
       const { compactAndCheckpointStep } = await import("./chat-compaction");
       const snapshot = async (id: string) => {
@@ -242,8 +274,10 @@ test.skipIf(!port || port > 65535)(
       expect(valid.didCheckpoint).toBe(true);
       expect(valid.publicationUnconfirmed).toBeUndefined();
       mode = "noop";
+      const noopCatalogBefore = catalogCalls;
       const noop = await run("genuine-noop");
       expect(noop.changed).toBe(false);
+      expect(catalogCalls).toBe(noopCatalogBefore);
       expect(noop.publicationUnconfirmed).toBeUndefined();
       expect(await snapshot("genuine-noop")).toEqual(zero);
       mode = "tier2";
@@ -295,6 +329,7 @@ test.skipIf(!port || port > 65535)(
       expect(summaries).toBe(before);
       metadataAvailable = true;
       mode = "tier1";
+      const tier1CatalogBefore = catalogCalls;
       const tier1 = await run(
         "tier1-stopped",
         () => sql`update chats set status='cancelled' where id='tier1-stopped'`,
@@ -309,6 +344,7 @@ test.skipIf(!port || port > 65535)(
         revision: 1,
         activity: true,
       });
+      expect(catalogCalls).toBe(tier1CatalogBefore);
       mode = "tier2";
       fixtureStepId = "step-fixture-retry";
       fixtureAttempt = 1;
@@ -422,6 +458,45 @@ test.skipIf(!port || port > 65535)(
       ).toEqual([
         { id: "later-manual", summary_text: "Later valid manual snapshot" },
       ]);
+
+      // Long Tier 2 history reaches the real compaction implementation,
+      // with both external summarizers represented by counted synthetic calls.
+      fixtureStepId = undefined;
+      fixtureAttempt = 1;
+      for (const [id, catalog, configured] of [
+        ["unpriced-gateway", "missing", false],
+        ["unpriced-scaledown", "missing", true],
+        ["unpriced-invalid", "invalid", true],
+        ["unpriced-fetch-failure", "error", true],
+      ] as const) {
+        catalogMode = catalog;
+        scaleDownConfigured = configured;
+        const providerBefore = [summaries, scaleDownCalls];
+        const result = await run(id);
+        expect([summaries, scaleDownCalls]).toEqual(providerBefore);
+        expect(result.didCheckpoint).toBe(true);
+        expect(result.publicationUnconfirmed).toBeUndefined();
+        expect(await snapshot(id)).toEqual({
+          checkpoints: 1,
+          notices: 1,
+          revision: 1,
+          activity: true,
+        });
+      }
+      catalogMode = "zero";
+      scaleDownConfigured = false;
+      const zeroBefore = summaries;
+      expect((await run("zero-priced")).didCheckpoint).toBe(true);
+      expect(summaries).toBe(zeroBefore + 1);
+      catalogMode = "priced";
+      scaleDownConfigured = true;
+      const scaleDownBefore = [summaries, scaleDownCalls];
+      expect((await run("priced-scaledown")).didCheckpoint).toBe(true);
+      expect([summaries, scaleDownCalls]).toEqual([
+        scaleDownBefore[0],
+        scaleDownBefore[1] + 1,
+      ]);
+      scaleDownConfigured = false;
 
       mode = "tier1";
       fixtureStepId = "step-retry-tier1";

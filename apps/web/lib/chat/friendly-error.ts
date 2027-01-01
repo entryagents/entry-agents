@@ -42,6 +42,9 @@ export function toSafeChatError(message: string): Error {
   return new Error(`${SAFE_CHAT_ERROR_PREFIX}${message}`);
 }
 
+export const MODEL_PRICING_UNAVAILABLE_NOTICE =
+  "Model unavailable: pricing could not be verified. Switch models or try again later.";
+
 export const CONTINUATION_CHECKPOINT_UNCONFIRMED =
   "Continuation assistant checkpoint was not confirmed.";
 
@@ -154,6 +157,7 @@ const LEGACY_REPEAT_FAILURE_SUFFIX =
   " This looks like a repeating issue rather than a one-off, so retrying probably won't help -- try switching models, or let us know if it keeps happening.";
 
 const FRIENDLY_ERROR_NOTICES = new Set<string>([
+  MODEL_PRICING_UNAVAILABLE_NOTICE,
   ...Object.values(CATEGORY_MESSAGES),
   ...Object.values(REPEAT_CATEGORY_MESSAGES),
   ...LEGACY_CATEGORY_MESSAGES,

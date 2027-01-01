@@ -342,10 +342,29 @@ export const compactAndCheckpointStep = async (params: {
   );
   let summaryText = "";
 
+  // Tier 2 can run before the main model's per-step pricing admission.
+  // If the selected model cannot be priced, use the existing deterministic
+  // summary rather than contacting either external summarizer. Tier 1
+  // remains local and does not fetch the pricing catalog.
+  let allowProviderSummary = false;
+  try {
+    const { fetchModelCostCatalog } = await import("@/lib/models-with-context");
+    const { estimateStepCost } = await import("./gateway-metadata");
+    allowProviderSummary =
+      estimateStepCost(
+        undefined,
+        params.modelId,
+        { inputTokens: 1, outputTokens: 1200 },
+        await fetchModelCostCatalog(),
+      ) !== undefined;
+  } catch {
+    // No trustworthy price evidence: deterministic fallback only.
+  }
+
   try {
     const { isScaleDownConfigured, scaleDownSummarize } =
       await import("@entry-agents/agent");
-    if (isScaleDownConfigured()) {
+    if (allowProviderSummary && isScaleDownConfigured()) {
       const compressedSummary = await scaleDownSummarize({
         text: compactionPrompt,
         instructions: compactionSystemPrompt,
@@ -362,7 +381,7 @@ export const compactAndCheckpointStep = async (params: {
     );
   }
 
-  if (!summaryText) {
+  if (!summaryText && allowProviderSummary) {
     try {
       const { resolveGatewayModel } = await import("@/lib/models-with-context");
       const modelInstance = await resolveGatewayModel(params.modelId);
