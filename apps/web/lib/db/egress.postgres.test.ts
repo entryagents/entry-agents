@@ -409,9 +409,10 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
         getChatById("c20", { omitQueuedPrompts: true }),
       );
       expect(statements.join(" ")).not.toContain('"queued_prompts"');
-      expect(leanChatPageRead.result).toEqual(
-        stripQueue(fullChatPageRead.result!),
-      );
+      if (!fullChatPageRead.result) throw new Error("Fixture chat missing");
+      const { queuedPrompts: _unusedQueue, ...expectedPageMetadata } =
+        fullChatPageRead.result;
+      expect(leanChatPageRead.result).toEqual(expectedPageMetadata);
       expect(leanChatPageRead.result).not.toHaveProperty("queuedPrompts");
       expect(leanChatPageRead.bytes).toBeLessThan(fullChatPageRead.bytes / 100);
       const fullPageJson = Buffer.byteLength(
