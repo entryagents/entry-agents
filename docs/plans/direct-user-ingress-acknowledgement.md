@@ -56,3 +56,33 @@ contenders using the real Drizzle helper. A real concurrent archive is
 paused in both lock orders to prove serial acknowledgement or refusal,
 not an archive commit followed by a queued write. The normal workflow fallback
 tests preserve valid retries and reject a different or absent row.
+
+## Queued user body materialization
+
+A queue item is a new independent user turn, not the predecessor's
+compaction continuation. Before removing the selected queue head, the
+existing dequeue transaction locks its owning session, locks the chat,
+and confirms the exact server-owned message row. Previous code only
+checked the message ID/chat/role, so a conflicting retained body could
+silently consume a different queued user command.
+
+New materializations record a separate SHA-256 queue receipt binding the
+owner, session, chat, message body, selected model and reasoning effort.
+The check compares retained parts and the receipt; an edited command
+cannot match a differently materialized receipt. A historical
+receipt-free row can confirm only the exact retained lossless body, not
+the provenance or settings of an old dispatch. A known direct receipt is
+not a queue receipt. Queue removal must return an acknowledgement even
+outside the shadow cohort; otherwise the whole transaction rolls back.
+
+This receipt is **not** a permission to start a Workflow run. It does not
+prove a materialization attempt was claimed, the predecessor was fenced,
+a new release is currently serving or an ambiguous SDK start failed.
+The current legacy dequeue/start/claim and launch-failure restore path is
+unchanged. Do not enable the dormant ingress foundation or reuse a
+predecessor release pin for a new queued turn on the basis of this patch.
+A future controller must durably bind the exact queue receipt and current
+release under its existing admission authority, reconcile unknown starts
+without redispatch, and preserve retained predecessor release routing for
+continuations only. Queue payload bytes are not duplicated in the
+receipt; no migration or additional inference call is needed.

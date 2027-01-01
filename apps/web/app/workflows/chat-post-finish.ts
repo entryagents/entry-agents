@@ -1527,6 +1527,18 @@ export async function dequeueQueuedPromptWithAdmission(
           return { dequeued: null, blockedReason: access.reason };
       }
 
+      const [ownedSession] = await tx
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(
+          and(
+            eq(sessions.id, candidate.sessionId),
+            eq(sessions.userId, candidate.ownerId),
+          ),
+        )
+        .for("share");
+      if (!ownedSession) return { dequeued: null };
+
       // Preserve managed billing's user SHARE first, then session SHARE,
       // then the existing chat lock. Never lock session after chat.
       const shadowScope =
@@ -1641,64 +1653,6 @@ export async function dequeueQueuedPromptWithAdmission(
         parts,
       };
 
-      // The queued item is not consumed until its exact user-message row
-      // is durable. Both writes commit (or roll back) in this transaction.
-      const [inserted] = await tx
-        .insert(chatMessages)
-        .values({
-          id: userMessage.id,
-          chatId,
-          role: "user",
-          parts: sanitizeMessageForDatabase(userMessage),
-        })
-        .onConflictDoNothing({ target: chatMessages.id })
-        .returning({ id: chatMessages.id });
-      if (!inserted) {
-        const [existing] = await tx
-          .select({ id: chatMessages.id })
-          .from(chatMessages)
-          .where(
-            and(
-              eq(chatMessages.id, userMessage.id),
-              eq(chatMessages.chatId, chatId),
-              eq(chatMessages.role, "user"),
-            ),
-          )
-          .limit(1);
-        if (!existing) throw new Error("Queued user message ID scope conflict");
-      }
-      const removeHead = tx
-        .update(chats)
-        .set({
-          queuedPrompts: rest.length > 0 ? rest : null,
-          updatedAt: new Date(),
-        })
-        .where(eq(chats.id, chatId));
-      if (
-        inserted &&
-        shadowScope &&
-        journal &&
-        journal.isBoundedContinuityId(userMessage.id)
-      ) {
-        // A first insertion is the only materialization fact. Launch-failure
-        // restoration may dequeue this same ID again, but its existing user
-        // row is not a second materialization. Confirm the actual head
-        // removal before appending; any failure rolls back both writes.
-        const [updated] = await removeHead.returning({ id: chats.id });
-        if (!updated) throw new Error("Queued prompt removal was not applied");
-        await journal.appendQueuedPromptMaterialization(tx, {
-          chatId,
-          tenantId: shadowScope.tenantId,
-          userMessageId: inserted.id,
-          queueAfterCount: rest.length,
-        });
-      } else {
-        // Historical IDs outside the bounded journal contract and messages
-        // already materialized by older code retain legacy behavior, without
-        // retrospectively certifying a first insertion.
-        await removeHead;
-      }
-
       const queuedModelId =
         typeof first.modelId === "string" && first.modelId
           ? first.modelId
@@ -1707,6 +1661,82 @@ export async function dequeueQueuedPromptWithAdmission(
         typeof first.reasoningEffort === "string" && first.reasoningEffort
           ? first.reasoningEffort
           : null;
+      const {
+        prepareQueuedUserBody,
+        queuedUserBodyMetadata,
+        existingQueuedUserBodyMatches,
+      } = await import("@/lib/chat/queued-user-body");
+      const prepared = prepareQueuedUserBody(
+        { userId: candidate.ownerId, sessionId: candidate.sessionId, chatId },
+        userMessage,
+        queuedModelId,
+        queuedReasoningEffort,
+      );
+
+      // The queued item is not consumed until its exact user-message row
+      // is durable. Both writes commit (or roll back) in this transaction.
+      const [inserted] = await tx
+        .insert(chatMessages)
+        .values({
+          id: userMessage.id,
+          chatId,
+          role: "user",
+          parts: prepared.body.sanitized,
+          metadata: queuedUserBodyMetadata(prepared),
+        })
+        .onConflictDoNothing({ target: chatMessages.id })
+        .returning({ id: chatMessages.id });
+      if (!inserted) {
+        const [existing] = await tx
+          .select({
+            id: chatMessages.id,
+            role: chatMessages.role,
+            parts: chatMessages.parts,
+            metadata: chatMessages.metadata,
+          })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.id, userMessage.id),
+              eq(chatMessages.chatId, chatId),
+              eq(chatMessages.role, "user"),
+            ),
+          )
+          // Legacy transcript deletes may lock messages before the chat.
+          // A contended message row must roll back instead of deadlocking.
+          .for("share", { noWait: true })
+          .limit(1);
+        if (!existing || !existingQueuedUserBodyMatches(existing, prepared))
+          throw new Error("Queued user message ID/body conflict");
+      }
+      const removeHead = tx
+        .update(chats)
+        .set({
+          queuedPrompts: rest.length > 0 ? rest : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(chats.id, chatId));
+      // All paths must prove the exact head was removed before acknowledging
+      // materialization. A skipped UPDATE must roll back the saved row too.
+      const [updated] = await removeHead.returning({ id: chats.id });
+      if (!updated) throw new Error("Queued prompt removal was not applied");
+      if (
+        inserted &&
+        shadowScope &&
+        journal &&
+        journal.isBoundedContinuityId(userMessage.id)
+      ) {
+        // A first insertion is the only materialization fact. Launch-failure
+        // restoration may dequeue this same ID again, but its existing user
+        // row is not a second materialization. Any journal error rolls back
+        // the confirmed head removal and saved message together.
+        await journal.appendQueuedPromptMaterialization(tx, {
+          chatId,
+          tenantId: shadowScope.tenantId,
+          userMessageId: inserted.id,
+          queueAfterCount: rest.length,
+        });
+      }
 
       return {
         dequeued: withoutUndefined({

@@ -87,6 +87,7 @@ mock.module("@/lib/db/client", () => ({
                     throw new Error("fixture billing DB unavailable");
                   return [{ plan, billingCycleAnchor: anchor, isAdmin: admin }];
                 }
+                if (name === "sessions") return [{ id: "session" }];
                 return [
                   {
                     queuedPrompts: stagedQueue,
@@ -117,17 +118,26 @@ mock.module("@/lib/db/client", () => ({
         }),
         update: (table: Table) => ({
           set: (patch: Row) => ({
-            where: async () => {
-              calls.push(`update:${getTableName(table)}`);
-              if (
-                failQueueRestore &&
-                Array.isArray(patch.queuedPrompts) &&
-                patch.queuedPrompts.length
-              )
-                throw new Error("Former restore outage");
-              stagedQueue = Array.isArray(patch.queuedPrompts)
-                ? (patch.queuedPrompts as Row[])
-                : [];
+            where: () => {
+              const apply = async () => {
+                calls.push(`update:${getTableName(table)}`);
+                if (
+                  failQueueRestore &&
+                  Array.isArray(patch.queuedPrompts) &&
+                  patch.queuedPrompts.length
+                )
+                  throw new Error("Former restore outage");
+                stagedQueue = Array.isArray(patch.queuedPrompts)
+                  ? (patch.queuedPrompts as Row[])
+                  : [];
+              };
+              const applied = apply();
+              return Object.assign(applied, {
+                returning: async () => {
+                  await applied;
+                  return [{ id: "chat" }];
+                },
+              });
             },
           }),
         }),
@@ -210,6 +220,7 @@ test("paid admission commits exact transcript with queue pop before workflow sta
   ]);
   expect(calls).toEqual([
     "lock:users:share",
+    "lock:sessions:share",
     "lock:chats:update",
     "insert:chat_messages",
     "update:chats",
