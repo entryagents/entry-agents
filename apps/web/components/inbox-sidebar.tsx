@@ -28,7 +28,7 @@ import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { usePathname, useRouter } from "next/navigation";
 import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { BranchPickerDialog } from "@/components/branch-picker-dialog";
 import { FeedbackDialog } from "@/components/feedback-dialog";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -70,10 +70,9 @@ import type { Session as AuthSession } from "@/lib/session/types";
 import { groupSessionsByProject } from "@/lib/sessions/group-projects";
 
 import {
-  isSessionListAuthorityError,
-  requireSessionListIdentity,
-} from "@/lib/sessions/list-cache";
-import { FetchError } from "@/lib/swr";
+  ARCHIVED_SESSIONS_PAGE_SIZE,
+  useArchivedSidebarHistory,
+} from "@/hooks/use-archived-sidebar-history";
 
 type InboxSidebarProps = {
   sessions: SessionWithUnread[];
@@ -106,18 +105,6 @@ type InboxSidebarProps = {
   initialUser?: AuthSession["user"];
 };
 
-type ArchivedSessionsResponse = {
-  userId?: string;
-  sessions: SessionWithUnread[];
-  archivedCount: number;
-  pagination?: {
-    hasMore: boolean;
-    nextOffset: number;
-  };
-  error?: string;
-};
-
-const ARCHIVED_SESSIONS_PAGE_SIZE = 50;
 const DEFAULT_VISIBLE_CHATS = 7;
 
 function getRepoGroupLabel(session: SessionWithUnread): string {
@@ -160,16 +147,20 @@ export function InboxSidebar({
   const { isMobile, setOpenMobile } = useSidebar();
   const [showArchived, setShowArchived] = useState(false);
   const [importGithubOpen, setImportGithubOpen] = useState(false);
-  const [archivedSessions, setArchivedSessions] = useState<SessionWithUnread[]>(
-    [],
-  );
-  const [archivedSessionsLoading, setArchivedSessionsLoading] = useState(false);
-  const [archivedSessionsError, setArchivedSessionsError] = useState<
-    string | null
-  >(null);
-  const [hasMoreArchivedSessions, setHasMoreArchivedSessions] = useState(false);
-  const archivedRequestInFlightRef = useRef(false);
-  const lastLoadedArchivedCountRef = useRef(0);
+  const {
+    archivedSessions,
+    setArchivedSessions,
+    archivedSessionsLoading,
+    archivedSessionsError,
+    hasMoreArchivedSessions,
+    setHasMoreArchivedSessions,
+    fetchArchivedSessionsPage,
+  } = useArchivedSidebarHistory({
+    userId: initialUser?.id,
+    activeSessionId,
+    showArchived,
+    archivedCount,
+  });
   const [branchPickerRepo, setBranchPickerRepo] = useState<{
     owner: string;
     repo: string;
@@ -177,88 +168,6 @@ export function InboxSidebar({
   const [isCreatingFromBranch, setIsCreatingFromBranch] = useState(false);
   const [archiveConfirmSession, setArchiveConfirmSession] =
     useState<SessionWithUnread | null>(null);
-
-  const fetchArchivedSessionsPage = useCallback(
-    async ({ offset, replace }: { offset: number; replace: boolean }) => {
-      if (!initialUser?.id || archivedRequestInFlightRef.current) {
-        return;
-      }
-
-      archivedRequestInFlightRef.current = true;
-      setArchivedSessionsLoading(true);
-      setArchivedSessionsError(null);
-
-      try {
-        const query = new URLSearchParams({
-          status: "archived",
-          limit: String(ARCHIVED_SESSIONS_PAGE_SIZE),
-          offset: String(offset),
-        });
-        const res = await fetch(`/api/sessions?${query.toString()}`, {
-          cache: "no-store",
-        });
-        const data = (await res.json()) as ArchivedSessionsResponse;
-
-        if (!res.ok) {
-          throw new FetchError(
-            data.error ?? "Failed to load archived sessions",
-            res.status,
-          );
-        }
-
-        requireSessionListIdentity(data, initialUser.id);
-        setArchivedSessions((current) => {
-          if (replace) {
-            return data.sessions;
-          }
-
-          const existingIds = new Set(current.map((session) => session.id));
-          const nextSessions = data.sessions.filter(
-            (session) => !existingIds.has(session.id),
-          );
-
-          return [...current, ...nextSessions];
-        });
-        lastLoadedArchivedCountRef.current = data.archivedCount;
-        setHasMoreArchivedSessions(Boolean(data.pagination?.hasMore));
-      } catch (error) {
-        if (isSessionListAuthorityError(error)) {
-          setArchivedSessions([]);
-          setHasMoreArchivedSessions(false);
-          lastLoadedArchivedCountRef.current = 0;
-        }
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Failed to load archived sessions";
-        setArchivedSessionsError(message);
-      } finally {
-        archivedRequestInFlightRef.current = false;
-        setArchivedSessionsLoading(false);
-      }
-    },
-    [initialUser?.id],
-  );
-
-  useEffect(() => {
-    if (!showArchived) {
-      return;
-    }
-
-    if (archivedCount === 0) {
-      setArchivedSessions([]);
-      setHasMoreArchivedSessions(false);
-      setArchivedSessionsError(null);
-      lastLoadedArchivedCountRef.current = 0;
-      return;
-    }
-
-    if (lastLoadedArchivedCountRef.current === archivedCount) {
-      return;
-    }
-
-    void fetchArchivedSessionsPage({ offset: 0, replace: true });
-  }, [archivedCount, fetchArchivedSessionsPage, showArchived]);
 
   const [desktopSearchQuery, setDesktopSearchQuery] = useState("");
   const [showAllChats, setShowAllChats] = useState(false);
@@ -381,7 +290,13 @@ export function InboxSidebar({
     } catch (err) {
       console.error("Failed to archive session:", err);
     }
-  }, [archiveConfirmSession, archivedCount, onArchiveSession]);
+  }, [
+    archiveConfirmSession,
+    archivedCount,
+    onArchiveSession,
+    setArchivedSessions,
+    setHasMoreArchivedSessions,
+  ]);
 
   const handleUnarchiveSession = useCallback(
     async (session: SessionWithUnread) => {
@@ -396,7 +311,7 @@ export function InboxSidebar({
         console.error("Failed to unarchive session:", err);
       }
     },
-    [onUnarchiveSession],
+    [onUnarchiveSession, setArchivedSessions],
   );
 
   const handleLoadMoreArchivedSessions = useCallback(() => {

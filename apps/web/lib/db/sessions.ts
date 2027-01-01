@@ -1201,18 +1201,32 @@ export function getChatById(
 ): Promise<ChatRunControl | undefined>;
 export function getChatById(
   chatId: string,
-  options?: { runControlOnly?: false },
+  options: { omitQueuedPrompts: true; runControlOnly?: false },
+): Promise<Omit<typeof chats.$inferSelect, "queuedPrompts"> | undefined>;
+export function getChatById(
+  chatId: string,
+  options?: { runControlOnly?: false; omitQueuedPrompts?: false },
 ): Promise<typeof chats.$inferSelect | undefined>;
 export async function getChatById(
   chatId: string,
-  options?: { runControlOnly?: boolean },
-): Promise<ChatRunControl | typeof chats.$inferSelect | undefined> {
+  options?: { runControlOnly?: boolean; omitQueuedPrompts?: boolean },
+): Promise<
+  ChatRunControl | Omit<typeof chats.$inferSelect, "queuedPrompts"> | undefined
+> {
   // Workflow cancellation polls only these two control fields. Do not
   // repeatedly fetch rich queued prompt payloads on their one-second path.
   // Ordinary reads, ownership checks and the queue API retain the full row.
   if (options?.runControlOnly) {
     return db.query.chats.findFirst({
       columns: { status: true, activeStreamId: true },
+      where: eq(chats.id, chatId),
+    });
+  }
+  // Chat first paint and title metadata do not need composer queue payloads.
+  // The dedicated queue endpoint supplies them after hydration.
+  if (options?.omitQueuedPrompts) {
+    return db.query.chats.findFirst({
+      columns: { queuedPrompts: false },
       where: eq(chats.id, chatId),
     });
   }

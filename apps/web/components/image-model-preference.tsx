@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
 import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
 import { formatImageRetailRange } from "@/lib/media/image-catalog";
 import type { UserImageModelSettings } from "@/lib/media/image-user-access";
 import { fetcherNoStore } from "@/lib/swr";
@@ -11,7 +12,8 @@ import { fetcherNoStore } from "@/lib/swr";
 const ENDPOINT = "/api/settings/image-models";
 
 /** A settings-only preference. It never generates images or changes text
- * models, and is hidden unless the current catalog and entitlement allow it. */
+ * models. With runtime enabled, a stale saved choice can be explicitly cleared
+ * even when the catalog or plan currently permits no replacement. */
 export function ImageModelPreference() {
   const { data, error, mutate } = useSWR<UserImageModelSettings>(
     ENDPOINT,
@@ -20,19 +22,16 @@ export function ImageModelPreference() {
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
 
-  if (
-    error ||
-    !data?.runtimeEnabled ||
-    !data.catalogAvailable ||
-    !data.configured ||
-    data.reason ||
-    data.eligibleModels.length === 0
-  ) {
-    return null;
-  }
+  if (error || !data?.runtimeEnabled) return null;
 
   const selected = data.preferredModelId;
   const eligible = data.eligibleModels;
+  const choicesUnavailable =
+    !data.catalogAvailable ||
+    !data.configured ||
+    data.reason !== null ||
+    eligible.length === 0;
+  if (choicesUnavailable && selected === null) return null;
   const inherited = eligible.find((model) => model.id === data.defaultModelId);
   const explicit = eligible.find((model) => model.id === selected);
   const unavailable = selected !== null && !explicit;
@@ -68,6 +67,34 @@ export function ImageModelPreference() {
       setPending(false);
     }
   };
+
+  if (choicesUnavailable) {
+    return (
+      <div className="grid min-w-0 gap-2">
+        <p className="text-sm font-medium">Image model</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p
+            id="preferred-image-model-hint"
+            className="min-w-0 text-xs text-muted-foreground"
+          >
+            Saved model unavailable. Clear to use your plan default when
+            available.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-describedby="preferred-image-model-hint"
+            aria-busy={pending}
+            disabled={pending}
+            onClick={() => void select("")}
+          >
+            Clear saved model
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="grid min-w-0 gap-2">

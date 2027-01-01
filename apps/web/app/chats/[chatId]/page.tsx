@@ -119,14 +119,12 @@ async function getInitialModels() {
   }
 }
 
-async function getChatByIdWithRetry(
-  chatId: string,
-): Promise<Awaited<ReturnType<typeof getChatById>>> {
+async function getChatByIdWithRetry(chatId: string) {
   const maxAttempts = isOptimisticChatId(chatId)
     ? OPTIMISTIC_CHAT_RETRY_ATTEMPTS
     : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const chat = await getChatById(chatId);
+    const chat = await getChatById(chatId, { omitQueuedPrompts: true });
     if (chat) {
       return chat;
     }
@@ -141,7 +139,7 @@ export async function generateMetadata({
   params,
 }: ChatPageProps): Promise<Metadata> {
   const { chatId } = await params;
-  const chat = await getChatById(chatId);
+  const chat = await getChatById(chatId, { omitQueuedPrompts: true });
   const sessionRecord = chat
     ? await getSessionByIdCached(chat.sessionId)
     : undefined;
