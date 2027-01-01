@@ -7,6 +7,7 @@ import {
   deriveContextWindowBreakdown,
   contextEstimateDescription,
   formatCostUsd,
+  getSessionCostDisplay,
   formatCacheWriteTotal,
   formatPercentDisplay,
   formatShare,
@@ -80,6 +81,149 @@ describe("Sable 1:1 context usage formatters", () => {
 });
 
 describe("deriveContextWindowBreakdown", () => {
+  test("unverified usage cost never reprices missing model charges from the current catalog", () => {
+    const meta = {
+      modelId: MODELS[0]!.id,
+      lastStepUsage: {
+        inputTokens: 100_000,
+        outputTokens: 1_000,
+        totalTokens: 101_000,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: undefined,
+          cacheWriteTokens: undefined,
+        },
+        outputTokenDetails: {
+          textTokens: undefined,
+          reasoningTokens: undefined,
+        },
+      },
+      usageCostUnverified: true as const,
+    };
+    for (const totalMessageCost of [undefined, 0]) {
+      const view = deriveContextWindowBreakdown(
+        [makeAssistantMessage("unverified", { ...meta, totalMessageCost })],
+        MODELS[0]!.id,
+        MODELS,
+      );
+      expect(view.sessionTotals.costUsd).toBeUndefined();
+      expect(view.sessionTotals.costUnverified).toBe(true);
+      expect(view.sessionTotals.totalTokens).toBe(101_000);
+    }
+  });
+
+  test("positive partial receipts remain visible once and a flagged step never triggers catalog pricing", () => {
+    const usage = {
+      inputTokens: 100_000,
+      outputTokens: 1_000,
+      totalTokens: 101_000,
+      inputTokenDetails: {
+        noCacheTokens: undefined,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+      },
+      outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+    };
+    const steps = [
+      { stepNumber: 1, finishReason: "tool-calls" as const, usage, cost: 0.04 },
+      {
+        stepNumber: 2,
+        finishReason: "error" as const,
+        usage,
+        usageCostUnverified: true as const,
+      },
+      { stepNumber: 3, finishReason: "stop" as const, usage, cost: 0.01 },
+    ];
+    const mk = (totalMessageCost?: number) =>
+      deriveContextWindowBreakdown(
+        [
+          makeAssistantMessage("partial", {
+            modelId: MODELS[0]!.id,
+            stepBreakdown: steps,
+            totalMessageCost,
+          }),
+        ],
+        MODELS[0]!.id,
+        MODELS,
+      ).sessionTotals;
+    const direct = mk(0.05);
+    expect(direct.costUsd).toBe(0.05);
+    expect(direct.costUnverified).toBe(true);
+    expect(getSessionCostDisplay(direct)).toMatchObject({
+      label: "Recorded cost (incomplete)",
+      value: "$0.05",
+    });
+    for (const directCost of [undefined, 0]) {
+      expect(mk(directCost).costUsd).toBe(0.05);
+      expect(mk(directCost).costUnverified).toBe(true);
+    }
+  });
+
+  test("mixed estimates and unverified costs are incomplete, not exact or a guaranteed lower bound", () => {
+    const usage = {
+      inputTokens: 100_000,
+      outputTokens: 1_000,
+      totalTokens: 101_000,
+      inputTokenDetails: {
+        noCacheTokens: undefined,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+      },
+      outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+    };
+    const view = deriveContextWindowBreakdown(
+      [
+        makeAssistantMessage("recorded", {
+          modelId: MODELS[0]!.id,
+          totalMessageCost: 0.05,
+        }),
+        makeAssistantMessage("legacy", {
+          modelId: MODELS[0]!.id,
+          totalMessageUsage: usage,
+        }),
+        makeAssistantMessage("unknown", {
+          modelId: MODELS[0]!.id,
+          usageCostUnverified: true,
+          totalMessageUsage: usage,
+          totalMessageCost: 0,
+        }),
+      ],
+      MODELS[0]!.id,
+      MODELS,
+    );
+    expect(view.sessionTotals.costUsd).toBeCloseTo(0.365, 8);
+    expect(view.sessionTotals.costSource).toBe("mixed");
+    expect(view.sessionTotals.costUnverified).toBe(true);
+    expect(getSessionCostDisplay(view.sessionTotals)).toMatchObject({
+      label: "Estimated cost (incomplete)",
+    });
+    expect(getSessionCostDisplay(view.sessionTotals).label).not.toContain(
+      "lower bound",
+    );
+  });
+
+  test("known explicit zero stays zero; unverified zero without usage remains unknown", () => {
+    const totals = (unverified: boolean) =>
+      deriveContextWindowBreakdown(
+        [
+          makeAssistantMessage("zero", {
+            totalMessageCost: 0,
+            ...(unverified ? { usageCostUnverified: true as const } : {}),
+          }),
+        ],
+        MODELS[0]!.id,
+        MODELS,
+      ).sessionTotals;
+    expect(getSessionCostDisplay(totals(false))).toMatchObject({
+      label: "Cost",
+      value: "$0.00",
+    });
+    expect(getSessionCostDisplay(totals(true))).toMatchObject({
+      label: "Cost unverified",
+      value: "—",
+    });
+  });
+
   test("does not double-count cached tokens in Input + Cached for ring or session totals", () => {
     const messages: WebAgentUIMessage[] = [
       makeUserMessage("u1"),

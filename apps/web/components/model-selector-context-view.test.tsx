@@ -45,6 +45,63 @@ describe("restored model selector context details", () => {
     expect(html).not.toContain("Compact conversation");
     expect(html).toContain('aria-label="Back to model selection"');
   });
+  test("unknown cost with no recorded tokens is explicit, not hidden or rendered as zero", () => {
+    const html = renderToStaticMarkup(
+      <ModelSelectorContextView
+        info={{
+          ...info,
+          sessionTotals: { ...info.sessionTotals, costUnverified: true },
+        }}
+        onBack={noop}
+      />,
+    );
+    expect(html).toContain("No recorded token usage yet");
+    expect(html).toContain("Cost unverified");
+    expect(html).not.toContain("$0.00");
+    expect(html).toContain("not the final total");
+    const positive = renderToStaticMarkup(
+      <ModelSelectorContextView
+        info={{
+          ...info,
+          sessionTotals: {
+            ...info.sessionTotals,
+            costUnverified: true,
+            costSource: "gateway",
+            costUsd: 0.05,
+          },
+        }}
+        onBack={noop}
+      />,
+    );
+    expect(positive).toContain("No recorded token usage yet");
+    expect(positive).toContain("Recorded cost (incomplete)");
+    expect(positive).toContain("$0.05");
+  });
+  test("recorded partial and mixed partial estimate labels are visible next to their amounts", () => {
+    for (const [costSource, label] of [
+      ["gateway", "Recorded cost (incomplete)"],
+      ["mixed", "Estimated cost (incomplete)"],
+    ] as const) {
+      const html = renderToStaticMarkup(
+        <ModelSelectorContextView
+          info={{
+            ...info,
+            sessionTotals: {
+              ...info.sessionTotals,
+              totalTokens: 10,
+              costUsd: 0.05,
+              costSource,
+              costUnverified: true,
+            },
+          }}
+          onBack={noop}
+        />,
+      );
+      expect(html).toContain(label);
+      expect(html).toContain("$0.05");
+      expect(html).not.toContain("lower bound");
+    }
+  });
   test("a busy conversation cannot request compaction from the selector", () => {
     const html = renderToStaticMarkup(
       <ModelSelectorContextView

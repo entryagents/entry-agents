@@ -60,6 +60,8 @@ export interface SessionUsageTotals {
   /** Cumulative session cost in USD, if known. */
   costUsd: number | undefined;
   costSource: CostSource | undefined;
+  /** At least one turn has unverified cost; the aggregate is not a complete total. */
+  costUnverified?: true;
 }
 
 export type ContextUsageProvenance =
@@ -146,6 +148,31 @@ export function formatCostUsd(usd: number | undefined): string {
   });
 }
 
+/** Context totals are display information, not a wallet balance or invoice. */
+export function getSessionCostDisplay(totals: SessionUsageTotals) {
+  const hasEstimate =
+    totals.costSource === "estimated" || totals.costSource === "mixed";
+  if (totals.costUnverified) {
+    return {
+      label:
+        totals.costUsd === undefined
+          ? "Cost unverified"
+          : hasEstimate
+            ? "Estimated cost (incomplete)"
+            : "Recorded cost (incomplete)",
+      value: formatCostUsd(totals.costUsd),
+      title: hasEstimate
+        ? "Includes estimates; some model usage cost is unverified."
+        : "Some model usage cost is unverified. This is not the final total.",
+    };
+  }
+  return {
+    label: hasEstimate ? "Estimated cost" : "Cost",
+    value: formatCostUsd(totals.costUsd),
+    title: hasEstimate ? "Includes estimated model usage cost." : undefined,
+  };
+}
+
 function partitionUsage(usage: LanguageModelUsage) {
   const inp = Math.max(0, usage.inputTokens ?? 0);
   const out = Math.max(0, usage.outputTokens ?? 0);
@@ -224,6 +251,7 @@ export function deriveContextWindowBreakdown(
   let totalCost = 0;
   let hasGatewayCost = false;
   let hasEstimatedCost = false;
+  let costUnverified = false;
   let turns = 0;
   let lastMessageModelId = "";
 
@@ -326,6 +354,37 @@ export function deriveContextWindowBreakdown(
       totalCacheWrite += cacheWrite;
       totalReasoning += reasoning;
       totalOutput += Math.max(0, out - reasoning);
+    }
+    // A flagged receipt is authoritative evidence that the turn's cost is
+    // unresolved. Never reconstruct its missing charge from today's catalog,
+    // even if the original usage counts or other step receipts are present.
+    const turnCostUnverified =
+      meta.usageCostUnverified === true ||
+      meta.stepBreakdown?.some((step) => step.usageCostUnverified === true);
+    if (turnCostUnverified) {
+      costUnverified = true;
+      const positiveRecorded = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value) && value > 0;
+      const direct = meta.totalMessageCost;
+      // An aggregate is already inclusive of the recorded step receipts.
+      // Only if it has no usable positive amount consider individual costs.
+      if (positiveRecorded(direct)) {
+        if (Number.isFinite(totalCost + direct)) {
+          totalCost += direct;
+          hasGatewayCost = true;
+        }
+      } else {
+        for (const step of meta.stepBreakdown ?? []) {
+          if (
+            positiveRecorded(step.cost) &&
+            Number.isFinite(totalCost + step.cost)
+          ) {
+            totalCost += step.cost;
+            hasGatewayCost = true;
+          }
+        }
+      }
+      continue;
     }
     if (receipts.length > 0 || typeof meta.totalMessageCost === "number") {
       if (
@@ -522,6 +581,7 @@ export function deriveContextWindowBreakdown(
       turns,
       costUsd: costSource ? totalCost : undefined,
       costSource,
+      ...(costUnverified ? { costUnverified: true as const } : {}),
     },
   };
 }

@@ -7,7 +7,7 @@ import type { WebAgentUIMessage } from "@/app/types";
 import {
   deriveContextWindowBreakdown,
   contextEstimateDescription,
-  formatCostUsd,
+  getSessionCostDisplay,
   formatCacheWriteTotal,
   cacheWriteTotalDescription,
   formatPercentDisplay,
@@ -73,6 +73,7 @@ export function ContextUsageHeaderButton({
   const pctDisplay = formatPercentDisplay(view.pct);
   const usedLabel = formatTokens(view.total);
   const maxLabel = formatTokens(view.max);
+  const cost = getSessionCostDisplay(view.sessionTotals);
 
   const triggerButton = (
     <button
@@ -232,10 +233,15 @@ export function ContextUsageHeaderButton({
                 {messages.filter((m) => m.metadata?.isCompactionNotice).length}
               </div>
             </div>
-            <div className="col-span-2 flex items-center justify-between rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
-              <span className="text-muted-foreground">Cost</span>
-              <span className="font-mono font-medium tabular-nums text-foreground">
-                {formatCostUsd(view.sessionTotals.costUsd)}
+            <div
+              title={cost.title}
+              className="col-span-2 flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5"
+            >
+              <span className="min-w-0 text-muted-foreground">
+                {cost.label}
+              </span>
+              <span className="shrink-0 font-mono font-medium tabular-nums text-foreground">
+                {cost.value}
               </span>
             </div>
           </div>
