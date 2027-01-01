@@ -89,3 +89,34 @@ QUEUE_CONTINUITY_TEST_PORT=<local-fixture-port> bun test \
 The child opens a synthetic loopback fallback endpoint and asserts it was
 never called. Workers receive only the registered fixture payload; no model,
 provider/host operation or real Entry workflow executes.
+
+### Retained predecessor versus independent queue admission
+
+The read-only `observeRetainedRunRelease` adapter uses the pinned PostgreSQL
+World's exact run ID, compiled workflow name and immutable deployment field.
+It requests `resolveData: "none"` and never consumes serialized prompt data,
+mutable run attributes, or client-selected release identity. Unavailable or
+mismatched evidence remains unverified. The predecessor ID and workflow name
+must be selected by the existing owner-bound application continuation receipt,
+not supplied by a request.
+
+The same native SDK fixture demonstrates that a continuation dispatched from
+a retained old-release World stays pinned to the old release, while an
+independent queued turn dispatched by the separately selected current-release
+World stays on that current release. It also injects loss of the queue
+acknowledgement **after an actual World enqueue commits**: the SDK start
+rejects, but the run record and correct-release worker delivery exist.
+Consequently a thrown start is not proof that a legacy queued item can be
+restored and dispatched again.
+
+This evidence is not a release controller. Current independent queued launch
+still calls the compatibility SDK alias from the predecessor worker and uses
+legacy dequeue/start/claim/restore. The app has no durable independently
+verified serving-release authority, no queued-origin attempt producer binding
+the exact materialized body under that authority, and no atomic protocol
+between separate application and World databases. A future trusted current
+producer must be bound to that application's durable admission under an
+exclusive release gate. It must reconcile ambiguous SDK outcomes without
+re-dispatch, and not infer either absence or owner identity from deployment
+or mutable attributes alone. The new read-only observation does not authorize
+anything, change current runtime routing, or enable a gate.

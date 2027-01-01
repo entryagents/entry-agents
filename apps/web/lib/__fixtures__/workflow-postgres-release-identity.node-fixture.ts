@@ -8,6 +8,7 @@ import postgres from "postgres";
 import { resumeHook, start } from "workflow/api";
 import { setWorld } from "workflow/runtime";
 import { startConfiguredWorkflowWorker } from "../workflow-postgres-startup.ts";
+import { observeRetainedRunRelease } from "../release-admission/retained-run-release.ts";
 
 const raw = process.env.QUEUE_CONTINUITY_TEST_PORT;
 const port = raw && /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
@@ -236,6 +237,127 @@ test(
         ),
       );
       assert.equal(await jobCount(newRun.deployment), 0);
+      // The predecessor is observed via the authoritative World run record,
+      // not request metadata, process environment, or a selected latest SHA.
+      const workflowName = "workflow//fixture//release";
+      const oldProducer = worlds[0]!;
+      const currentProducer = worlds[1]!;
+      const retained = await observeRetainedRunRelease(currentProducer, {
+        runId: oldRun.id,
+        workflowName,
+      });
+      assert.equal(retained.kind, "observed");
+      if (retained.kind !== "observed")
+        throw new Error("fixture observation failed");
+      assert.equal(retained.deploymentId, oldRun.deployment);
+      assert.equal(retained.releaseSha, "a".repeat(40));
+      assert.deepEqual(
+        await observeRetainedRunRelease(currentProducer, {
+          runId: oldRun.id,
+          workflowName: "workflow//wrong//scope",
+        }),
+        { kind: "unverified" },
+      );
+      assert.deepEqual(
+        await observeRetainedRunRelease(currentProducer, {
+          runId: "wrun_missing_fixture",
+          workflowName,
+        }),
+        { kind: "unverified" },
+      );
+
+      // Same predecessor, different intent. Default old-world start retains
+      // the old deployment; it cannot select a new independent user's turn.
+      // The fixture's trusted current-release producer (not "latest") is
+      // selected separately. This is transport evidence only: real app
+      // admission and a durable controller fence are still absent.
+      const continuation = await start({ workflowId: workflowName }, [], {
+        world: oldProducer,
+        runtime: "node",
+        deploymentId: retained.deploymentId,
+      });
+      const independent = await start({ workflowId: workflowName }, [], {
+        world: currentProducer,
+        runtime: "node",
+        deploymentId: newRun.deployment,
+      });
+      runs.push(
+        { id: continuation.runId, deployment: oldRun.deployment },
+        { id: independent.runId, deployment: newRun.deployment },
+      );
+      await waitFor(() =>
+        [continuation.runId, independent.runId].every((id) =>
+          deliveries.some((delivery) => delivery.id === id),
+        ),
+      );
+      assert.equal(
+        (
+          await currentProducer.runs.get(continuation.runId, {
+            resolveData: "none",
+          })
+        ).deploymentId,
+        oldRun.deployment,
+      );
+      assert.equal(
+        (
+          await currentProducer.runs.get(independent.runId, {
+            resolveData: "none",
+          })
+        ).deploymentId,
+        newRun.deployment,
+      );
+      assert.ok(
+        deliveries.every((delivery) =>
+          runs.some(
+            (run) =>
+              run.id === delivery.id && run.deployment === delivery.deployment,
+          ),
+        ),
+      );
+
+      // Actual SDK, real World commit, synthetic transport lost acknowledgement.
+      // A thrown start does NOT prove the run or dispatch was absent. Retain
+      // the existing authority's unknown state; never create another run here.
+      let lostRunId: string | undefined;
+      const losingProducer = {
+        ...currentProducer,
+        queue: async (...args: Parameters<typeof currentProducer.queue>) => {
+          await currentProducer.queue(...args);
+          const payload = args[1] as { runId?: unknown };
+          if (typeof payload.runId !== "string")
+            throw new Error("fixture expected run ID");
+          lostRunId = payload.runId;
+          throw new Error("fixture lost committed queue acknowledgement");
+        },
+      };
+      await assert.rejects(
+        start({ workflowId: workflowName }, [], {
+          world: losingProducer,
+          runtime: "node",
+          deploymentId: newRun.deployment,
+        }),
+        /fixture lost committed queue acknowledgement/,
+      );
+      assert.ok(lostRunId);
+      const unknownObserved = await observeRetainedRunRelease(currentProducer, {
+        runId: lostRunId,
+        workflowName,
+      });
+      assert.equal(unknownObserved.kind, "observed");
+      if (unknownObserved.kind !== "observed")
+        throw new Error("fixture lost run not retained");
+      assert.equal(unknownObserved.deploymentId, newRun.deployment);
+      await waitFor(() =>
+        deliveries.some((delivery) => delivery.id === lostRunId),
+      );
+      assert.ok(
+        deliveries
+          .filter((delivery) => delivery.id === lostRunId)
+          .every((delivery) => delivery.deployment === newRun.deployment),
+      );
+      console.log(
+        "Exact release continuation/current and committed unknown-start evidence",
+      );
       assert.equal(fallbackCalls, 0);
       console.log("Synthetic worker delivery counts", {
         old: deliveries.filter((x) => x.id === oldRun.id).length,
