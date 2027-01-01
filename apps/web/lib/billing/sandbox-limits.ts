@@ -686,11 +686,10 @@ export function planSandboxAdmission(input: SandboxAdmissionInput): {
       continue;
     const handle = getSandboxRuntimeHandle(s.sandboxState);
     if (!handle) {
-      if (
-        s.id !== input.currentSessionId &&
-        s.status !== "archived" &&
-        writer
-      ) {
+      // An archive status does not settle a pending writer or prove that
+      // its allocation never occurred. Count unresolved no-handle writers
+      // until reconciliation, without reserving ordinary archived rows.
+      if (s.id !== input.currentSessionId && writer) {
         reservedVmCount += 1;
         reservedVcpuCount += Math.max(1, s.vcpus ?? 1);
       }
