@@ -343,7 +343,10 @@ export function useStreamRecovery({
             const terminal = Boolean(terminalExpectation);
             const changed =
               (previous !== null && previous.stamp !== serverStamp) ||
-              (previous === null && live.hasPendingTurn);
+              // A cached SSR assistant tail may look complete while the
+              // initial detail fetch failed. The first terminal list
+              // observation is not proof that its transcript was applied.
+              (previous === null && (live.hasPendingTurn || terminal));
             const attemptedAt = Date.now();
             const pending = pendingPassiveSnapshotRef.current;
             const retryPending =
