@@ -401,6 +401,36 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       expect((await getChatById("c20"))?.queuedPrompts).toEqual(queue);
       expect((await getChatById("c19"))?.queuedPrompts).toEqual(queue);
       expect((await getChatById("other"))?.queuedPrompts).toEqual(queue);
+      // The existing-chat metadata/body reads each need only the chat's
+      // metadata, not the payload that its dedicated queue endpoint hydrates.
+      const fullChatPageRead = await relay.measure(() => getChatById("c20"));
+      statements.length = 0;
+      const leanChatPageRead = await relay.measure(() =>
+        getChatById("c20", { omitQueuedPrompts: true }),
+      );
+      expect(statements.join(" ")).not.toContain('"queued_prompts"');
+      expect(leanChatPageRead.result).toEqual(
+        stripQueue(fullChatPageRead.result!),
+      );
+      expect(leanChatPageRead.result).not.toHaveProperty("queuedPrompts");
+      expect(leanChatPageRead.bytes).toBeLessThan(fullChatPageRead.bytes / 100);
+      const fullPageJson = Buffer.byteLength(
+        JSON.stringify(fullChatPageRead.result),
+      );
+      const leanPageJson = Buffer.byteLength(
+        JSON.stringify(leanChatPageRead.result),
+      );
+      expect(leanPageJson).toBeLessThan(fullPageJson / 100);
+      expect((await getChatById("c20"))?.queuedPrompts).toEqual(queue);
+      console.log(
+        "Chat first-paint metadata payload measurement",
+        JSON.stringify({
+          fullProtocolBytes: fullChatPageRead.bytes,
+          leanProtocolBytes: leanChatPageRead.bytes,
+          fullPageJson,
+          leanPageJson,
+        }),
+      );
       // Active-stream lifecycle checks must not transfer large queued prompts
       // and must still see every non-null stream pointer in this session.
       await client`update chats set active_stream_id='wrun-c20' where id='c20'`;

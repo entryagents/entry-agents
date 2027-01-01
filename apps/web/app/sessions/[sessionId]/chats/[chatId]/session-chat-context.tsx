@@ -141,9 +141,11 @@ function resolveContextLimitForModel(
   return toPositiveInteger(selectedModel?.contextWindow);
 }
 
+type ChatPageRecord = Omit<Chat, "queuedPrompts">;
+
 type SessionChatContextValue = {
   session: Session;
-  chatInfo: Chat;
+  chatInfo: ChatPageRecord;
   chat: UseChatHelpers<WebAgentUIMessage>;
   contextLimit: number | null;
   stopChatStream: () => Promise<boolean>;
@@ -382,7 +384,7 @@ const sandboxInfoCache = new Map<string, SandboxInfo>();
 
 type SessionChatProviderProps = {
   session: Session;
-  chat: Chat;
+  chat: ChatPageRecord;
   initialMessages: WebAgentUIMessage[];
   initialModelOptions: ModelOption[];
   children: ReactNode;
@@ -403,7 +405,7 @@ export function SessionChatProvider({
   const sessionListMatcher = useSessionShellListMatcher();
   const sessionId = initialSession.id;
   const [sessionRecord, setSessionRecord] = useState<Session>(initialSession);
-  const [chatInfo, setChatInfo] = useState<Chat>(initialChat);
+  const [chatInfo, setChatInfo] = useState<ChatPageRecord>(initialChat);
   const [hasSnapshotState, setHasSnapshotState] = useState<boolean>(
     !hasRuntimeSandboxStateValue(initialSession.sandboxState) &&
       (hasPausedSandboxState(initialSession.sandboxState) ||
