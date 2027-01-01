@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { SandboxState } from "@entry-agents/sandbox";
 import {
   getSandboxAdmissionBusySessionIds,
+  getSandboxPlanPolicy,
   planSandboxAdmission,
   resolveFreeTierSandboxReuse,
   type SessionSandboxCandidate,
@@ -95,6 +96,57 @@ describe("safe new cloud workspace admission", () => {
       busySessionIds: new Set(),
     });
     expect(result).toEqual({ allowed: false, evictions: [] });
+  });
+
+  test("archived pending writer without a handle still occupies a planner reservation", () => {
+    // This is the dormant pure admission planner, not a provider or
+    // lifecycle operation. Archive status alone is not release evidence.
+    for (const plan of [
+      "free",
+      "sprint_weekly",
+      "sprint_monthly",
+      "builder_weekly",
+      "builder_monthly",
+      "scale_weekly",
+      "scale_monthly",
+    ]) {
+      const policy = getSandboxPlanPolicy(plan);
+      const peers = Array.from(
+        { length: policy.maxConcurrentActiveVms - 1 },
+        (_, i) => session(`peer-${i}`, `fixture-${i}`),
+      );
+      const input = {
+        currentSessionId: "new",
+        requestedProviderType: "boxd",
+        maxConcurrentActiveVms: policy.maxConcurrentActiveVms,
+        maxConcurrentVcpus: policy.maxConcurrentVcpus,
+        busySessionIds: new Set(peers.map((peer) => peer.id)),
+      };
+      for (const writer of [
+        { sandboxProvisioningRunId: "fixture-pending" },
+        { lifecycleState: "provisioning" },
+        { activeSandboxCommand: { commandId: "fixture-writer" } },
+      ]) {
+        for (const status of ["archived", "running"]) {
+          const pending = session("prior", undefined, { status, ...writer });
+          expect(
+            planSandboxAdmission({
+              ...input,
+              userSessions: [pending, ...peers],
+            }),
+          ).toEqual({ allowed: false, evictions: [] });
+        }
+      }
+      expect(
+        planSandboxAdmission({
+          ...input,
+          userSessions: [
+            session("prior", undefined, { status: "archived" }),
+            ...peers,
+          ],
+        }),
+      ).toEqual({ allowed: true, evictions: [] });
+    }
   });
 
   test("Sprint current IDs share only a compatible repo and branch and refuse new incompatible workspace while busy", () => {
