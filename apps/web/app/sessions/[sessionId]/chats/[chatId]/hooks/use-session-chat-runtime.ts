@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,14 @@ import { isFriendlyChatErrorText } from "@/lib/chat/friendly-error";
 import {
   clearChatStoppedByUser,
   isChatStoppedByUser,
+  isChatAutoRecoveryBlocked,
+  hasRemoteChatCancellation,
+  markRemoteChatCancellation,
+  getChatExplicitActionEpoch,
+  beginExplicitChatSend,
+  consumeExplicitChatSend,
+  discardExplicitChatSend,
+  hasPendingExplicitChatSend,
   markChatStoppedByUser,
 } from "@/lib/chat/stop-latch";
 import { getTeamRoleModelsSnapshot } from "@/lib/team/role-models-store";
@@ -63,6 +72,7 @@ type UseSessionChatRuntimeParams = {
 
 type UseSessionChatRuntimeReturn = {
   chat: UseChatHelpers<WebAgentUIMessage>;
+  sendExplicitMessage: UseChatHelpers<WebAgentUIMessage>["sendMessage"];
   stopChatStream: () => Promise<boolean>;
   stopLocalChatStream: () => Promise<void>;
   retryChatStream: (opts?: RetryChatStreamOptions) => boolean;
@@ -144,9 +154,28 @@ export function useSessionChatRuntime({
   contextLimit,
 }: UseSessionChatRuntimeParams): UseSessionChatRuntimeReturn {
   const contextLimitRef = useRef<number | null>(contextLimit);
-  const userStoppedRef = useRef(
-    initialChatStatus === "cancelled" || isChatStoppedByUser(chatId),
-  );
+  const userStoppedRef = useRef(isChatStoppedByUser(chatId));
+  const initialCancellationScopeRef = useRef<{
+    chatId: string;
+    observedActionEpoch: number;
+    cancelled: boolean;
+  } | null>(null);
+  if (initialCancellationScopeRef.current?.chatId !== chatId) {
+    initialCancellationScopeRef.current = {
+      chatId,
+      observedActionEpoch: getChatExplicitActionEpoch(chatId),
+      cancelled: initialChatStatus === "cancelled",
+    };
+  }
+  useLayoutEffect(() => {
+    const initial = initialCancellationScopeRef.current;
+    if (
+      initial?.chatId === chatId &&
+      initial.cancelled &&
+      initial.observedActionEpoch === getChatExplicitActionEpoch(chatId)
+    )
+      markRemoteChatCancellation(chatId);
+  }, [chatId]);
   const workspaceStatus = useSyncExternalStore(
     useCallback(
       (listener) => subscribeChatWorkspaceStatus(chatId, listener),
@@ -291,7 +320,7 @@ export function useSessionChatRuntime({
           if (
             pendingSegmentHandoffRef.current &&
             !userStoppedRef.current &&
-            !isChatStoppedByUser(chatId)
+            !isChatAutoRecoveryBlocked(chatId)
           ) {
             pendingSegmentHandoffRef.current = false;
             setIsReconnecting(true);
@@ -307,7 +336,7 @@ export function useSessionChatRuntime({
                 .resumeAdvertisedHandoff({
                   mayResume: () =>
                     !userStoppedRef.current &&
-                    !isChatStoppedByUser(chatId) &&
+                    !isChatAutoRecoveryBlocked(chatId) &&
                     streamControllerRef.current === activeController &&
                     ownerTransport ===
                       (activeTransportRef.current ?? transport) &&
@@ -316,7 +345,10 @@ export function useSessionChatRuntime({
                     if (nextRunId)
                       ownerTransport.setActiveWorkflowRunId(nextRunId);
                   },
-                  resume: () => chatRef.current.resumeStream(),
+                  resume: () =>
+                    isChatAutoRecoveryBlocked(chatId)
+                      ? Promise.resolve()
+                      : chatRef.current.resumeStream(),
                 })
                 .catch(() => {});
             });
@@ -375,7 +407,7 @@ export function useSessionChatRuntime({
           triggerBillingSync();
         },
         sendAutomaticallyWhen: ({ messages }) => {
-          if (userStoppedRef.current || isChatStoppedByUser(chatId)) {
+          if (userStoppedRef.current || isChatAutoRecoveryBlocked(chatId)) {
             return false;
           }
           return shouldAutoSubmit({ messages });
@@ -447,7 +479,7 @@ export function useSessionChatRuntime({
   const shouldResumeOnMountRef = useRef(
     !!initialChatActiveStreamId &&
       initialChatStatus !== "cancelled" &&
-      !isChatStoppedByUser(chatId) &&
+      !isChatAutoRecoveryBlocked(chatId) &&
       (!alreadyExisted ||
         chatInstance.status === "ready" ||
         chatInstance.status === "error"),
@@ -486,39 +518,123 @@ export function useSessionChatRuntime({
     UseChatHelpers<WebAgentUIMessage>["sendMessage"]
   >(
     async (message, options) => {
+      if (
+        hasRemoteChatCancellation(chatId) ||
+        hasPendingExplicitChatSend(chatId)
+      )
+        return;
       await streamControllerRef.current.runExclusive({
         kind: "send",
         forceReplace: true,
         abortPrevious: stopLocalChatStream,
-        execute: () => chatRef.current.sendMessage(message, options),
+        execute: () =>
+          hasRemoteChatCancellation(chatId) ||
+          hasPendingExplicitChatSend(chatId)
+            ? Promise.resolve()
+            : chatRef.current.sendMessage(message, options),
       });
     },
-    [stopLocalChatStream],
+    [chatId, stopLocalChatStream],
+  );
+
+  const explicitSendScopeRef = useRef<{
+    sessionId: string;
+    chatId: string;
+    pendingIntent: number | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const scope = { sessionId, chatId, pendingIntent: null as number | null };
+    explicitSendScopeRef.current = scope;
+    return () => {
+      if (explicitSendScopeRef.current === scope)
+        explicitSendScopeRef.current = null;
+      if (scope.pendingIntent !== null)
+        discardExplicitChatSend(scope.chatId, scope.pendingIntent);
+    };
+  }, [sessionId, chatId]);
+
+  const sendExplicitMessage = useCallback<
+    UseChatHelpers<WebAgentUIMessage>["sendMessage"]
+  >(
+    async (message, options) => {
+      const scope = explicitSendScopeRef.current;
+      if (!scope || scope.sessionId !== sessionId || scope.chatId !== chatId)
+        throw new Error(
+          "This message submission no longer belongs to the current chat.",
+        );
+      if (scope.pendingIntent !== null || hasPendingExplicitChatSend(chatId))
+        throw new Error("A message submission is still being prepared.");
+      const controller = streamControllerRef.current;
+      const intent = beginExplicitChatSend(chatId);
+      scope.pendingIntent = intent;
+      userStoppedRef.current = false;
+      try {
+        const outcome = await controller.runExclusive({
+          kind: "send",
+          forceReplace: true,
+          abortPrevious: stopLocalChatStream,
+          execute: () => {
+            if (
+              explicitSendScopeRef.current !== scope ||
+              streamControllerRef.current !== controller ||
+              !consumeExplicitChatSend(chatId, intent)
+            )
+              throw new Error(
+                "This message submission was stopped or superseded.",
+              );
+            scope.pendingIntent = null;
+            return chatRef.current.sendMessage(message, options);
+          },
+        });
+        if (!outcome.ran)
+          throw new Error("This message submission was not started.");
+      } finally {
+        discardExplicitChatSend(chatId, intent);
+        if (scope.pendingIntent === intent) scope.pendingIntent = null;
+      }
+    },
+    [sessionId, chatId, stopLocalChatStream],
   );
 
   const serializedRegenerate = useCallback<
     UseChatHelpers<WebAgentUIMessage>["regenerate"]
   >(
     async (options) => {
+      if (
+        hasRemoteChatCancellation(chatId) ||
+        hasPendingExplicitChatSend(chatId)
+      )
+        return;
       await streamControllerRef.current.runExclusive({
         kind: "send",
         forceReplace: true,
         abortPrevious: stopLocalChatStream,
-        execute: () => chatRef.current.regenerate(options),
+        execute: () =>
+          hasRemoteChatCancellation(chatId) ||
+          hasPendingExplicitChatSend(chatId)
+            ? Promise.resolve()
+            : chatRef.current.regenerate(options),
       });
     },
-    [stopLocalChatStream],
+    [chatId, stopLocalChatStream],
   );
 
   const serializedResumeStream = useCallback<
     UseChatHelpers<WebAgentUIMessage>["resumeStream"]
-  >(async (options) => {
-    await streamControllerRef.current.runExclusive({
-      kind: "resume",
-      forceReplace: false,
-      execute: () => chatRef.current.resumeStream(options),
-    });
-  }, []);
+  >(
+    async (options) => {
+      if (isChatAutoRecoveryBlocked(chatId)) return;
+      await streamControllerRef.current.runExclusive({
+        kind: "resume",
+        forceReplace: false,
+        execute: () =>
+          isChatAutoRecoveryBlocked(chatId)
+            ? Promise.resolve()
+            : chatRef.current.resumeStream(options),
+      });
+    },
+    [chatId],
+  );
 
   const serializedAddToolApprovalResponse = useCallback<
     UseChatHelpers<WebAgentUIMessage>["addToolApprovalResponse"]
@@ -610,7 +726,7 @@ export function useSessionChatRuntime({
       // reconnects.
       if (
         opts?.auto &&
-        (userStoppedRef.current || isChatStoppedByUser(chatId))
+        (userStoppedRef.current || isChatAutoRecoveryBlocked(chatId))
       ) {
         // Still clear the error so the UI doesn't show a stale error banner.
         chatRef.current.clearError();
@@ -632,6 +748,7 @@ export function useSessionChatRuntime({
       }
       retryInFlightRef.current = true;
       const retryGeneration = ++retryGenerationRef.current;
+      const observedActionEpoch = getChatExplicitActionEpoch(chatId);
 
       void (async () => {
         try {
@@ -668,11 +785,20 @@ export function useSessionChatRuntime({
             // Network probe failed; fall through to resumeStream() attempt.
           }
 
-          if (retryGenerationRef.current !== retryGeneration) {
+          if (
+            retryGenerationRef.current !== retryGeneration ||
+            getChatExplicitActionEpoch(chatId) !== observedActionEpoch
+          )
             return;
-          }
 
           if (serverKnownStreaming === false && serverSnapshotData) {
+            if (serverSnapshotData.status === "cancelled") {
+              if (
+                activeTransportRef.current?.hasActiveSendMessages() ||
+                !markRemoteChatCancellation(chatId)
+              )
+                return;
+            }
             const isTerminalServerStatus =
               serverSnapshotData.status === "completed" ||
               serverSnapshotData.status === "failed" ||
@@ -689,6 +815,13 @@ export function useSessionChatRuntime({
               chatInstance.status === "submitted"
             ) {
               await stopLocalChatStream();
+              if (
+                getChatExplicitActionEpoch(chatId) !== observedActionEpoch ||
+                retryGenerationRef.current !== retryGeneration ||
+                hasPendingExplicitChatSend(chatId) ||
+                activeTransportRef.current?.hasActiveSendMessages()
+              )
+                return;
             }
             markReconnecting(false);
 
@@ -717,8 +850,6 @@ export function useSessionChatRuntime({
               );
 
             if (serverSnapshotData.status === "cancelled") {
-              markChatStoppedByUser(chatId);
-              userStoppedRef.current = true;
               chatRef.current.clearError();
               return;
             }
@@ -732,7 +863,7 @@ export function useSessionChatRuntime({
               return;
             }
 
-            if (userStoppedRef.current || isChatStoppedByUser(chatId)) {
+            if (userStoppedRef.current || isChatAutoRecoveryBlocked(chatId)) {
               return;
             }
 
@@ -756,6 +887,8 @@ export function useSessionChatRuntime({
             return;
           }
 
+          if (opts?.auto && isChatAutoRecoveryBlocked(chatId)) return;
+
           // For soft auto-recovery, if another stream operation is already
           // active in the single-flight controller, never open a second stream.
           if (strategy === "soft" && streamControllerRef.current.isActive()) {
@@ -774,6 +907,13 @@ export function useSessionChatRuntime({
               stopLocalChatStream,
             );
           }
+
+          if (
+            getChatExplicitActionEpoch(chatId) !== observedActionEpoch ||
+            retryGenerationRef.current !== retryGeneration ||
+            isChatAutoRecoveryBlocked(chatId)
+          )
+            return;
 
           if (serverSnapshotData?.messages) {
             chatRef.current.setMessages(
@@ -800,11 +940,19 @@ export function useSessionChatRuntime({
             kind: "resume",
             forceReplace: strategy === "hard" || strategy === "reconnect",
             abortPrevious: stopLocalChatStream,
-            execute: () => chatRef.current.resumeStream(),
+            execute: () =>
+              isChatAutoRecoveryBlocked(chatId) ||
+              getChatExplicitActionEpoch(chatId) !== observedActionEpoch
+                ? Promise.resolve()
+                : chatRef.current.resumeStream(),
           });
-          if (!resumeOutcome.ran) {
+          if (
+            !resumeOutcome.ran ||
+            getChatExplicitActionEpoch(chatId) !== observedActionEpoch ||
+            retryGenerationRef.current !== retryGeneration ||
+            hasPendingExplicitChatSend(chatId)
+          )
             return;
-          }
 
           const messagesAfterResume = chatInstance.messages;
           const lastMessageIdAfterResume =
@@ -836,12 +984,35 @@ export function useSessionChatRuntime({
                 messages?: WebAgentUIMessage[];
                 isStreaming?: boolean;
               };
+              if (
+                getChatExplicitActionEpoch(chatId) !== observedActionEpoch ||
+                retryGenerationRef.current !== retryGeneration ||
+                hasPendingExplicitChatSend(chatId)
+              )
+                return;
               if (!data?.isStreaming) {
+                if (data?.status === "cancelled") {
+                  if (
+                    activeTransportRef.current?.hasActiveSendMessages() ||
+                    getChatExplicitActionEpoch(chatId) !==
+                      observedActionEpoch ||
+                    !markRemoteChatCancellation(chatId)
+                  )
+                    return;
+                }
                 if (
                   chatInstance.status === "streaming" ||
                   chatInstance.status === "submitted"
                 ) {
                   await stopLocalChatStream();
+                  if (
+                    getChatExplicitActionEpoch(chatId) !==
+                      observedActionEpoch ||
+                    retryGenerationRef.current !== retryGeneration ||
+                    hasPendingExplicitChatSend(chatId) ||
+                    activeTransportRef.current?.hasActiveSendMessages()
+                  )
+                    return;
                 }
                 markReconnecting(false);
                 const mergedMessages = data?.messages
@@ -857,8 +1028,6 @@ export function useSessionChatRuntime({
                 triggerBillingSync();
 
                 if (data?.status === "cancelled") {
-                  markChatStoppedByUser(chatId);
-                  userStoppedRef.current = true;
                   chatRef.current.clearError();
                   return;
                 }
@@ -884,7 +1053,10 @@ export function useSessionChatRuntime({
                   return;
                 }
 
-                if (userStoppedRef.current || isChatStoppedByUser(chatId)) {
+                if (
+                  userStoppedRef.current ||
+                  isChatAutoRecoveryBlocked(chatId)
+                ) {
                   return;
                 }
 
@@ -917,7 +1089,11 @@ export function useSessionChatRuntime({
                   kind: "resume",
                   forceReplace: true,
                   abortPrevious: stopLocalChatStream,
-                  execute: () => chatRef.current.resumeStream(),
+                  execute: () =>
+                    isChatAutoRecoveryBlocked(chatId) ||
+                    getChatExplicitActionEpoch(chatId) !== observedActionEpoch
+                      ? Promise.resolve()
+                      : chatRef.current.resumeStream(),
                 });
                 return;
               }
@@ -928,7 +1104,7 @@ export function useSessionChatRuntime({
             if (
               !resumeAttachedToNothing ||
               userStoppedRef.current ||
-              isChatStoppedByUser(chatId)
+              isChatAutoRecoveryBlocked(chatId)
             ) {
               return;
             }
@@ -1043,6 +1219,7 @@ export function useSessionChatRuntime({
       !hasUnfinishedAssistant
     ) {
       let cancelled = false;
+      const observedActionEpoch = getChatExplicitActionEpoch(chatId);
       void fetch(`/api/sessions/${sessionId}/chats/${chatId}`, {
         cache: "no-store",
       })
@@ -1053,10 +1230,16 @@ export function useSessionChatRuntime({
             isStreaming?: boolean;
             messages?: WebAgentUIMessage[];
           };
-          if (cancelled) return;
+          if (
+            cancelled ||
+            activeTransportRef.current?.hasActiveSendMessages() ||
+            isChatStoppedByUser(chatId) ||
+            hasPendingExplicitChatSend(chatId) ||
+            getChatExplicitActionEpoch(chatId) !== observedActionEpoch
+          )
+            return;
           if (data.status === "cancelled") {
-            markChatStoppedByUser(chatId);
-            userStoppedRef.current = true;
+            if (!markRemoteChatCancellation(chatId)) return;
           }
           if (Array.isArray(data.messages) && data.messages.length > 0) {
             chat.setMessages(
@@ -1069,13 +1252,16 @@ export function useSessionChatRuntime({
             chatInstance.status === "ready" &&
             !streamControllerRef.current.isActive() &&
             !userStoppedRef.current &&
-            !isChatStoppedByUser(chatId)
+            !isChatAutoRecoveryBlocked(chatId)
           ) {
             setIsReconnecting(true);
             await streamControllerRef.current.runExclusive({
               kind: "resume",
               forceReplace: false,
-              execute: () => chatRef.current.resumeStream(),
+              execute: () =>
+                isChatAutoRecoveryBlocked(chatId)
+                  ? Promise.resolve()
+                  : chatRef.current.resumeStream(),
             });
           }
         })
@@ -1088,7 +1274,10 @@ export function useSessionChatRuntime({
       };
     }
 
-    if (initialChatStatus === "cancelled" || isChatStoppedByUser(chatId)) {
+    if (
+      initialChatStatus === "cancelled" ||
+      isChatAutoRecoveryBlocked(chatId)
+    ) {
       return;
     }
 
@@ -1110,7 +1299,7 @@ export function useSessionChatRuntime({
         retryInFlightRef.current ||
         streamControllerRef.current.isActive() ||
         userStoppedRef.current ||
-        isChatStoppedByUser(chatId)
+        isChatAutoRecoveryBlocked(chatId)
       ) {
         return;
       }
@@ -1128,7 +1317,10 @@ export function useSessionChatRuntime({
         await streamControllerRef.current.runExclusive({
           kind: "resume",
           forceReplace: false,
-          execute: () => chatRef.current.resumeStream(),
+          execute: () =>
+            isChatAutoRecoveryBlocked(chatId)
+              ? Promise.resolve()
+              : chatRef.current.resumeStream(),
         });
       } catch {
         // Transient failure (network, stale session, etc.) — let the next
@@ -1194,8 +1386,10 @@ export function useSessionChatRuntime({
   );
 
   const hasActiveSendMessages = useCallback(
-    () => activeTransport.hasActiveSendMessages(),
-    [activeTransport],
+    () =>
+      hasPendingExplicitChatSend(chatId) ||
+      activeTransport.hasActiveSendMessages(),
+    [activeTransport, chatId],
   );
 
   const isStreamOperationActive = useCallback(
@@ -1207,6 +1401,7 @@ export function useSessionChatRuntime({
 
   return {
     chat: wrappedChat,
+    sendExplicitMessage,
     stopChatStream,
     stopLocalChatStream,
     retryChatStream,

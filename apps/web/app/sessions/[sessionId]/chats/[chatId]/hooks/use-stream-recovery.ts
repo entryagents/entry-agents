@@ -4,7 +4,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ChatUiStatus } from "@/lib/chat-streaming-state";
 import {
   isChatStoppedByUser,
-  markChatStoppedByUser,
+  markRemoteChatCancellation,
+  hasRemoteChatCancellation,
+  isChatAutoRecoveryBlocked,
+  getChatExplicitActionEpoch,
+  hasPendingExplicitChatSend,
 } from "@/lib/chat/stop-latch";
 import { MAX_DIAGNOSTIC_AGE_MS } from "@/lib/chat/chat-diagnostic-schema";
 import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
@@ -162,7 +166,7 @@ export function useStreamRecovery({
       return;
     }
 
-    if (isChatStoppedByUser(chatId)) {
+    if (isChatStoppedByUser(chatId) || hasPendingExplicitChatSend(chatId)) {
       return;
     }
 
@@ -179,6 +183,7 @@ export function useStreamRecovery({
       hasActiveSendMessages: hasActiveSendMessages?.() ?? false,
       hasAutoRetriedCurrentError:
         hasAutoRetriedCurrentErrorRef.current ||
+        hasRemoteChatCancellation(chatId) ||
         (appliedTerminalSnapshotRef.current !== null &&
           appliedTerminalSnapshotRef.current.chatId === chatId &&
           appliedTerminalSnapshotRef.current.stamp ===
@@ -193,7 +198,7 @@ export function useStreamRecovery({
     if (recoveryDecision === "retry-error") {
       if (
         hasAutoRetriedCurrentErrorRef.current ||
-        isChatStoppedByUser(chatId)
+        isChatAutoRecoveryBlocked(chatId)
       ) {
         return;
       }
@@ -221,9 +226,12 @@ export function useStreamRecovery({
 
     streamRecoveryProbeInFlightRef.current = true;
     const observedRun = runGetterRef.current?.() ?? null;
+    const observedActionEpoch = getChatExplicitActionEpoch(chatId);
     const probeIsCurrent = () =>
       recoveryScopeRef.current === scope &&
-      (runGetterRef.current?.() ?? null) === observedRun;
+      (runGetterRef.current?.() ?? null) === observedRun &&
+      getChatExplicitActionEpoch(chatId) === observedActionEpoch &&
+      !hasPendingExplicitChatSend(chatId);
 
     void (async () => {
       try {
@@ -246,6 +254,18 @@ export function useStreamRecovery({
         const operationActive = isStreamOperationActive?.() ?? false;
 
         const serverChat = payload.chats.find((chat) => chat.id === chatId);
+        const withinSubmittedGrace =
+          inFlightStartedAtRef.current !== null
+            ? Date.now() - inFlightStartedAtRef.current <
+              SUBMITTED_PROBE_GRACE_MS
+            : Boolean(hasActiveSendMessages?.());
+        if (
+          isChatStoppedByUser(chatId) ||
+          (serverChat?.status === "cancelled" &&
+            (hasActiveSendMessages?.() ||
+              (live.status === "submitted" && withinSubmittedGrace)))
+        )
+          return;
         const effectiveCheckpointRevision = serverChat
           ? getEffectiveAssistantCheckpointRevision(serverChat)
           : undefined;
@@ -268,15 +288,7 @@ export function useStreamRecovery({
 
         if (serverChat?.status === "cancelled") {
           divergenceTrackerRef.current.reset();
-          if (live.isChatInFlight) {
-            retryChatStream({ auto: true, strategy: "soft" });
-            return;
-          }
-          markChatStoppedByUser(chatId);
-          if (previous?.stamp !== serverStamp) {
-            await reconcileSnapshotRef.current?.();
-          }
-          return;
+          if (!markRemoteChatCancellation(chatId)) return;
         }
 
         if (!serverChat?.isStreaming) {
@@ -287,18 +299,13 @@ export function useStreamRecovery({
           // "submitted" (before activeStreamId is claimed in DB), bounded to
           // SUBMITTED_PROBE_GRACE_MS so a hung POST can never disable recovery
           // forever. Never block once status is "streaming".
-          const withinSubmittedGrace =
-            inFlightStartedAtRef.current !== null
-              ? Date.now() - inFlightStartedAtRef.current <
-                SUBMITTED_PROBE_GRACE_MS
-              : Boolean(hasActiveSendMessages?.());
           if (live.status === "submitted" && withinSubmittedGrace) {
             return;
           }
           // If the client thinks the chat is in flight, or the server completed/updated
           // a turn while this tab was backgrounded/offline/idle (including before mount),
           // reconcile immediately so the user never has to reload the page to see latest results.
-          if (live.isChatInFlight && !isChatStoppedByUser(chatId)) {
+          if (live.isChatInFlight && !isChatAutoRecoveryBlocked(chatId)) {
             retryChatStream({ auto: true, strategy: "soft" });
           } else if (
             live.status === "error" &&
@@ -387,6 +394,10 @@ export function useStreamRecovery({
         }
         pendingPassiveSnapshotRef.current = null;
         appliedTerminalSnapshotRef.current = null;
+        // A later active run may belong to another device. Without an
+        // exact run-bound attach, keep this viewer read-only after remote
+        // cancellation; terminal snapshots are still reconciled above.
+        if (isChatAutoRecoveryBlocked(chatId)) return;
 
         // An errored viewer has no healthy live reader to diagnose. Continue
         // passive observation, attaching only for a newly observed active
@@ -567,7 +578,10 @@ export function useStreamRecovery({
       divergenceTrackerRef.current.reset();
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
-      if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
+      if (
+        liveStateRef.current.isChatInFlight &&
+        !isChatAutoRecoveryBlocked(chatId)
+      ) {
         // retryChatStream (reconnect strategy) performs its own snapshot
         // fetch/merge, so do not fire onReconcileSnapshot in parallel.
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });

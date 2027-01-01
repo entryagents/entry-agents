@@ -147,6 +147,7 @@ type SessionChatContextValue = {
   session: Session;
   chatInfo: ChatPageRecord;
   chat: UseChatHelpers<WebAgentUIMessage>;
+  sendExplicitMessage: UseChatHelpers<WebAgentUIMessage>["sendMessage"];
   contextLimit: number | null;
   stopChatStream: () => Promise<boolean>;
   stopLocalChatStream: () => Promise<void>;
@@ -286,6 +287,7 @@ type SessionChatContextValue = {
 type SessionChatRuntimeContextValue = Pick<
   SessionChatContextValue,
   | "chat"
+  | "sendExplicitMessage"
   | "contextLimit"
   | "stopChatStream"
   | "stopLocalChatStream"
@@ -457,6 +459,7 @@ export function SessionChatProvider({
   const hadInitialMessages = initialMessages.length > 0;
   const {
     chat,
+    sendExplicitMessage,
     stopChatStream,
     stopLocalChatStream,
     retryChatStream,
@@ -1548,6 +1551,7 @@ export function SessionChatProvider({
   const runtimeContextValue = useMemo<SessionChatRuntimeContextValue>(
     () => ({
       chat,
+      sendExplicitMessage,
       contextLimit,
       stopChatStream,
       stopLocalChatStream,
@@ -1565,6 +1569,7 @@ export function SessionChatProvider({
     }),
     [
       chat,
+      sendExplicitMessage,
       contextLimit,
       stopChatStream,
       stopLocalChatStream,
