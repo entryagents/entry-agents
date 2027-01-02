@@ -127,6 +127,19 @@ describe("bounded admission receipt selection", () => {
       select([old, { ...old, id: "alias", lifecycleRunId: null }]),
     ).toEqual([]);
   });
+  test("same machine with conflicting alias names never authorizes receipt settlement", () => {
+    const renamed = {
+      ...old,
+      id: "renamed",
+      sandboxState: {
+        type: "boxd",
+        machineId: oldMachine,
+        machineName: "different-name",
+      },
+    };
+    expect(select([old, renamed])).toEqual([]);
+    expect(select([renamed, old])).toEqual([]);
+  });
   test("actual SDK proof plus safe admission accounting, mock provider, no real IO", async () => {
     let retired = false;
     let archiveVerified = false;

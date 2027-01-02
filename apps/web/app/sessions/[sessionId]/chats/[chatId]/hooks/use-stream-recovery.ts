@@ -13,6 +13,7 @@ import {
 import { MAX_DIAGNOSTIC_AGE_MS } from "@/lib/chat/chat-diagnostic-schema";
 import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
 import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
+import { readChatRecoveryObservation } from "@/lib/chat/read-chat-recovery-observation";
 import {
   SUBMITTED_PROBE_GRACE_MS,
   getEffectiveAssistantCheckpointRevision,
@@ -235,14 +236,10 @@ export function useStreamRecovery({
 
     void (async () => {
       try {
-        const response = await fetch(`/api/sessions/${sessionId}/chats`, {
-          cache: "no-store",
-        });
-        if (!response.ok || !probeIsCurrent()) {
-          return;
-        }
-
-        const payload: unknown = await response.json();
+        const payload = await readChatRecoveryObservation(
+          `/api/sessions/${sessionId}/chats`,
+          probeIsCurrent,
+        );
         if (!probeIsCurrent() || !isChatStreamingProbeResponse(payload)) {
           return;
         }

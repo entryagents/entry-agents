@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSidebar } from "@/components/ui/sidebar";
 import useSWR, { mutate, useSWRConfig } from "swr";
@@ -10,6 +10,10 @@ import { EntryMark } from "@/components/entry-mark";
 import { cn } from "@/lib/utils";
 import { formatUsdCents } from "@/lib/format-usd";
 import { createBillingSyncScheduler } from "./billing-sync-scheduler";
+import {
+  sidebarBillingDelay,
+  sidebarBillingFreshness,
+} from "./sidebar-billing-clock";
 
 export interface UsageWindowMetric {
   usedCents: number;
@@ -27,6 +31,7 @@ export interface BillingMeResponse {
   creditBalanceCents: number;
   creditGrantCents: number;
   planCreditCents?: number;
+  planExpiresAt?: string | null;
   freeCreditCents?: number;
   giftedCreditCents?: number;
   topUpBalanceCents?: number;
@@ -275,6 +280,37 @@ export function useBillingMe() {
   };
 }
 
+/** A local clock invalidates only the sidebar's presentation. The existing
+ * billing polling/focus/reconnect machinery remains the authority for refresh. */
+export function useSidebarBillingMe() {
+  const billing = useBillingMe();
+  const [tick, setTick] = useState(0);
+  const { balanceCurrent, planCurrent, nextChangeAt } = sidebarBillingFreshness(
+    billing.data,
+    Date.now(),
+  );
+  useEffect(() => {
+    const update = () => setTick((value) => value + 1);
+    const delay = sidebarBillingDelay(nextChangeAt, Date.now());
+    const timer = delay === null ? null : window.setTimeout(update, delay);
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [nextChangeAt, tick]);
+
+  return {
+    data: billing.data,
+    error: billing.error,
+    isLoading: billing.isLoading,
+    balanceCurrent: balanceCurrent && !billing.error,
+    planCurrent,
+  };
+}
+
 export function formatCompactUsdCents(cents: number): string {
   if (!Number.isFinite(cents)) {
     return "$0";
@@ -294,7 +330,7 @@ export function formatCompactUsdCents(cents: number): string {
  * next to the settings gear button.
  */
 export function SidebarBalancePill() {
-  const { data, isLoading } = useBillingMe();
+  const { data, isLoading, balanceCurrent } = useSidebarBillingMe();
 
   if (isLoading || !data) {
     return (
@@ -304,10 +340,12 @@ export function SidebarBalancePill() {
 
   return (
     <div
-      title="Current credit balance"
+      title={
+        balanceCurrent ? "Current credit balance" : "Credit balance unavailable"
+      }
       className="flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium tabular-nums text-foreground"
     >
-      {formatUsdCents(data.creditBalanceCents)}
+      {balanceCurrent ? formatUsdCents(data.creditBalanceCents) : "—"}
     </div>
   );
 }
@@ -327,7 +365,7 @@ function hasPlanUsageWindows(data: BillingMeResponse): boolean {
  * their balance and usage windows are displayed in DesktopCodexBillingStatus.
  */
 export function DesktopBalanceBox() {
-  const { data, isLoading } = useBillingMe();
+  const { data, isLoading, balanceCurrent } = useSidebarBillingMe();
   const { isMobile, setOpenMobile } = useSidebar();
   const router = useRouter();
 
@@ -342,10 +380,14 @@ export function DesktopBalanceBox() {
         if (isMobile) setOpenMobile(false);
         router.push("/settings/billing");
       }}
-      title={`Credit balance: ${formatUsdCents(data.creditBalanceCents)} (Open billing)`}
+      title={
+        balanceCurrent
+          ? `Credit balance: ${formatUsdCents(data.creditBalanceCents)} (Open billing)`
+          : "Credit balance unavailable (Open billing)"
+      }
       className="flex h-8 min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/60 px-2.5 font-mono text-xs font-medium tabular-nums text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-muted/70 cursor-pointer"
     >
-      {formatCompactUsdCents(data.creditBalanceCents)}
+      {balanceCurrent ? formatCompactUsdCents(data.creditBalanceCents) : "—"}
     </button>
   );
 }
@@ -355,9 +397,9 @@ export function DesktopBalanceBox() {
  * the desktop profile popover menu.
  */
 export function SidebarPlanBadge({ showIcon = false }: { showIcon?: boolean }) {
-  const { data, isLoading } = useBillingMe();
+  const { data, isLoading, planCurrent } = useSidebarBillingMe();
 
-  if (isLoading || !data) {
+  if (isLoading || !data || !planCurrent) {
     return null;
   }
 
@@ -390,13 +432,29 @@ function getUsageWindowPercent(usedCents: number, limitCents: number): number {
 }
 
 export function DesktopCodexBillingStatus() {
-  const { data, isLoading } = useBillingMe();
+  const { data, isLoading, balanceCurrent } = useSidebarBillingMe();
 
   const { isMobile, setOpenMobile } = useSidebar();
   const router = useRouter();
 
   if (isLoading || !data || !hasPlanUsageWindows(data)) {
     return null;
+  }
+
+  if (!balanceCurrent) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (isMobile) setOpenMobile(false);
+          router.push("/settings/billing");
+        }}
+        title="Open billing and usage limits"
+        className="w-full rounded-xl border border-border/70 bg-background/50 p-2.5 text-left text-xs text-muted-foreground hover:bg-background/85"
+      >
+        Billing details updating…
+      </button>
+    );
   }
 
   const isPlusPlan = data.plan === "plus";

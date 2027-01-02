@@ -72,32 +72,61 @@ export function installPublicFixture(state: string, record: RecordCall) {
   let branchAttempts = 0;
   let feedbackAttempts = 0;
   let fixtureViewer: string | null = signedIn.user.id;
-  type BalanceMode = "pending" | "positive" | "zero" | "error" | "recovered";
+  type BalanceMode =
+    | "pending"
+    | "positive"
+    | "expiring"
+    | "missing-expiry"
+    | "zero"
+    | "error"
+    | "recovered";
   let balanceMode: BalanceMode =
     state === "sidebar-balance" ? "pending" : "positive";
+  let planLotExpiry: string | null = null;
   const pendingBalance: Array<(response: Response) => void> = [];
-  const balanceResponse = () =>
-    balanceMode === "error"
-      ? json({ error: "Fixture billing unavailable" }, 503)
-      : json({
-          userId: fixtureViewer,
-          detectedCurrency: "USD",
-          plan: "free",
-          planName: "Free",
-          creditBalanceCents:
-            balanceMode === "zero"
-              ? 0
-              : balanceMode === "recovered"
-                ? 1234
-                : 320,
-          creditGrantCents: 100,
-        });
+  const balanceResponse = () => {
+    record("fixture-billing-owner", fixtureViewer);
+    if (balanceMode === "error")
+      return json({ error: "Fixture billing unavailable" }, 503);
+    const paid = balanceMode === "expiring" || balanceMode === "missing-expiry";
+    const creditBalanceCents =
+      balanceMode === "zero" ? 0 : balanceMode === "recovered" ? 1234 : 320;
+    return json({
+      userId: fixtureViewer,
+      detectedCurrency: "USD",
+      plan: paid ? "builder_monthly" : "free",
+      planName: paid ? "Builder" : "Free",
+      creditBalanceCents,
+      creditGrantCents: paid ? 1000 : 100,
+      expiresAt: paid ? new Date(Date.now() + 86400000).toISOString() : null,
+      planCreditCents: paid ? creditBalanceCents : 0,
+      ...(balanceMode === "missing-expiry"
+        ? {}
+        : { planExpiresAt: paid ? planLotExpiry : null }),
+      freeCreditCents: 0,
+      freeExpiresAt: null,
+      giftedCreditCents: 0,
+      giftedExpiresAt: null,
+      topUpBalanceCents: paid ? 0 : creditBalanceCents,
+    });
+  };
   function SidebarBalanceControl() {
     const { mutate } = useSWRConfig();
     useEffect(() => {
       Object.assign(window, {
+        fixtureSwitchSidebarViewer: async (next: string) => {
+          fixtureViewer = next;
+          balanceMode = next === signedIn.user.id ? "positive" : "recovered";
+          planLotExpiry = null;
+          await mutate("/api/auth/info").catch(() => {});
+          await mutate(["/api/billing/me", next]).catch(() => {});
+        },
         fixtureSetSidebarBalance: async (next: BalanceMode) => {
           balanceMode = next;
+          planLotExpiry =
+            next === "expiring"
+              ? new Date(Date.now() + 3000).toISOString()
+              : null;
           if (pendingBalance.length) {
             for (const release of pendingBalance.splice(0))
               release(await balanceResponse());

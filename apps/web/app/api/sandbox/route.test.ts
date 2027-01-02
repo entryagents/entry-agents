@@ -112,7 +112,18 @@ const stopCalls: string[] = [];
 const restoreCalls: unknown[] = [];
 const archivePreflightCalls: unknown[] = [];
 let archiveAvailable = true;
-let restoreFailure: "empty" | "download" | "checksum" | "extract" | null = null;
+let discoveredArchiveConfigured = false;
+let discoveredArchivePresent = true;
+let discoveredPreflightError = false;
+const discoveredPreflightCalls: unknown[] = [];
+const buildFixtureArchiveKey = realR2Workspace.buildWorkspaceArchiveKey;
+let restoreFailure:
+  | "empty"
+  | "head"
+  | "download"
+  | "checksum"
+  | "extract"
+  | null = null;
 let allUserSessions: TestSessionRecord[] = [];
 let busyRows: Array<{
   sessionId: string;
@@ -288,18 +299,23 @@ mock.module("@/lib/sandbox/r2-sandbox-io", () => ({
     archivePreflightCalls.push(params);
     return { available: archiveAvailable };
   },
+  checkDiscoveredR2Archive: async (
+    params: Parameters<typeof realR2Workspace.buildWorkspaceArchiveKey>[0],
+  ) => {
+    if (!discoveredArchiveConfigured) return { configured: false };
+    discoveredPreflightCalls.push(params);
+    if (discoveredPreflightError) throw new Error("Fixture HEAD unavailable");
+    return {
+      configured: true,
+      snapshotUrl: `r2:${buildFixtureArchiveKey(params)}`,
+      available: discoveredArchivePresent,
+    };
+  },
   restoreSandboxWorkspaceFromR2: async (params: unknown) => {
     restoreCalls.push(params);
     if (restoreFailure === "empty") return { restored: false, bytes: 0 };
     if (restoreFailure) throw new Error(`fixture ${restoreFailure} failure`);
     return { restored: true, bytes: 100 };
-  },
-}));
-mock.module("@/lib/sandbox/r2-workspace", () => ({
-  ...realR2Workspace,
-  isR2WorkspaceConfigured: () => false,
-  buildWorkspaceArchiveKey: () => {
-    throw new Error("Unexpected R2 key");
   },
 }));
 mock.module("@/lib/db/sessions", () => ({
@@ -659,6 +675,10 @@ describe("/api/sandbox lifecycle kicks", () => {
     restoreCalls.length = 0;
     archivePreflightCalls.length = 0;
     archiveAvailable = true;
+    discoveredArchiveConfigured = false;
+    discoveredArchivePresent = true;
+    discoveredPreflightError = false;
+    discoveredPreflightCalls.length = 0;
     restoreFailure = null;
     allUserSessions = [];
     busyRows = [];
@@ -1018,37 +1038,43 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(dispatchEvents).toHaveLength(0);
   });
 
-  test("a new compatible chat attaches without restarting or restoring over an active workspace", async () => {
-    const { provisionSessionSandbox } =
-      await import("@/lib/sandbox/provisioning");
-    sessionRecord.snapshotUrl = "r2:old-snapshot";
-    sessionRecord.snapshotCreatedAt = new Date();
-    const old = {
-      ...sessionRecord,
-      id: "old-chat",
-      status: "running",
-      sandboxState: {
-        type: "boxd" as const,
-        machineName: "old-machine",
-        machineId: "physical-live",
-      },
-    };
-    allUserSessions = [old, sessionRecord];
-    busyRows = [
-      {
-        sessionId: "old-chat",
-        status: "sleeping",
-        activeStreamId: "existing-run",
-      },
-    ];
-    await provisionSessionSandbox({ sessionId: sessionRecord.id });
-    expect(connectConfigs).toHaveLength(1);
-    expect(connectConfigs[0]?.state.machineId).toBe("physical-live");
-    expect(connectConfigs[0]?.options?.lightweight).toBe(true);
-    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
-    expect(restoreCalls).toHaveLength(0);
-    expect(stopCalls).toHaveLength(0);
-  });
+  test.each([true, false])(
+    "a new compatible chat attaches without restarting or restoring over an active workspace (recorded = %s)",
+    async (recorded) => {
+      const { provisionSessionSandbox } =
+        await import("@/lib/sandbox/provisioning");
+      discoveredArchiveConfigured = true;
+      // The reused workspace route must never perform deterministic discovery.
+      sessionRecord.snapshotUrl = recorded ? "r2:old-snapshot" : undefined;
+      sessionRecord.snapshotCreatedAt = recorded ? new Date() : undefined;
+      const old = {
+        ...sessionRecord,
+        id: "old-chat",
+        status: "running",
+        sandboxState: {
+          type: "boxd" as const,
+          machineName: "old-machine",
+          machineId: "physical-live",
+        },
+      };
+      allUserSessions = [old, sessionRecord];
+      busyRows = [
+        {
+          sessionId: "old-chat",
+          status: "sleeping",
+          activeStreamId: "existing-run",
+        },
+      ];
+      await provisionSessionSandbox({ sessionId: sessionRecord.id });
+      expect(connectConfigs).toHaveLength(1);
+      expect(connectConfigs[0]?.state.machineId).toBe("physical-live");
+      expect(connectConfigs[0]?.options?.lightweight).toBe(true);
+      expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+      expect(discoveredPreflightCalls).toHaveLength(0);
+      expect(restoreCalls).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+    },
+  );
 
   test("failed reuse of an active legacy workspace never clears its source or creates a replacement", async () => {
     const { provisionSessionSandbox } =
@@ -1222,6 +1248,134 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(updateCalls[0]?.patch.sandboxState).toMatchObject({
       machineId: `vm-${connectConfigs[0]?.state.machineName}`,
     });
+  });
+
+  function discoverLegacyArchive() {
+    discoveredArchiveConfigured = true;
+    sessionRecord.sandboxState = null;
+    sessionRecord.snapshotUrl = undefined;
+    sessionRecord.snapshotSizeBytes = undefined;
+    sessionRecord.snapshotCreatedAt = undefined;
+    return "r2:workspaces/user-1/sessions/session-1/workspace.tar.gz";
+  }
+
+  test("discovery outage fails before candidate admission or allocation", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    discoverLegacyArchive();
+    discoveredPreflightError = true;
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace backup could not be verified");
+    expect(discoveredPreflightCalls).toHaveLength(1);
+    expect(queueRows).toHaveLength(0);
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(restoreCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+  });
+
+  test.each(["head", "download", "checksum", "extract", "empty"] as const)(
+    "unrecorded deterministic archive %s failure cannot publish a fresh workspace",
+    async (failure) => {
+      const { provisionSessionSandbox } =
+        await import("@/lib/sandbox/provisioning");
+      const snapshotUrl = discoverLegacyArchive();
+      restoreFailure = failure;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("Workspace backup could not be verified");
+      expect(restoreCalls).toEqual([
+        expect.objectContaining({
+          snapshotUrl,
+          expectedUserId: sessionRecord.userId,
+        }),
+      ]);
+      expect(queueRows).toHaveLength(1);
+      expect(queueRows[0]?.status).toBe("uncertain");
+      expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+      expect(updateCalls).toHaveLength(0);
+      expect(kickCalls).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+      expect(sessionRecord.snapshotUrl).toBeUndefined();
+      expect(sessionRecord.sandboxState).toBeNull();
+
+      restoreFailure = null;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toBeInstanceOf(SandboxAdmissionRecoveryRequiredError);
+      expect(connectConfigs).toHaveLength(1);
+      expect(restoreCalls).toHaveLength(1);
+      expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+    },
+  );
+
+  test("explicit workspace create reports failed backup verification without publishing", async () => {
+    const { POST } = await routeModulePromise;
+    discoverLegacyArchive();
+    restoreFailure = "download";
+    const response = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id }),
+      }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error:
+        "Workspace backup could not be verified. No replacement workspace was published.",
+    });
+    expect(queueRows[0]?.status).toBe("uncertain");
+    expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+    expect(updateCalls).toHaveLength(0);
+  });
+
+  test("confirmed absence of an unrecorded backup still creates a new workspace", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    discoverLegacyArchive();
+    discoveredArchivePresent = false;
+    restoreFailure = "empty";
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(restoreCalls).toHaveLength(1);
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
+    expect(queueRows).toHaveLength(0);
+    expect(updateCalls[0]?.patch.snapshotUrl).toBeNull();
+  });
+
+  test("an initially absent archive which appears before restore is restored", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    const snapshotUrl = discoverLegacyArchive();
+    discoveredArchivePresent = false;
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(restoreCalls).toHaveLength(1);
+    expect(updateCalls[0]?.patch.snapshotUrl).toBe(snapshotUrl);
+  });
+
+  test("initial absence followed by restore transport failure cannot publish blank workspace", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    discoverLegacyArchive();
+    discoveredArchivePresent = false;
+    restoreFailure = "head";
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace backup could not be verified");
+    expect(queueRows[0]?.status).toBe("uncertain");
+    expect(updateCalls).toHaveLength(0);
+  });
+
+  test("healthy deterministic backup restores and publishes its exact discovered pointer", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    const snapshotUrl = discoverLegacyArchive();
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(restoreCalls).toHaveLength(1);
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
+    expect(queueRows).toHaveLength(0);
+    expect(updateCalls[0]?.patch.snapshotUrl).toBe(snapshotUrl);
   });
 
   test("new provider candidate records exact receipt but cannot publish after ownership changes", async () => {

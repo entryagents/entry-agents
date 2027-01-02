@@ -4562,6 +4562,36 @@ async function sidebarBalanceCheck(page, viewport, _theme, _state, name) {
   await capture(page, name + "-checking");
   await page.evaluate('window.fixtureSetSidebarBalance("positive")');
   const positive = await confirmed("$3.20");
+  // A real mounted menu must update at the lot boundary without a new GET.
+  await page.evaluate('window.fixtureSetSidebarBalance("expiring")');
+  await confirmed("$3.20");
+  const billingRequests =
+    'window.fixtureCalls.filter(c=>c[0]==="public-request"&&c[1].path==="/api/billing/me").length';
+  const requestsBeforeExpiry = await page.evaluate(billingRequests);
+  await page.wait(`(${balance})?.title==="Balance unverified"`);
+  const expired = await unknown("Balance unverified");
+  equal(
+    await page.evaluate(billingRequests),
+    requestsBeforeExpiry,
+    "Local expiry does not send another billing request",
+  );
+  await page.evaluate('window.fixtureSetSidebarBalance("recovered")');
+  await confirmed("$12.34");
+  await page.evaluate('window.fixtureSetSidebarBalance("missing-expiry")');
+  await page.wait(`(${balance})?.title==="Balance unverified"`);
+  const missingExpiry = await unknown("Balance unverified");
+  await page.evaluate('window.fixtureSetSidebarBalance("positive")');
+  await confirmed("$3.20");
+  // Deliberately keep the original profile mounted while auth changes.
+  // Even a valid second-account receipt cannot populate the first menu.
+  await page.evaluate('window.fixtureSwitchSidebarViewer("fixture-viewer-b")');
+  await page.wait(
+    'window.fixtureCalls.some(c=>c[0]==="fixture-billing-owner"&&c[1]==="fixture-viewer-b")',
+  );
+  await page.wait(`(${balance})?.title==="Balance unverified"`);
+  const ownerMismatch = await unknown("Balance unverified");
+  await page.evaluate('window.fixtureSwitchSidebarViewer("fixture-user")');
+  await confirmed("$3.20");
   await page.evaluate('window.fixtureSetSidebarBalance("error")');
   await page.wait(`(${balance})?.title==="Balance unverified"`);
   const stale = await unknown("Balance unverified");
@@ -4571,7 +4601,16 @@ async function sidebarBalanceCheck(page, viewport, _theme, _state, name) {
   await page.evaluate('window.fixtureSetSidebarBalance("recovered")');
   const recovery = await confirmed("$12.34");
   await capture(page, name + "-recovered");
-  for (const item of [initial, positive, stale, zero, recovery]) {
+  for (const item of [
+    initial,
+    positive,
+    expired,
+    missingExpiry,
+    ownerMismatch,
+    stale,
+    zero,
+    recovery,
+  ]) {
     equal(
       item.height,
       positive.height,
@@ -4593,7 +4632,16 @@ async function sidebarBalanceCheck(page, viewport, _theme, _state, name) {
     await page.wait(
       "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
     );
-  return { initial, positive, stale, zero, recovery };
+  return {
+    initial,
+    positive,
+    expired,
+    missingExpiry,
+    ownerMismatch,
+    stale,
+    zero,
+    recovery,
+  };
 }
 
 async function reviewDraftCheck(page, _viewport, _theme, state, _name) {

@@ -70,7 +70,7 @@ const QUICKSTART_MODES = [
   {
     title: "Bring a GitHub repo",
     steps:
-      "Connect GitHub in Settings → Accounts, pick your repository when starting a session, and Entry checks out an isolated branch ready for verified PRs.",
+      "Connect GitHub in Settings → Accounts, then pick your repository when starting a session. Entry can check out a branch for workspace tasks and help verify changes before a PR.",
   },
   {
     title: "Upload specs or dictate",
@@ -163,7 +163,7 @@ const WORKSPACE_BILLING_BASICS = [
   },
   {
     title: "Parallel VMs across projects",
-    body: "Run up to 3 concurrent cloud Linux VMs on Builder or 6 on Scale across separate repositories. Multiple chats inside the same project share one workspace without using an extra VM slot.",
+    body: "Run up to 3 concurrent cloud Linux VMs on Builder or 6 on Scale across separate repositories. Compatible chats in the same project can reuse a workspace, subject to your plan and workspace availability.",
   },
   {
     title: "Durable background runs & snapshots",

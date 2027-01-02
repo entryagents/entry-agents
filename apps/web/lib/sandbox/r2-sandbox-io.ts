@@ -147,20 +147,74 @@ export async function checkRecordedR2Archive(params: {
   };
 }
 
+/** Bound both discovery and restore HEADs so an unavailable object store
+ * cannot indefinitely delay admission or hold an allocated candidate. */
+async function boundedArchiveHead(
+  config: NonNullable<ReturnType<typeof getR2Config>>,
+  key: string,
+  timeoutMs: number,
+) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => {
+          reject(new Error("Workspace archive lookup timed out"));
+          controller.abort();
+        },
+        Math.min(10_000, Math.max(1, timeoutMs)),
+      );
+    });
+    return await Promise.race([
+      r2HeadObject(config, key, { signal: controller.signal }),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Read only the deterministic archive for this workspace, before admitting a
+ * new VM. A timeout or invalid object is not proof of absence. */
+export async function checkDiscoveredR2Archive(
+  params: Parameters<typeof buildWorkspaceArchiveKey>[0],
+  timeoutMs = 10_000,
+): Promise<
+  | { configured: false }
+  | { configured: true; snapshotUrl: string; available: boolean }
+> {
+  const config = getR2Config();
+  if (!config) return { configured: false };
+  const key = buildWorkspaceArchiveKey(params);
+  const head = await boundedArchiveHead(config, key, timeoutMs);
+  if (head.exists && (!Number.isSafeInteger(head.bytes) || head.bytes <= 0))
+    throw new Error("Workspace archive size could not be verified");
+  return {
+    configured: true,
+    snapshotUrl: `r2:${key}`,
+    available: head.exists,
+  };
+}
+
 /**
  * Streams a workspace tarball directly from Cloudflare R2 into the Boxd VM
  * using a 10-minute presigned GET URL and extracts it into `workingDirectory`.
  * Handles multi-GB Scale workspaces with zero `ARG_MAX` or serverless memory limits.
  */
-export async function restoreSandboxWorkspaceFromR2(params: {
-  sandbox: Sandbox;
-  snapshotUrl: string;
-  expectedUserId: string;
-}): Promise<{ restored: boolean; bytes: number }> {
+export async function restoreSandboxWorkspaceFromR2(
+  params: {
+    sandbox: Sandbox;
+    snapshotUrl: string;
+    expectedUserId: string;
+  },
+  headTimeoutMs = 10_000,
+): Promise<{ restored: boolean; bytes: number }> {
   const config = getR2Config();
-  if (!config || !isR2SnapshotUrl(params.snapshotUrl)) {
+  if (!isR2SnapshotUrl(params.snapshotUrl)) {
     return { restored: false, bytes: 0 };
   }
+  if (!config) throw new Error("Workspace backup configuration unavailable");
 
   const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
   const safeExpectedUser = params.expectedUserId.replace(
@@ -174,9 +228,13 @@ export async function restoreSandboxWorkspaceFromR2(params: {
     );
   }
 
-  const head = await r2HeadObject(config, key);
-  if (!head.exists || !Number.isSafeInteger(head.bytes) || head.bytes <= 0) {
-    return { restored: false, bytes: 0 };
+  const head = await boundedArchiveHead(config, key, headTimeoutMs);
+  if (!head.exists) return { restored: false, bytes: 0 };
+  if (!Number.isSafeInteger(head.bytes) || head.bytes <= 0) {
+    // A present zero-length or malformed archive is not evidence that this
+    // workspace has no saved data. Do not let the optional caller publish a
+    // fresh workspace in place of an unverifiable backup.
+    throw new Error("Workspace archive size could not be verified");
   }
 
   const getUrl = r2PresignUrl({
@@ -194,12 +252,16 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   const cmd = [
     `trap 'rm -f ${shellQuote(tmpTar)}' EXIT`,
     `curl -sfS -o ${shellQuote(tmpTar)} ${shellQuote(getUrl)}`,
+    // A provider response or legacy archive can be incomplete even when the
+    // download command succeeds. Validate its length and integrity before
+    // tar can overwrite any useful workspace files.
+    `test "$(wc -c < ${shellQuote(tmpTar)})" -eq ${head.bytes}`,
     ...(params.snapshotUrl.includes("/verified/")
       ? [
           `test $(sha256sum ${shellQuote(tmpTar)} | cut -d' ' -f1) = ${shellQuote(params.snapshotUrl.split("#sha256=")[1] ?? "missing")}`,
-          `tar -tzf ${shellQuote(tmpTar)} >/dev/null`,
         ]
-      : []),
+      : [`gzip -t ${shellQuote(tmpTar)}`]),
+    `tar -tzf ${shellQuote(tmpTar)} >/dev/null`,
     restoreCmd,
   ].join(" && ");
 
