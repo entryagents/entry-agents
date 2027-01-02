@@ -113,6 +113,7 @@ ${isolated}`,
         {
           cwd: workspace,
           env: {
+            NODE_ENV: "test",
             PATH: process.env.PATH ?? "/usr/bin:/bin",
             FIXTURE_ARCHIVE: fixtureArchive,
           },
