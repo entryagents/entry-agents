@@ -18,10 +18,14 @@ import stat
 import tempfile
 from typing import Protocol
 
+# The old unversioned journal recorded backup before stopping writers. Its
+# receipts cannot establish the revised post-stop disposition boundary.
+CONTRACT_VERSION = 2
 STEPS = (
-    "preflight", "close_admission", "drain", "verify_backup",
-    "stop_predecessor_web", "migrate", "verify_schema", "start_candidate", "verify_candidate",
-    "verify_public", "reopen_admission",
+    "preflight", "close_admission", "drain",
+    "stop_predecessor_web", "stop_retained_writers", "verify_legacy_disposition",
+    "verify_backup", "migrate", "verify_schema", "start_candidate",
+    "verify_candidate", "verify_public", "reopen_admission",
 )
 RECOVERY_STEPS = ("restore_predecessor", "verify_predecessor", "reopen_predecessor")
 HEX40 = re.compile(r"[a-f0-9]{40}\Z")
@@ -90,14 +94,25 @@ class Adapter(Protocol):
     itself atomically enforce the relevant preconditions (including the fence).
     observe must establish current truth, not echo an apply response or read
     the supervisor journal. The adapter's actual effects are not implemented
-    by this module. stop_predecessor_web is an independently observable
-    maintenance boundary: confirm the exact predecessor web unit, process
-    tree and ingress listener are stopped while the shared admission fence
-    stays closed. Retained Workflow continuations are separately accounted
-    for; do not interpret a web-unit stop as a Workflow drain. Neither
-    migration nor candidate startup may proceed until that exact boundary
-    is confirmed. Candidate startup must enforce the same fence and the
-    observed listener ownership; it must not stop a predecessor implicitly.
+    by this module. close_admission must persist external ingress and
+    publisher closure; drain is only a preliminary idle observation while
+    legacy embedded producers remain alive. It is not a migration fence.
+    stop_predecessor_web must independently confirm the exact predecessor
+    unit, process tree and listener stopped. stop_retained_writers must
+    separately authenticate the full remaining producer inventory and
+    establish durable exclusion of all legacy writers, including possible
+    reactivation. It is not authority to stop arbitrary units.
+    verify_legacy_disposition is read-only: under that held exclusion,
+    independently observe both actual durable stores and refuse unresolved
+    starts, jobs, hooks, claims, writers or nonterminal work; preserve queued
+    prompts and predecessor-affine history. A preliminary zero count or
+    web-unit stop alone is insufficient. verify_backup must establish fresh
+    recoverability after that disposition, and every later effect must
+    atomically revalidate the same exclusion and evidence. Candidate startup
+    may itself produce work; keep external admission closed and verify
+    candidate effects before reopening. It must not stop a predecessor
+    implicitly. Recovery authenticates and restores the exact previously
+    running writer set only after reconciling any ambiguous partial effect.
     """
     def acquire_generation(self, intent: Intent) -> str: ...
     def verify_authority(self, intent: Intent, generation: str, step: str) -> None: ...
@@ -248,8 +263,17 @@ def _validate_prefix(confirmed, pending, steps) -> None:
 
 
 def _validate_state(data: dict) -> None:
-    if type(data) is not dict or set(data) != {
-        "intent", "generation", "confirmed", "pending", "recovery", "recovery_pending"
+    if type(data) is not dict:
+        raise ValueError("journal shape")
+    # Never reinterpret older receipts as evidence of the stronger contract,
+    # even if their prefix looks identical or the old attempt was terminal.
+    if ("contract_version" not in data
+            or type(data["contract_version"]) is not int
+            or data["contract_version"] != CONTRACT_VERSION):
+        raise Refused("unsupported release journal contract; owner reconciliation required")
+    if set(data) != {
+        "contract_version", "intent", "generation", "confirmed", "pending",
+        "recovery", "recovery_pending"
     }:
         raise ValueError("journal shape")
     if type(data["intent"]) is not dict or set(data["intent"]) != {"attempt", "previous", "target", "artifact"}:
@@ -301,7 +325,8 @@ class Supervisor:
                 if type(generation) is not str or not GEN.fullmatch(generation):
                     raise Refused("invalid authority generation")
                 self.adapter.verify_authority(intent, generation, "preflight")
-                state = {"intent": asdict(intent), "generation": generation,
+                state = {"contract_version": CONTRACT_VERSION,
+                         "intent": asdict(intent), "generation": generation,
                          "confirmed": [], "pending": None,
                          "recovery": [], "recovery_pending": None}
                 self.journal.write(state)
@@ -351,10 +376,12 @@ class Supervisor:
         """Owner-authorized rollback; never infer schema safety from our journal.
 
         The independently trusted adapter must refuse unless pending effects
-        have been conclusively reconciled, no candidate turn was admitted,
-        durable state is preserved, the old artifact is verified, the schema
-        is known compatible, and the same release fence remains held. It must
-        keep validating those preconditions until the old release is healthy.
+        (including a partial retained-writer stop) have been conclusively
+        reconciled, no candidate work was admitted even internally, durable
+        state is preserved, all exact prior writer artifacts are verified, the
+        schema is known compatible, and the same release fence remains held.
+        It must restore only the authenticated prior writer set and keep
+        validating those preconditions until that set is healthy.
         No down migration or restore of production data is performed here.
         """
         intent.validate()

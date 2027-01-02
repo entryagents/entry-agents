@@ -1,11 +1,13 @@
 import hashlib
+import json
+from dataclasses import asdict
 import os
 from pathlib import Path
 import tempfile
 import unittest
 
 from release_supervisor import (
-    Adapter, Intent, Journal, Observation, Receipt, Refused, STEPS, RECOVERY_STEPS, Supervisor
+    Adapter, CONTRACT_VERSION, Intent, Journal, Observation, Receipt, Refused, STEPS, RECOVERY_STEPS, Supervisor
 )
 
 BASE = Intent("release-one", "1"*40, "2"*40, "3"*64)
@@ -71,6 +73,10 @@ class Suite(unittest.TestCase):
         self.assertEqual(self.s.run(BASE), "confirmed")
         self.assertEqual(self.host.calls, list(STEPS))
         self.assertIsNone(self.j.read()["pending"])
+        self.assertEqual(self.j.read()["contract_version"], CONTRACT_VERSION)
+        self.assertLess(STEPS.index("stop_retained_writers"), STEPS.index("verify_legacy_disposition"))
+        self.assertLess(STEPS.index("verify_legacy_disposition"), STEPS.index("verify_backup"))
+        self.assertLess(STEPS.index("verify_backup"), STEPS.index("migrate"))
         # Completed journals are reverified; effects never replay.
         self.assertEqual(self.s.run(BASE), "confirmed")
         self.assertEqual(self.host.calls, list(STEPS))
@@ -210,6 +216,51 @@ class Suite(unittest.TestCase):
             self.s.run(BASE)
         self.assertEqual(self.host.calls, [])
 
+    def test_legacy_journal_refused_before_generation_or_effect(self):
+        legacy_steps = (
+            "preflight", "close_admission", "drain", "verify_backup",
+            "stop_predecessor_web", "migrate", "verify_schema",
+            "start_candidate", "verify_candidate", "verify_public", "reopen_admission",
+        )
+        for n in (0, 3, 4, 6, len(legacy_steps)):
+            for version in (None, 1, True, "2"):
+                with self.subTest(prefix=n, version=version):
+                    data = {
+                        "intent": asdict(BASE), "generation": "prior-generation",
+                        "confirmed": [{"step": step, "evidence": "a"*64}
+                                      for step in legacy_steps[:n]],
+                        "pending": legacy_steps[n] if n < len(legacy_steps) else None,
+                        "recovery": [], "recovery_pending": None,
+                    }
+                    if version is not None:
+                        data["contract_version"] = version
+                    p = self.root / "current.json"
+                    original = json.dumps(data)
+                    p.write_text(original)
+                    p.chmod(0o600)
+                    with self.assertRaisesRegex(Refused, "contract"):
+                        self.s.run(BASE)
+                    with self.assertRaisesRegex(Refused, "contract"):
+                        self.s.recover_predecessor(BASE)
+                    self.assertEqual(self.host.calls, [])
+                    self.assertEqual(self.host.generations, {})
+                    self.assertEqual(p.read_text(), original)
+
+    def test_new_version_cannot_label_old_order_as_confirmed(self):
+        p = self.root / "current.json"
+        state = {
+            "contract_version": CONTRACT_VERSION,
+            "intent": asdict(BASE), "generation": "prior-generation",
+            "confirmed": [{"step": step, "evidence": "a"*64}
+                          for step in ("preflight", "close_admission", "drain", "verify_backup")],
+            "pending": "stop_predecessor_web", "recovery": [], "recovery_pending": None,
+        }
+        p.write_text(json.dumps(state))
+        p.chmod(0o600)
+        with self.assertRaisesRegex(Refused, "invalid release journal"):
+            self.s.run(BASE)
+        self.assertEqual(self.host.calls, [])
+
     def test_invalid_identity(self):
         for x in (Intent("bad/path", BASE.previous, BASE.target, BASE.artifact),
                   Intent("id", BASE.target, BASE.target, BASE.artifact),
@@ -250,7 +301,7 @@ class Suite(unittest.TestCase):
                     self.assertEqual(h.calls, list(STEPS))
 
     def test_generated_phase_loss_matrix(self):
-        # 2048 independent failure masks. Each selected step commits then loses
+        # 8192 independent failure masks. Each selected step commits then loses
         # its acknowledgement. Observation, not return code, controls advancement.
         import itertools
         for flags in itertools.product((False, True), repeat=len(STEPS)):

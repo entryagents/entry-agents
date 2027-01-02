@@ -18,7 +18,7 @@ from typing import Callable
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 PROPERTIES = ("Id", "LoadState", "ActiveState", "SubState", "MainPID",
               "ControlGroup", "WorkingDirectory", "FragmentPath", "User",
-              "KillMode", "InvocationID")
+              "KillMode", "InvocationID", "Job")
 RELEASES = Path("/opt/entry-app/releases")
 SERVICE_ROOT = Path("/etc/systemd/system")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -71,7 +71,7 @@ def read_command(args: list[str]) -> str:
 
 
 def unit_state(release: Release, run: Callable = read_command) -> dict[str,str]:
-    raw = run(["/usr/bin/systemctl","show","--no-pager",release.unit,
+    raw = run(["/usr/bin/systemctl","show","--no-pager","--all",release.unit,
                *[f"--property={key}" for key in PROPERTIES]])
     items = {}
     for line in raw.splitlines():
@@ -84,7 +84,8 @@ def unit_state(release: Release, run: Callable = read_command) -> dict[str,str]:
     if (items["Id"] != release.unit or items["LoadState"] != "loaded"
             or items["WorkingDirectory"] != str(release.cwd)
             or items["FragmentPath"] != str(SERVICE_ROOT / release.unit)
-            or items["User"] != "entryapp" or items["KillMode"] != "control-group"):
+            or items["User"] != "entryapp" or items["KillMode"] != "control-group"
+            or items["Job"] != ""):
         raise Unknown("unexpected unit identity")
     # An inactive systemd unit may report no ControlGroup. A running one must
     # match the specific unit (never infer from a seven-character SHA alone).

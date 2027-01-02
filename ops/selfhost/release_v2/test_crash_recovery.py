@@ -73,7 +73,8 @@ class ProcessCrashTests(unittest.TestCase):
         self.assertEqual(os.waitstatus_to_exitcode(status), 77)
 
     def test_actual_death_after_effect_and_atomic_publish_boundaries(self):
-        for phase in ("stop_predecessor_web", "migrate", "start_candidate"):
+        for phase in ("stop_predecessor_web", "stop_retained_writers",
+                      "verify_legacy_disposition", "verify_backup", "migrate", "start_candidate"):
             for mode in ("effect", "before-pending", "after-pending", "before-confirm", "after-confirm"):
                 with self.subTest(phase=phase, mode=mode), tempfile.TemporaryDirectory() as path:
                     root = Path(path)

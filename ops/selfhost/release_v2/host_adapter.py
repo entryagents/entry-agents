@@ -18,7 +18,7 @@ import subprocess
 import time
 
 from release_supervisor import (
-    Intent, Journal, Observation, Receipt, Refused, Supervisor, _unique
+    CONTRACT_VERSION, Intent, Journal, Observation, Receipt, Refused, Supervisor, _unique
 )
 
 CONFIG = Path("/etc/entry-release-v2/intent.json")
@@ -159,13 +159,18 @@ def _execute_hook(hook: Path, method: str, data: dict, timeout: float) -> dict:
 class LocalHostAdapter:
     def _call(self, method, intent, generation=None, step=None, rolled_back=None):
         protected_path(HOOK, file=True, executable=True)
-        data = {"intent": asdict(intent), "generation": generation,
+        data = {"contract_version": CONTRACT_VERSION,
+                "intent": asdict(intent), "generation": generation,
                 "step": step, "rolled_back": rolled_back}
         r = _execute_hook(HOOK, method, data, TIMEOUTS[method])
+        if (type(r.get("contract_version")) is not int
+                or r["contract_version"] != CONTRACT_VERSION):
+            raise Refused("authority hook contract mismatch")
         if (r.get("method") != method or r.get("intent") != asdict(intent)
                 or r.get("step") != step or r.get("rolled_back") is not rolled_back):
             raise Refused("authority response binding mismatch")
-        expected = {"method", "intent", "generation", "step", "rolled_back", "result"}
+        expected = {"contract_version", "method", "intent", "generation",
+                    "step", "rolled_back", "result"}
         if method == "observe":
             expected |= {"evidence"}
         if set(r) != expected or (method != "generation" and r.get("generation") != generation):

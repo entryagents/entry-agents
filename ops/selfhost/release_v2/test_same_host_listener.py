@@ -43,8 +43,12 @@ class Host(FakeHost):
         self.new = None
         self.fenced = False
         self.crash_after_stop = False
+        self.crash_after_retained_stop = False
+        self.lose_retained_stop_ack = False
         self.lose_start_ack = False
         self.block_bind = False
+        self.late_unresolved = False
+        self.saved_prompts = ("saved-1", "saved-2", "saved-3")
 
     def launch(self, identity, port):
         proc = subprocess.Popen([sys.executable, "-c", SERVICE, identity, str(port)],
@@ -97,10 +101,27 @@ class Host(FakeHost):
             if proc.stdout is not None:
                 proc.stdout.close()
 
+    def legacy_absent(self):
+        return (self.fenced and self.old.poll() is not None
+                and self.retained.poll() is not None
+                and self.listener_absent(self.port)
+                and self.listener_absent(self.retained_port))
+
+    def verify_authority(self, intent, generation, step):
+        super().verify_authority(intent, generation, step)
+        if (step in ("verify_legacy_disposition", "verify_backup", "migrate")
+                and not self.legacy_absent()):
+            raise Refused("fixture writer exclusion not held")
+        if (step in ("verify_backup", "migrate")
+                and self.late_unresolved):
+            raise Refused("fixture durable disposition unresolved")
+
     def apply(self, intent, generation, step):
         if step == "close_admission":
             self.fenced = True
-        if step in ("stop_predecessor_web","migrate","start_candidate","verify_candidate","verify_public"):
+        if step in ("stop_predecessor_web", "stop_retained_writers",
+                     "verify_legacy_disposition", "verify_backup", "migrate",
+                     "start_candidate", "verify_candidate", "verify_public"):
             if not self.fenced:
                 raise RuntimeError("fixture admission not fenced")
         if step == "stop_predecessor_web":
@@ -112,10 +133,22 @@ class Host(FakeHost):
             if self.crash_after_stop:
                 raise KeyboardInterrupt()
             return
+        if step == "stop_retained_writers":
+            self.calls.append(step)
+            if (self.old.poll() is None or self.retained.poll() is not None
+                    or self.health(self.retained_port) != "retained-workflow"):
+                raise RuntimeError("wrong retained producer")
+            self.retained.terminate()
+            self.retained.wait(timeout=3)
+            if self.crash_after_retained_stop:
+                raise KeyboardInterrupt()
+            if self.lose_retained_stop_ack:
+                raise RuntimeError("fixture retained stop acknowledgement lost")
+            return
         if step == "start_candidate":
             self.calls.append(step)
-            if self.old.poll() is None or not self.listener_absent(self.port):
-                raise RuntimeError("predecessor not stopped")
+            if not self.legacy_absent() or self.late_unresolved:
+                raise RuntimeError("legacy writer or disposition unverified")
             if self.block_bind:
                 self.blocker = socket.socket()
                 self.blocker.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -134,6 +167,11 @@ class Host(FakeHost):
     def observe(self, intent, generation, step):
         if step == "stop_predecessor_web":
             complete = self.fenced and self.old.poll() is not None and self.listener_absent(self.port)
+        elif step == "stop_retained_writers":
+            complete = self.legacy_absent()
+        elif step in ("verify_legacy_disposition", "verify_backup"):
+            complete = (self.legacy_absent() and not self.late_unresolved
+                        and (intent, generation, step) in self.actual)
         elif step in ("start_candidate","verify_candidate","verify_public","reopen_admission"):
             complete = (self.new is not None and self.new.poll() is None
                         and self.health(self.port)==intent.target
@@ -167,7 +205,10 @@ class ListenerTests(unittest.TestCase):
         self.assertEqual(self.supervisor.run(INTENT),"confirmed")
         self.assertEqual(h.health(h.port),INTENT.target)
         self.assertEqual(h.calls.count("stop_predecessor_web"),1)
+        self.assertEqual(h.calls.count("stop_retained_writers"),1)
         self.assertEqual(h.calls.count("start_candidate"),1)
+        self.assertIsNotNone(h.retained.poll())
+        self.assertTrue(h.listener_absent(h.retained_port))
         self.assertFalse(h.fenced)
 
     def test_failed_stop_leaves_predecessor_serving_and_blocks_migration(self):
@@ -201,7 +242,75 @@ class ListenerTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused,"no replay"):
             self.supervisor.run(INTENT)
         self.assertEqual(h.calls.count("start_candidate"),1)
-        self.assertEqual(h.health(h.retained_port),"retained-workflow")
+        self.assertTrue(h.listener_absent(h.retained_port))
+
+    def test_failed_retained_stop_blocks_disposition_backup_and_migration(self):
+        h = self.host
+        original = h.apply
+        def failed_stop(intent, generation, step):
+            if step == "stop_retained_writers":
+                h.calls.append(step)
+                raise RuntimeError("fixture retained stop unavailable")
+            original(intent, generation, step)
+        h.apply = failed_stop
+        with self.assertRaisesRegex(Refused, "no replay"):
+            self.supervisor.run(INTENT)
+        self.assertEqual(self.j.read()["pending"], "stop_retained_writers")
+        self.assertEqual(h.health(h.retained_port), "retained-workflow")
+        for step in ("verify_legacy_disposition", "verify_backup", "migrate"):
+            self.assertNotIn(step, h.calls)
+
+    def test_retained_stop_crash_resume_never_replays(self):
+        h = self.host
+        h.crash_after_retained_stop = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.supervisor.run(INTENT)
+        self.assertEqual(self.j.read()["pending"], "stop_retained_writers")
+        self.assertTrue(h.legacy_absent())
+        h.crash_after_retained_stop = False
+        self.assertEqual(self.supervisor.run(INTENT), "confirmed")
+        self.assertEqual(h.calls.count("stop_retained_writers"), 1)
+
+    def test_retained_stop_lost_response_independently_confirmed(self):
+        h = self.host
+        h.lose_retained_stop_ack = True
+        self.assertEqual(self.supervisor.run(INTENT), "confirmed")
+        self.assertEqual(h.calls.count("stop_retained_writers"), 1)
+        self.assertTrue(h.listener_absent(h.retained_port))
+        self.assertEqual(h.saved_prompts, ("saved-1", "saved-2", "saved-3"))
+
+    def test_late_durable_work_refuses_backup_after_all_legacy_stops(self):
+        h = self.host
+        h.late_unresolved = True
+        saved = h.saved_prompts
+        with self.assertRaisesRegex(Refused, "no replay"):
+            self.supervisor.run(INTENT)
+        self.assertEqual(self.j.read()["pending"], "verify_legacy_disposition")
+        self.assertTrue(h.legacy_absent())
+        self.assertTrue(h.late_unresolved)
+        self.assertEqual(h.saved_prompts, saved)
+        before = h.calls.copy()
+        with self.assertRaisesRegex(Refused, "no replay"):
+            self.supervisor.run(INTENT)
+        self.assertEqual(h.calls, before)
+        for step in ("verify_backup", "migrate", "start_candidate", "reopen_admission"):
+            self.assertNotIn(step, h.calls)
+
+    def test_writer_reactivation_after_backup_refuses_migration(self):
+        h = self.host
+        original = h.verify_authority
+        def reactivate(intent, generation, step):
+            if step == "migrate":
+                h.retained, _ = h.launch("retained-workflow", h.retained_port)
+            original(intent, generation, step)
+        h.verify_authority = reactivate
+        with self.assertRaisesRegex(Refused, "writer exclusion"):
+            self.supervisor.run(INTENT)
+        self.assertIsNone(self.j.read()["pending"])
+        self.assertEqual(self.j.read()["confirmed"][-1]["step"], "verify_backup")
+        self.assertNotIn("migrate", h.calls)
+        self.assertEqual(h.health(h.retained_port), "retained-workflow")
+        self.assertTrue(h.fenced)
 
 if __name__=="__main__":
     unittest.main()

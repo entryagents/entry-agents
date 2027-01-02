@@ -2,9 +2,12 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from dataclasses import asdict
 
-from release_supervisor import Refused
-from host_adapter import _execute_hook
+from release_supervisor import CONTRACT_VERSION, Intent, Refused
+import host_adapter
+from host_adapter import LocalHostAdapter, _execute_hook
 
 class HookTransportTest(unittest.TestCase):
     def setUp(self):
@@ -29,6 +32,26 @@ class HookTransportTest(unittest.TestCase):
                              {"input":{"test":"hello"},"secrets":False,"method":"generation"})
         finally:
             del os.environ["ENTRY_TEST_SECRET"]
+
+    def test_hook_contract_version_required(self):
+        intent = Intent("fixture", "1"*40, "2"*40, "3"*64)
+        old = {"method": "generation", "intent": asdict(intent),
+               "generation": "g1", "step": None, "rolled_back": None,
+               "result": "verified"}
+        with patch.object(host_adapter, "protected_path"):
+            for version in (None, 1, "2", True, 2.0, CONTRACT_VERSION):
+                with self.subTest(version=version):
+                    response = {**old}
+                    if version is not None:
+                        response["contract_version"] = version
+                    with patch.object(host_adapter, "_execute_hook", return_value=response) as run:
+                        if type(version) is int and version == CONTRACT_VERSION:
+                            self.assertEqual(LocalHostAdapter().acquire_generation(intent), "g1")
+                        else:
+                            with self.assertRaisesRegex(Refused, "hook contract mismatch"):
+                                LocalHostAdapter().acquire_generation(intent)
+                        request = run.call_args.args[2]
+                        self.assertEqual(request["contract_version"], CONTRACT_VERSION)
 
     def test_excess_response(self):
         h = self.hook("import sys\nsys.stdin.read()\nprint('x'*40000)\n")

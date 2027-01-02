@@ -13,7 +13,7 @@ class Host:
         self.state = dict(Id=R.unit,LoadState="loaded",ActiveState="active",
                           SubState="running",MainPID="100",ControlGroup=R.cgroup,
                           WorkingDirectory=str(R.cwd),FragmentPath="/etc/systemd/system/"+R.unit,
-                          User="entryapp",KillMode="control-group",InvocationID="a"*32)
+                          User="entryapp",KillMode="control-group",InvocationID="a"*32,Job="")
         self.lines = ["LISTEN 0 511 127.0.0.1:3005 0.0.0.0:* users:((\"next-server\",pid=101,fd=21)) ino:12345"]
         self.valid_pids = {100,101}
         self.empty = False
@@ -44,6 +44,9 @@ class Test(unittest.TestCase):
     def test_stopped(self):
         h=Host();h.stopped()
         self.assertEqual(h.obs()["state"],"stopped-local")
+    def test_stopped_with_queued_job_is_unknown(self):
+        h=Host();h.stopped();h.state["Job"]="123"
+        with self.assertRaises(Unknown): h.obs()
     def test_stopped_with_listener_or_descendants_is_unknown(self):
         h=Host();h.stopped();h.empty=False
         with self.assertRaises(Unknown): h.obs()
