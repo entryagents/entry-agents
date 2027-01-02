@@ -15,13 +15,18 @@ export async function scheduleLegacyDeletedReferences(): Promise<number> {
   if (!host || !org || !endpoint?.startsWith("https://")) return 0;
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
-  const rows = await db
-    .select({
+  const machineId = sql<string>`${sessions.sandboxState}->>'machineId'`;
+  // Bound distinct retained machines, not alias session rows. Settlement
+  // still rechecks the complete exact group under locks before any effect.
+  const candidates = db
+    .selectDistinctOn([sessions.userId, machineId], {
       sessionId: sessions.id,
       userId: sessions.userId,
       lifecycleVersion: sessions.lifecycleVersion,
-      machineId: sql<string>`${sessions.sandboxState}->>'machineId'`,
-      machineName: sql<string>`${sessions.sandboxState}->>'machineName'`,
+      machineId: machineId.as("candidate_machine_id"),
+      machineName: sql<string>`${sessions.sandboxState}->>'machineName'`.as(
+        "candidate_machine_name",
+      ),
     })
     .from(sessions)
     .where(
@@ -60,10 +65,18 @@ export async function scheduleLegacyDeletedReferences(): Promise<number> {
         sql`greatest(coalesce(${sessions.lastActivityAt},timestamp 'epoch'),${sessions.updatedAt},${sessions.createdAt}) <= ${new Date(now - 25 * 60_000).toISOString()}`,
       ),
     )
-    .orderBy(
-      sql`md5((${sessions.sandboxState}->>'machineId') || ${day})`,
-      sessions.id,
-    )
+    .orderBy(sessions.userId, machineId, sessions.id)
+    .as("legacy_candidates");
+  const rows = await db
+    .select({
+      sessionId: candidates.sessionId,
+      userId: candidates.userId,
+      lifecycleVersion: candidates.lifecycleVersion,
+      machineId: candidates.machineId,
+      machineName: candidates.machineName,
+    })
+    .from(candidates)
+    .orderBy(sql`md5(${candidates.machineId} || ${day})`, candidates.sessionId)
     .limit(8);
   let scheduled = 0;
   let attempted = 0;

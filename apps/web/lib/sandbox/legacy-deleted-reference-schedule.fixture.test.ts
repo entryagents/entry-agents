@@ -9,6 +9,7 @@ const sessions = new Proxy({}, { get: (_, key) => String(key) });
 const chats = new Proxy({}, { get: (_, key) => String(key) });
 let queried = 0;
 let bound = 0;
+let grouped = false;
 const one = {
   sessionId: "one",
   userId: "owner",
@@ -19,7 +20,11 @@ const one = {
 const selected = [
   { ...one, machineId: "host" },
   one,
-  { ...one, sessionId: "alias" },
+  // One physical VM has more aliases than the entire candidate window.
+  ...Array.from({ length: 12 }, (_, index) => ({
+    ...one,
+    sessionId: `z-alias-${index}`,
+  })),
   { ...one, sessionId: "two", machineId: "vm-two", machineName: "entry-two" },
   {
     ...one,
@@ -33,11 +38,35 @@ const start = mock(async (_workflow: unknown, _args: unknown[]) => ({
 }));
 mock.module("drizzle-orm", () => ({
   and: (...x: unknown[]) => x,
-  sql: (s: TemplateStringsArray, ...x: unknown[]) => [s, x],
+  sql: (s: TemplateStringsArray, ...x: unknown[]) =>
+    Object.assign([s, x], { as: (name: string) => name }),
 }));
 mock.module("@/lib/db/schema", () => ({ chats, sessions }));
 mock.module("@/lib/db/client", () => ({
   db: {
+    selectDistinctOn: (keys: unknown[], fields: Record<string, unknown>) => {
+      expect(keys[0]).toBe(sessions.userId);
+      expect(keys).toHaveLength(2);
+      const expression = keys[1] as [TemplateStringsArray, unknown[]];
+      expect(expression[0].join("")).toBe("->>'machineId'");
+      expect(expression[1]).toEqual([sessions.sandboxState]);
+      return {
+        from: () => ({
+          where: () => ({
+            orderBy: (...keys: unknown[]) => {
+              expect(keys[0]).toBe(sessions.userId);
+              expect(keys[2]).toBe(sessions.id);
+              return {
+                as: () => {
+                  grouped = true;
+                  return fields;
+                },
+              };
+            },
+          }),
+        }),
+      };
+    },
     select: (fields: Record<string, unknown>) => {
       queried++;
       expect(Object.keys(fields).sort()).toEqual([
@@ -47,16 +76,29 @@ mock.module("@/lib/db/client", () => ({
         "sessionId",
         "userId",
       ]);
+      const orderBy = () => ({
+        limit: async (n: number) => {
+          bound = n;
+          // The old query limits before deduplication, filling its window
+          // with aliases. Model SQL DISTINCT ON before LIMIT here.
+          const rows = grouped
+            ? selected.filter(
+                (row, index, all) =>
+                  all.findIndex(
+                    (other) =>
+                      other.userId === row.userId &&
+                      other.machineId === row.machineId,
+                  ) === index,
+              )
+            : selected;
+          grouped = false;
+          return rows.slice(0, n);
+        },
+      });
       return {
         from: () => ({
-          where: () => ({
-            orderBy: () => ({
-              limit: async (n: number) => {
-                bound = n;
-                return selected;
-              },
-            }),
-          }),
+          orderBy,
+          where: () => ({ orderBy }),
         }),
       };
     },
@@ -81,6 +123,7 @@ test("legacy reconciliation requires explicit provider scope and uses bounded ex
     expect(await scheduleLegacyDeletedReferences()).toBe(2);
     expect(bound).toBe(8);
     expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls.map((call) => call[1][0])).toEqual(["one", "two"]);
     expect(start.mock.calls[0]![1]).toEqual([
       "one",
       "[Legacy deletion reconciliation]",
