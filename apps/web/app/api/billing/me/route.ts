@@ -143,6 +143,7 @@ export async function GET(req: Request) {
       creditBalanceCents: state.creditBalanceCents,
       creditGrantCents: plan.creditGrantCents,
       planCreditCents: breakdown.planCreditCents,
+      planExpiresAt: breakdown.planExpiresAt,
       freeCreditCents: breakdown.freeCreditCents,
       giftedCreditCents: breakdown.giftedCreditCents,
       topUpBalanceCents: breakdown.purchasedCreditCents,

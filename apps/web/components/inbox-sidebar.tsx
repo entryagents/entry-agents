@@ -24,7 +24,7 @@ import { GitHubImportDialog } from "@/components/github-import-dialog";
 import { SessionRow } from "@/components/sidebar/session-row";
 import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
-import { useBillingMe } from "@/components/sidebar-billing-widget";
+import { useSidebarBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { usePathname, useRouter } from "next/navigation";
 import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
@@ -180,12 +180,14 @@ export function InboxSidebar({
     data: billingData,
     error: billingError,
     isLoading: billingLoading,
-  } = useBillingMe();
-  // A missing receipt or failed revalidation is not a zero balance.
+    balanceCurrent,
+  } = useSidebarBillingMe();
+  // A missing, expired or failed receipt is not a zero balance.
   // Ignore even an older same-account amount while its status is unverified.
   const creditDisplay =
-    !billingError &&
+    balanceCurrent &&
     billingData &&
+    billingData.userId === initialUser?.id &&
     Number.isSafeInteger(billingData.creditBalanceCents)
       ? formatUsdCents(billingData.creditBalanceCents)
       : null;
