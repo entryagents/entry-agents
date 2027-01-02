@@ -250,7 +250,7 @@ class Suite(unittest.TestCase):
                     self.assertEqual(h.calls, list(STEPS))
 
     def test_generated_phase_loss_matrix(self):
-        # 1024 independent failure masks. Each selected step commits then loses
+        # 2048 independent failure masks. Each selected step commits then loses
         # its acknowledgement. Observation, not return code, controls advancement.
         import itertools
         for flags in itertools.product((False, True), repeat=len(STEPS)):

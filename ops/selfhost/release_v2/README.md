@@ -22,14 +22,20 @@ by the host owner, and exercised against a disposable representative host.
    nonterminal executions, unresolved starts, jobs, hooks and writer leases.
    Preserve queued prompts and predecessor-affine continuations.
 3. Verify an actual fresh recoverable backup under the held fence.
-4. Execute the exact candidate's normal migration runner in its bounded
+4. Stop the exact predecessor web service under the held fence. Confirm
+   the old unit, process tree and ingress listener are no longer serving;
+   record that observation independently before migration or candidate startup.
+   Retained Workflow workers are not interchangeable with the web service and
+   must remain subject to their own drain/continuation evidence. A failed or
+   ambiguous stop never authorizes a start.
+5. Execute the exact candidate's normal migration runner in its bounded
    self-host mode, using independently authenticated direct DB identity.
    Verify exact expected before/after journal and actual catalog. Unknown
    commit results must be reconciled by observation, never blindly retried.
-5. Start the exact selected artifact using its pinned runtime, deployment ID,
+6. Start the exact selected artifact using its pinned runtime, deployment ID,
    retained configuration and queue bindings; verify process and product
    readiness. No rebuild on the production host.
-6. Verify traffic serves that exact release before re-enabling admission.
+7. Verify traffic serves that exact release before re-enabling admission.
    Re-read the live state before recording completion.
 
 Each phase is durably recorded as pending **before** any effect. It is only
@@ -113,17 +119,22 @@ process groups and waitid without reaping the child leader):
 python3 -m unittest -v
 ```
 
-Unit fixtures exercise the loss-of-acknowledgement matrix (1,024 combinations),
+Unit fixtures exercise the loss-of-acknowledgement matrix (2,048 combinations),
 each phase refusal, pre-effect failure, invalid receipt, unavailable
 observation, lock conflict, conflicting attempts, durable journal recovery,
 predecessor recovery, protected transport output bounds, malformed responses,
 deadline, cleaned environment, child-group termination and actual local
-process death after effects and at atomic journal publication boundaries.
+process death after effects and at atomic journal publication boundaries for
+predecessor stop, migration, and candidate start.
 The effect and data fixtures are synthetic; the crash tests are not
 power-loss or production storage verification. A separate test runs the
 real local subprocess transport with a disposable SQLite fixture and
 verifies a fresh backup, exactly one migration, preserved old data and
 identity-mismatch refusal after completion. SQLite is not Entry's production
 PostgreSQL; this is a transport/coordination test, not migration equivalence.
-No
-provider, production DB, paid AI call, or entry user data is touched.
+The separate same-host listener fixture exercises real disposable local
+processes on one loopback port: interruption after predecessor web exit,
+lost new-process start acknowledgement, blocked port bind, no replay, and
+retained worker continuity. This is not systemd, Boxd, or production admission
+conformance. No provider, production DB, paid AI call, or Entry user data is
+touched.

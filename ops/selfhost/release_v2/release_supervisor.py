@@ -20,7 +20,7 @@ from typing import Protocol
 
 STEPS = (
     "preflight", "close_admission", "drain", "verify_backup",
-    "migrate", "verify_schema", "start_candidate", "verify_candidate",
+    "stop_predecessor_web", "migrate", "verify_schema", "start_candidate", "verify_candidate",
     "verify_public", "reopen_admission",
 )
 RECOVERY_STEPS = ("restore_predecessor", "verify_predecessor", "reopen_predecessor")
@@ -90,7 +90,14 @@ class Adapter(Protocol):
     itself atomically enforce the relevant preconditions (including the fence).
     observe must establish current truth, not echo an apply response or read
     the supervisor journal. The adapter's actual effects are not implemented
-    by this module.
+    by this module. stop_predecessor_web is an independently observable
+    maintenance boundary: confirm the exact predecessor web unit, process
+    tree and ingress listener are stopped while the shared admission fence
+    stays closed. Retained Workflow continuations are separately accounted
+    for; do not interpret a web-unit stop as a Workflow drain. Neither
+    migration nor candidate startup may proceed until that exact boundary
+    is confirmed. Candidate startup must enforce the same fence and the
+    observed listener ownership; it must not stop a predecessor implicitly.
     """
     def acquire_generation(self, intent: Intent) -> str: ...
     def verify_authority(self, intent: Intent, generation: str, step: str) -> None: ...

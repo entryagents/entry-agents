@@ -11,7 +11,7 @@ from release_supervisor import Intent, Journal, Observation, Receipt, Refused, S
 INTENT = Intent("crash-fixture", "1"*40, "2"*40, "3"*64)
 
 class FileFixture:
-    def __init__(self, root, *, crash_effect=False):
+    def __init__(self, root, *, crash_effect=None):
         self.root = root
         self.crash_effect = crash_effect
 
@@ -36,7 +36,7 @@ class FileFixture:
             f.write(step)
             f.flush()
             os.fsync(f.fileno())
-        if self.crash_effect and step == "migrate":
+        if self.crash_effect == step:
             os._exit(77)
 
     def observe(self, intent, generation, step):
@@ -46,7 +46,7 @@ class FileFixture:
 
 @unittest.skipUnless(hasattr(os, "fork"), "requires posix fork")
 class ProcessCrashTests(unittest.TestCase):
-    def run_child(self, root, mode):
+    def run_child(self, root, mode, phase):
         pid = os.fork()
         if pid == 0:
             try:
@@ -54,9 +54,9 @@ class ProcessCrashTests(unittest.TestCase):
                     original_replace = os.replace
                     def replace(source, dest, *args, **kwargs):
                         state = json.loads(Path(source).read_text())
-                        pending = state["pending"] == "migrate"
+                        pending = state["pending"] == phase
                         confirmed = state["pending"] is None and any(
-                            p["step"] == "migrate" for p in state["confirmed"]
+                            p["step"] == phase for p in state["confirmed"]
                         )
                         target = pending if "pending" in mode else confirmed
                         if target and mode.startswith("before"):
@@ -65,7 +65,7 @@ class ProcessCrashTests(unittest.TestCase):
                         if target:
                             os._exit(77)
                     os.replace = replace
-                Supervisor(Journal(root), FileFixture(root, crash_effect=mode=="effect")).run(INTENT)
+                Supervisor(Journal(root), FileFixture(root, crash_effect=phase if mode=="effect" else None)).run(INTENT)
             except BaseException:
                 os._exit(42)
             os._exit(43)
@@ -73,19 +73,20 @@ class ProcessCrashTests(unittest.TestCase):
         self.assertEqual(os.waitstatus_to_exitcode(status), 77)
 
     def test_actual_death_after_effect_and_atomic_publish_boundaries(self):
-        for mode in ("effect", "before-pending", "after-pending", "before-confirm", "after-confirm"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as path:
-                root = Path(path)
-                self.run_child(root, mode)
-                supervisor = Supervisor(Journal(root),FileFixture(root))
-                if mode == "after-pending":
-                    self.assertFalse((root / "effect-migrate").exists())
-                    with self.assertRaisesRegex(Refused, "no replay"):
-                        supervisor.run(INTENT)
-                    self.assertFalse((root / "effect-migrate").exists())
-                    continue
-                self.assertEqual(supervisor.run(INTENT), "confirmed")
-                self.assertEqual(len(list(root.glob("effect-*"))),len(STEPS))
+        for phase in ("stop_predecessor_web", "migrate", "start_candidate"):
+            for mode in ("effect", "before-pending", "after-pending", "before-confirm", "after-confirm"):
+                with self.subTest(phase=phase, mode=mode), tempfile.TemporaryDirectory() as path:
+                    root = Path(path)
+                    self.run_child(root, mode, phase)
+                    supervisor = Supervisor(Journal(root),FileFixture(root))
+                    if mode == "after-pending":
+                        self.assertFalse((root / ("effect-" + phase)).exists())
+                        with self.assertRaisesRegex(Refused, "no replay"):
+                            supervisor.run(INTENT)
+                        self.assertFalse((root / ("effect-" + phase)).exists())
+                        continue
+                    self.assertEqual(supervisor.run(INTENT), "confirmed")
+                    self.assertEqual(len(list(root.glob("effect-*"))),len(STEPS))
 
 if __name__ == "__main__":
     unittest.main()
