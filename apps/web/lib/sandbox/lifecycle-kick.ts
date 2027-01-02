@@ -43,7 +43,14 @@ async function startLifecycleRun(
   try {
     const profile = getEntryAgentsResourceProfile();
     const args: Parameters<typeof sandboxLifecycleWorkflow> = boxdScope
-      ? [sessionId, reason, runId, profile, boxdScope]
+      ? [
+          sessionId,
+          reason,
+          runId,
+          profile,
+          boxdScope,
+          "bounded-workspace-busy-v1",
+        ]
       : [sessionId, reason, runId, profile];
     const run = await startSandboxLifecycle(
       sandboxLifecycleWorkflow,
