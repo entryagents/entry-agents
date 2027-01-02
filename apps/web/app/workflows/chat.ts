@@ -7190,7 +7190,14 @@ const runAgentStep = async (
         if (abortController.signal.aborted) throw createAbortError();
         // Tool execution is inside this AI SDK model step, not a durable
         // dispatch boundary. Do not enqueue a request we cannot resume yet.
-        return kickSandboxProvisioningWorkflow(sessionId, undefined, false);
+        return kickSandboxProvisioningWorkflow(
+          sessionId,
+          undefined,
+          false,
+          () => {
+            if (abortController.signal.aborted) throw createAbortError();
+          },
+        );
       },
       readAdmission: async () =>
         (

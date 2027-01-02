@@ -27,8 +27,11 @@ export async function kickSandboxProvisioningWorkflow(
   sessionId: string,
   initialQueueId?: string,
   queueOnCapacity = true,
+  checkCancelled?: () => void,
 ): Promise<KickSandboxProvisioningResult> {
+  checkCancelled?.();
   const session = await getSessionById(sessionId);
+  checkCancelled?.();
   if (!session) {
     return { status: "skipped" };
   }
@@ -48,6 +51,7 @@ export async function kickSandboxProvisioningWorkflow(
     const observed = await observeProvisioningRun(
       session.sandboxProvisioningRunId,
     );
+    checkCancelled?.();
     if (observed === "live") {
       return { status: "existing", runId: session.sandboxProvisioningRunId };
     }
@@ -55,6 +59,7 @@ export async function kickSandboxProvisioningWorkflow(
     // while the status read was in flight. Prefer verified active state, but
     // never let a changed row authorize a new allocation on this call.
     const latest = await getSessionById(sessionId);
+    checkCancelled?.();
     if (
       !latest ||
       latest.userId !== session.userId ||
@@ -75,9 +80,14 @@ export async function kickSandboxProvisioningWorkflow(
 
   const userId = session.userId;
   const blocked = await getUnchangedProvisioningBlocker(session, async () => {
+    checkCancelled?.();
     const { getUserGitHubToken } = await import("@/lib/github/token");
-    return Boolean(await getUserGitHubToken(userId));
+    checkCancelled?.();
+    const token = await getUserGitHubToken(userId);
+    checkCancelled?.();
+    return Boolean(token);
   });
+  checkCancelled?.();
   if (blocked) return { status: "skipped" };
 
   const run = await startSandboxProvisioning(sandboxProvisioningWorkflow, [
@@ -85,21 +95,32 @@ export async function kickSandboxProvisioningWorkflow(
     initialQueueId ?? null,
     queueOnCapacity,
   ]);
+  // The start was already invoked. Finish ownership reconciliation even if
+  // the requesting chat was cancelled while it was being dispatched. An
+  // unclaimed run can already be executing; do not orphan it by throwing
+  // before claim or cancel another operation's retained claim.
+  const settled = (result: KickSandboxProvisioningResult) => {
+    checkCancelled?.();
+    return result;
+  };
   const claimed = await claimSessionSandboxProvisioningRunId(
     sessionId,
     run.runId,
     session.updatedAt,
   );
   if (claimed) {
-    return { status: "started", runId: run.runId };
+    return settled({ status: "started", runId: run.runId });
   }
 
   const latest = await getSessionById(sessionId);
   if (latest?.sandboxProvisioningRunId === run.runId) {
-    return { status: "started", runId: run.runId };
+    return settled({ status: "started", runId: run.runId });
   }
   if (latest?.sandboxProvisioningRunId) {
-    return { status: "existing", runId: latest.sandboxProvisioningRunId };
+    return settled({
+      status: "existing",
+      runId: latest.sandboxProvisioningRunId,
+    });
   }
 
   try {
@@ -113,9 +134,9 @@ export async function kickSandboxProvisioningWorkflow(
     latest.status !== "archived" &&
     isVerifiedDemandWorkspace(latest)
   ) {
-    return { status: "active" };
+    return settled({ status: "active" });
   }
-  return { status: "skipped" };
+  return settled({ status: "skipped" });
 }
 
 export async function waitForSandboxProvisioningRun(runId: string) {
