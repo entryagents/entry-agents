@@ -10,12 +10,20 @@ import type { R2Config } from "./r2-workspace";
 mock.module("server-only", () => ({}));
 // Restore uses no database. Fail loudly if a future change starts querying it.
 mock.module("drizzle-orm", () => ({
-  eq: () => { throw new Error("unexpected database predicate"); },
+  eq: () => {
+    throw new Error("unexpected database predicate");
+  },
 }));
 mock.module("@/lib/db/client", () => ({
-  db: { select: () => { throw new Error("unexpected database access"); } },
+  db: {
+    select: () => {
+      throw new Error("unexpected database access");
+    },
+  },
 }));
-mock.module("@/lib/db/schema", () => ({ users: { id: "fixture", plan: "fixture" } }));
+mock.module("@/lib/db/schema", () => ({
+  users: { id: "fixture", plan: "fixture" },
+}));
 const realR2 = await import("./r2-workspace");
 const fixtureConfig: R2Config = {
   accountId: "fixture",
