@@ -85,6 +85,7 @@ export function createWorkspaceDemandGate(options: {
     while (true) {
       options.checkCancelled();
       const current = await options.read();
+      options.checkCancelled();
       if (
         !current ||
         current.status === "archived" ||
@@ -114,6 +115,7 @@ export function createWorkspaceDemandGate(options: {
         throw new WorkspaceDemandRecoveryError();
       if (isVerifiedDemandWorkspace(current)) {
         if (current.sandboxState.type === "boxd") await options.touch();
+        options.checkCancelled();
         return {
           sandboxState: current.sandboxState,
           ...(waitedForMigration ? { waitedForMigration: true } : {}),
@@ -123,6 +125,7 @@ export function createWorkspaceDemandGate(options: {
       if (current.sandboxProvisioningRunId && !checkedExternalAdmission) {
         checkedExternalAdmission = true;
         const admission = await options.readAdmission();
+        options.checkCancelled();
         if (
           admission?.status === "waiting" ||
           admission?.status === "uncertain"
@@ -146,10 +149,12 @@ export function createWorkspaceDemandGate(options: {
       if (!kicked) {
         kicked = true;
         const result = await options.kick();
+        options.checkCancelled();
         // A refusal can have completed very quickly before start() returns;
         // re-read the persisted status, never attach a returned placeholder.
         if (result.status === "skipped") {
           const afterKick = await options.read();
+          options.checkCancelled();
           if (hasPersonalWorkspaceMarker(afterKick?.sandboxState))
             throw new WorkspaceDemandRecoveryError(
               PERSONAL_WORKSPACE_RECOVERY_NOTICE,
@@ -206,6 +211,7 @@ export function createWorkspaceDemandGate(options: {
     options.checkCancelled();
     if (blocked instanceof WorkspaceDemandRecoveryError) throw blocked;
     const current = await options.read();
+    options.checkCancelled();
     if (hasPersonalWorkspaceMarker(current?.sandboxState)) {
       const error = new WorkspaceDemandRecoveryError(
         PERSONAL_WORKSPACE_RECOVERY_NOTICE,
@@ -221,6 +227,7 @@ export function createWorkspaceDemandGate(options: {
   }
 
   const gate = async () => {
+    options.checkCancelled();
     if (blocked) throw blocked;
     if (!inFlight) {
       inFlight = prepare()

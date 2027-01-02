@@ -27,6 +27,7 @@ import {
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
 import { shouldClearWorkspaceRecoveryNotice } from "@/lib/sandbox/workspace-notice-receipt";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
+import { readChatRecoveryObservation } from "@/lib/chat/read-chat-recovery-observation";
 import { getChatExplicitActionEpoch } from "@/lib/chat/stop-latch";
 import {
   matchesTerminalSnapshotExpectation,
@@ -1416,13 +1417,12 @@ export function SessionChatContent({
         snapshotRunGetterRef.current() === observedRun &&
         getChatExplicitActionEpoch(chatInfo.id) === observedActionEpoch &&
         !shouldSkipServerSnapshotOverwriteRef.current;
-      const response = await fetch(
+      const data = (await readChatRecoveryObservation(
         `/api/sessions/${session.id}/chats/${chatInfo.id}`,
-        { cache: "no-store" },
-      );
-      if (!response.ok || !isCurrent()) return false;
-      const data = (await response.json()) as ChatRefreshResponse;
+        isCurrent,
+      )) as ChatRefreshResponse | undefined;
       if (
+        !data ||
         !isCurrent() ||
         data?.chat?.id !== chatInfo.id ||
         !Array.isArray(data.messages) ||

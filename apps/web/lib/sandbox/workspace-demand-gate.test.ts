@@ -29,20 +29,30 @@ function fixture() {
     capacityStops: 0,
     recoveryStops: 0,
     cancelled: false,
+    onRead: () => {},
+    onAdmissionRead: () => {},
+    onTouch: () => {},
     onKick: () => {},
     kickResult: { status: "started", reason: undefined as string | undefined },
     onSleep: () => {},
   };
   const before = createWorkspaceDemandGate({
-    read: async () => state.row,
+    read: async () => {
+      state.onRead();
+      return state.row;
+    },
     kick: async () => {
       state.kicked++;
       state.onKick();
       return state.kickResult;
     },
-    readAdmission: async () => state.admission,
+    readAdmission: async () => {
+      state.onAdmissionRead();
+      return state.admission;
+    },
     touch: async () => {
       state.touched++;
+      state.onTouch();
     },
     sleep: async (ms) => {
       now += ms;
@@ -297,6 +307,101 @@ describe("first real sandbox-tool demand", () => {
     expect(state.kicked).toBe(0);
     expect(state.recoveryStops).toBe(0);
   });
+  test("cancellation during the workspace read never kicks or touches", async () => {
+    for (const sandboxState of [null, live]) {
+      const { state, before } = fixture();
+      state.row.sandboxState = sandboxState;
+      state.row.lifecycleState = "active";
+      state.onRead = () => {
+        state.cancelled = true;
+      };
+      await expect(before()).rejects.toThrow("cancelled");
+      expect(state.kicked).toBe(0);
+      expect(state.touched).toBe(0);
+      expect(state.recoveryStops).toBe(0);
+    }
+  });
+
+  test("cancellation during admission lookup cannot dispatch a new kick", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxProvisioningRunId = "observed-run";
+    state.row.lifecycleState = "provisioning";
+    state.onAdmissionRead = () => {
+      state.cancelled = true;
+    };
+    await expect(before()).rejects.toThrow("cancelled");
+    expect(state.kicked).toBe(0);
+    expect(state.touched).toBe(0);
+    expect(state.capacityStops).toBe(0);
+  });
+
+  test("cancellation during touch never returns a ready handle to parallel callers", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxState = live;
+    state.row.lifecycleState = "active";
+    state.onTouch = () => {
+      state.cancelled = true;
+    };
+    const results = await Promise.allSettled([before(), before(), before()]);
+    expect(
+      results.every(
+        (result) =>
+          result.status === "rejected" && result.reason.message === "cancelled",
+      ),
+    ).toBe(true);
+    expect(state.touched).toBe(1);
+    expect(state.kicked).toBe(0);
+    expect(state.recoveryStops).toBe(0);
+  });
+
+  test("cancellation while an already-dispatched kick resolves does not observe or latch a false recovery", async () => {
+    const { state, before } = fixture();
+    state.kickResult = {
+      status: "skipped",
+      reason: "provisioning-status-unknown",
+    };
+    state.onKick = () => {
+      state.cancelled = true;
+    };
+    await expect(before()).rejects.toThrow("cancelled");
+    expect(state.kicked).toBe(1);
+    expect(state.recoveryStops).toBe(0);
+    expect(state.touched).toBe(0);
+  });
+
+  test("cancellation during the post-kick read does not latch a false recovery", async () => {
+    const { state, before } = fixture();
+    state.kickResult = {
+      status: "skipped",
+      reason: "provisioning-status-unknown",
+    };
+    let reads = 0;
+    state.onRead = () => {
+      if (++reads === 2) state.cancelled = true;
+    };
+    await expect(before()).rejects.toThrow("cancelled");
+    expect(state.kicked).toBe(1);
+    expect(state.recoveryStops).toBe(0);
+    expect(state.touched).toBe(0);
+  });
+
+  test("cancellation during retained-control observation does not authorize the next action", async () => {
+    const { state, before } = fixture();
+    let controlled = false;
+    state.onRead = () => {
+      state.cancelled = true;
+    };
+    await expect(
+      (async () => {
+        await before.checkRetainedControl();
+        controlled = true;
+      })(),
+    ).rejects.toThrow("cancelled");
+    expect(controlled).toBe(false);
+    expect(state.touched).toBe(0);
+    expect(state.kicked).toBe(0);
+  });
+
   test("cancellation during start prevents any further attempt", async () => {
     const { state, before } = fixture();
     state.onKick = () => {

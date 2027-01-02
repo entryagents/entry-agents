@@ -665,6 +665,7 @@ export async function r2VerifyObjectDigestBoundedTransport(
 export async function r2HeadObject(
   config: R2Config,
   key: string,
+  options?: { signal: AbortSignal },
 ): Promise<{
   exists: boolean;
   bytes: number;
@@ -679,6 +680,7 @@ export async function r2HeadObject(
   const res = await fetch(signed.url, {
     method: "HEAD",
     headers: signed.headers,
+    ...(options ? { signal: options.signal, redirect: "error" as const } : {}),
   });
   if (res.status === 404) {
     return { exists: false, bytes: 0, lastModified: null };

@@ -204,7 +204,7 @@ describe("closures never cross the workflow -> step boundary", () => {
       /status:\s*\(\)\s*=>\s*guardedWorkspaceControl\(\(\)\s*=>\s*getSandboxStatusStep\(controlContext\.sessionId\)/u,
     );
     expect(source).toMatch(
-      /await prepareWorkspace\.checkRetainedControl\(\);\s*return action\(\);/u,
+      /await prepareWorkspace\.checkRetainedControl\(\);\s*if \(abortController\.signal\.aborted\) throw createAbortError\(\);\s*return action\(\);/u,
     );
     const controls = source.match(
       /sandboxControl: controlContext\s*\? \{([\s\S]*?)\}\s*:\s*undefined,/u,

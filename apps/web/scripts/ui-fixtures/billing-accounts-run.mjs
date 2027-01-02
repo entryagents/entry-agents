@@ -129,6 +129,7 @@ try {
             "active",
             "free",
             "elapsed",
+            "expired-credit",
             "admin-ended",
             "loading",
             "error",
@@ -183,6 +184,10 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 300));
       if (state === "elapsed")
         await page.wait('document.body.innerText.includes("Free Plan")');
+      if (state === "expired-credit")
+        await page.wait(
+          'window.fixtureCalls.filter(c=>c.url==="/api/billing/me").length>=2 && [...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Retry" && !b.disabled)',
+        );
       if (state === "stale") {
         await page.evaluate(
           screen === "accounts"
@@ -223,6 +228,26 @@ try {
           assert.ok(data.text.includes("0.3 / 2"));
           assert.ok(data.text.includes("1 concurrent VM"));
           assert.ok(!data.buttons.some((b) => b.text === "Add credit"));
+        }
+        if (billingOnly && state === "expired-credit") {
+          assert.ok(data.text.includes("Credit details updating."));
+          assert.ok(
+            data.buttons.some((b) => b.text === "Retry" && !b.disabled),
+          );
+          assert.ok(
+            data.buttons.some((b) => b.text === "Add credit" && b.disabled),
+          );
+          await page.evaluate("window.fixtureRecover()");
+          await page.evaluate(
+            '[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Retry").click()',
+          );
+          await page.wait(
+            'document.body.innerText.includes("$8.00") && ![...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="Add credit")?.disabled',
+          );
+          const attempts = await page.evaluate(
+            'window.fixtureCalls.filter(c=>c.url==="/api/billing/me").length',
+          );
+          assert.ok(attempts >= 3, "Initial, automatic, and manual refresh");
         }
         if (billingOnly && state === "admin-ended") {
           assert.ok(data.text.includes("Pass ended · Admin access unchanged"));

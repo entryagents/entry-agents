@@ -131,7 +131,7 @@ const latch=await import("./lib/chat/stop-latch.ts");
 const {useStreamRecovery}=await import("./app/sessions/[sessionId]/chats/[chatId]/hooks/use-stream-recovery.ts");
 useStreamRecovery({sessionId:"fixture-session",chatId:"fixture-race",status:"ready",isChatInFlight:false,hasAssistantRenderableContent:true,hasPendingTurn:false,retryChatStream(){retries++;return true},onReconcileSnapshot(expected){attempts.push(expected.status);return true}});
 layouts.forEach(f=>f());effects.forEach(f=>f());
-now+=2500;poll();
+now+=2500;poll();await Promise.resolve(); // Ensure the scheduled read has dispatched.
 latch.clearChatStoppedByUser("fixture-race");
 complete(response("cancelled"));await new Promise(r=>setTimeout(r,0));
 now+=2500;poll();await new Promise(r=>setTimeout(r,0));

@@ -15,13 +15,16 @@ export async function schedulePendingReceiptSettlements(): Promise<number> {
   if (!protectedMachineId) return 0;
   const now = Date.now();
   const day = new Date(now).toISOString().slice(0, 10);
-  const rows = await db
-    .select({
+  const machineId = sql<string>`${sessions.sandboxState}->>'machineId'`;
+  // Bound distinct retained machines, not alias session rows. Settlement
+  // still rechecks the complete exact group under locks before any effect.
+  const candidates = db
+    .selectDistinctOn([sessions.userId, machineId], {
       sessionId: sessions.id,
       userId: sessions.userId,
       lifecycleVersion: sessions.lifecycleVersion,
       marker: sessions.lifecycleRunId,
-      machineId: sql<string>`${sessions.sandboxState}->>'machineId'`,
+      machineId: machineId.as("candidate_machine_id"),
     })
     .from(sessions)
     .where(
@@ -35,7 +38,18 @@ export async function schedulePendingReceiptSettlements(): Promise<number> {
         sql`${sessions.snapshotCreatedAt} >= ${new Date(now - 365 * 86400_000).toISOString()}`,
       ),
     )
-    .orderBy(sql`md5(${sessions.lifecycleRunId} || ${day})`, sessions.id)
+    .orderBy(sessions.userId, machineId, sessions.id)
+    .as("receipt_candidates");
+  const rows = await db
+    .select({
+      sessionId: candidates.sessionId,
+      userId: candidates.userId,
+      lifecycleVersion: candidates.lifecycleVersion,
+      marker: candidates.marker,
+      machineId: candidates.machineId,
+    })
+    .from(candidates)
+    .orderBy(sql`md5(${candidates.marker} || ${day})`, candidates.sessionId)
     .limit(8);
   const seen = new Set<string>();
   let scheduled = 0;

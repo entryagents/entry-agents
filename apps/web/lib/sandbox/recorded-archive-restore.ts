@@ -16,3 +16,19 @@ export async function requireRecordedArchive<T>(
   }
   throw new Error(RECORDED_ARCHIVE_UNAVAILABLE);
 }
+
+/** No recorded pointer means a genuinely absent deterministic legacy object
+ * is allowed. It does not mean a failed availability or restore operation is
+ * evidence that no backup exists. Keep provider details out of user errors. */
+export const DISCOVERED_ARCHIVE_UNVERIFIED =
+  "Workspace backup could not be verified. No replacement workspace was published.";
+
+export async function restoreDiscoveredArchive<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch {
+    throw new Error(DISCOVERED_ARCHIVE_UNVERIFIED);
+  }
+}

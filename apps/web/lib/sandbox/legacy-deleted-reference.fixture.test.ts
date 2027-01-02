@@ -360,6 +360,24 @@ test.each([
     });
   },
 );
+test("same machine with conflicting alias names refuses either representative", async () => {
+  const renamed = "fixture-renamed-machine";
+  data.sessions![1]!.sandboxState = {
+    type: "boxd",
+    machineId: machine,
+    machineName: renamed,
+  };
+  expect(await settleLegacyDeletedReference(scheduled)).toBe(false);
+  expect(
+    await settleLegacyDeletedReference({
+      ...scheduled,
+      sessionId: "two",
+      machineName: renamed,
+    }),
+  ).toBe(false);
+  expect(writes).toBe(0);
+  expect(deletes).toBe(0);
+});
 test("partial guarded update rolls back all rows", async () => {
   rejectUpdateAt = 2;
   await expect(settleLegacyDeletedReference(scheduled)).rejects.toThrow(

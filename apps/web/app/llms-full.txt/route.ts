@@ -16,7 +16,7 @@ Entry Agents, also known as Entry or Entry Agents AI, (entry-agents.dev) is a cl
 
 Key properties:
 
-- Agents run in the cloud inside isolated Ubuntu 24.04 Linux workspaces. Nothing is installed locally; sessions start from any desktop or mobile browser after signing in with Vercel, Google, or GitHub.
+- Agents run in the cloud, with isolated Ubuntu 24.04 Linux workspaces available for tasks that need them. Text-only questions can run without starting a VM. Sessions start from any desktop or mobile browser after signing in with Vercel, Google, or GitHub.
 - Builders can run multiple independent repositories in parallel (up to 3 concurrent VMs on Builder, up to 6 VMs / 8 vCPUs on Scale), with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB VM sizes per project on Scale.
 - Durable server-checkpointed turns continue running even when you close your laptop or reload the page (up to 24 hours on Scale), with live voice dictation, context-window compaction (/compact), and automatic workspace snapshots.
 - Work ships through normal Git: branches, commits, diffs, and pull requests.
@@ -24,8 +24,8 @@ Key properties:
 ## How a session works
 
 1. Sign in and create a session from a blank Workspace, uploaded files, or a connected GitHub repository.
-2. Entry provisions or wakes a private Linux workspace, restores your latest workspace snapshot, and checks out your branch with ephemeral credentials.
-3. Describe the task in chat (text or live voice); the agent plans, edits files, runs shell commands and tests, and opens live HTTPS port previews.
+2. Describe the task in chat (text or live voice). Ordinary text questions can run without a workspace.
+3. When workspace tools are needed, Entry provisions or resumes a private Linux workspace and can restore a compatible saved snapshot. Repository checkout requires a connected repository. Agents can edit files, run commands and tests, and open HTTPS port previews when the task needs them.
 4. Review diffs line-by-line, comment on changes, or fork a turn to test an alternate approach.
 5. When ready, commit, push, or open a pull request. To create PRs directly on external upstream repositories, users can store a GITHUB_PAT secret locked to api.github.com in Settings → Secrets.
 
