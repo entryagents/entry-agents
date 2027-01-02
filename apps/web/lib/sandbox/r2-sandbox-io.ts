@@ -194,12 +194,16 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   const cmd = [
     `trap 'rm -f ${shellQuote(tmpTar)}' EXIT`,
     `curl -sfS -o ${shellQuote(tmpTar)} ${shellQuote(getUrl)}`,
+    // A provider response or legacy archive can be incomplete even when the
+    // download command succeeds. Validate its length and integrity before
+    // tar can overwrite any useful workspace files.
+    `test "$(wc -c < ${shellQuote(tmpTar)})" -eq ${head.bytes}`,
     ...(params.snapshotUrl.includes("/verified/")
       ? [
           `test $(sha256sum ${shellQuote(tmpTar)} | cut -d' ' -f1) = ${shellQuote(params.snapshotUrl.split("#sha256=")[1] ?? "missing")}`,
-          `tar -tzf ${shellQuote(tmpTar)} >/dev/null`,
         ]
-      : []),
+      : [`gzip -t ${shellQuote(tmpTar)}`]),
+    `tar -tzf ${shellQuote(tmpTar)} >/dev/null`,
     restoreCmd,
   ].join(" && ");
 
