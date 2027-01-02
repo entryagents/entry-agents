@@ -76,9 +76,9 @@ const COMPARISON_ROWS = [
 
 const EXECUTION_STAGES = [
   {
-    name: "Workspace ready",
+    name: "Workspace on demand",
     detail:
-      "Opening a session boots a private Linux workspace, restores your latest saved files, and checks out your branch automatically.",
+      "Entry starts or resumes a workspace when your task needs workspace tools. A compatible snapshot can restore saved files; repository checkout requires a connected repository.",
   },
   {
     name: "Fast edits & parallel tasks",
@@ -112,7 +112,7 @@ const BOUNDARIES = [
   },
   {
     title: "Automatic snapshots",
-    body: "Workspace snapshots are kept for 7 to 30 days depending on your plan and can be restored when you resume.",
+    body: "Workspace snapshots have 7 to 30 days of plan-dependent retention. Available compatible snapshots can restore saved files when a workspace is needed.",
   },
 ] as const;
 
