@@ -7,6 +7,7 @@ import { sessions } from "@/lib/db/schema";
 import { getSessionById } from "@/lib/db/sessions";
 import {
   canPublishWorkspaceCheckpoint,
+  isCheckpointableLifecycle,
   isUnambiguousCheckpointGroup,
 } from "./workspace-autosave-core";
 import { saveVerifiedSandboxWorkspaceToR2 } from "./r2-sandbox-io";
@@ -54,6 +55,12 @@ export async function checkpointBoxdWorkspace(
     !state.machineId
   )
     return "unavailable";
+  // A delayed save may run after the workspace has stopped. A terminal
+  // inactive lifecycle is not evidence of a missing backup or a new demand.
+  if (
+    ["hibernated", "failed", "archived"].includes(current.lifecycleState ?? "")
+  )
+    return "unavailable";
   const scope = and(
     eq(sessions.userId, current.userId),
     sql`${sessions.sandboxState}->>'type' = 'boxd'`,
@@ -70,7 +77,12 @@ export async function checkpointBoxdWorkspace(
       .for("update");
     if (
       !isUnambiguousCheckpointGroup(rows, sessionId) ||
-      !rows.some((s) => s.id === sessionId && s.status !== "archived") ||
+      !rows.some(
+        (s) =>
+          s.id === sessionId &&
+          s.status !== "archived" &&
+          isCheckpointableLifecycle(s.lifecycleState),
+      ) ||
       rows.some(
         (s) =>
           s.sandboxProvisioningRunId ||
@@ -119,7 +131,7 @@ export async function checkpointBoxdWorkspace(
       return "busy";
     const sandbox = await connectSandbox({
       state: lockedState,
-      options: { createIfMissing: false, lightweight: true },
+      options: { createIfMissing: false, resume: false, lightweight: true },
     });
     const backup = await saveVerifiedSandboxWorkspaceToR2({
       sandbox,

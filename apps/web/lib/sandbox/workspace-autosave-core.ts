@@ -17,6 +17,14 @@ type CheckpointRow = {
   lifecycleState: string | null;
   activeSandboxCommand?: { cmdId: string } | null;
 };
+/** A queued checkpoint is a save request, not permission to wake a VM.
+ * A legacy null lifecycle remains eligible only for an actual passive connection. */
+export function isCheckpointableLifecycle(
+  lifecycleState: string | null | undefined,
+): boolean {
+  return lifecycleState == null || lifecycleState === "active";
+}
+
 /** Compare machine membership, pointer, generation and owner marker. Never
  * publish a checkpoint from an old machine or overwritten command lease. */
 export function canPublishWorkspaceCheckpoint(
@@ -48,6 +56,7 @@ export function canPublishWorkspaceCheckpoint(
         ) &&
         (row.id === sessionId
           ? row.status !== "archived" &&
+            isCheckpointableLifecycle(row.lifecycleState) &&
             row.activeSandboxCommand?.cmdId === marker
           : !row.activeSandboxCommand),
       );

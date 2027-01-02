@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   canPublishWorkspaceCheckpoint,
+  isCheckpointableLifecycle,
   isUnambiguousCheckpointGroup,
 } from "./workspace-autosave-core";
 const row = {
@@ -96,4 +97,47 @@ test("marked alias prevents legacy autosave publication even on the same project
       "autosave:owner",
     ),
   ).toBe(false);
+});
+
+test("checkpoint eligibility rejects inactive lifecycle even when a legacy handle is retained", () => {
+  expect(isCheckpointableLifecycle("active")).toBe(true);
+  expect(isCheckpointableLifecycle(null)).toBe(true);
+  expect(isCheckpointableLifecycle(undefined)).toBe(true);
+  for (const lifecycleState of [
+    "hibernated",
+    "failed",
+    "archived",
+    "hibernating",
+    "migrating",
+    "restoring",
+    "provisioning",
+    "unknown",
+  ]) {
+    expect(isCheckpointableLifecycle(lifecycleState)).toBe(false);
+    expect(
+      canPublishWorkspaceCheckpoint(
+        [{ ...row, lifecycleState }],
+        [{ ...claimed, lifecycleState }],
+        "s1",
+        "autosave:owner",
+      ),
+    ).toBe(false);
+  }
+});
+
+test("a same-scope archived sibling does not invalidate the selected active workspace", () => {
+  const archivedSibling = {
+    ...row,
+    id: "s2",
+    status: "archived",
+    lifecycleState: "archived",
+  };
+  expect(
+    canPublishWorkspaceCheckpoint(
+      [row, archivedSibling],
+      [claimed, archivedSibling],
+      "s1",
+      "autosave:owner",
+    ),
+  ).toBe(true);
 });
