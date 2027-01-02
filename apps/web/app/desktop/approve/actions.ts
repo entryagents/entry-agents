@@ -9,20 +9,9 @@ import {
   getPendingDeviceAuthorization as getPendingInMemory,
 } from "@/lib/desktop/device-codes";
 
-export async function ensureDeviceTable(): Promise<void> {
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS desktop_device_codes (
-      device_code TEXT PRIMARY KEY,
-      code TEXT UNIQUE,
-      session_token TEXT,
-      user_id TEXT,
-      status TEXT NOT NULL DEFAULT 'pending',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      expires_at TIMESTAMPTZ NOT NULL,
-      approved_at TIMESTAMPTZ
-    )`);
-}
-
+// The legacy desktop-backend creates this compatibility table before issuing
+// a device authorization. The web app only reads and updates existing rows.
+// A missing table fails closed without requiring schema CREATE privileges.
 export type ApproveResult =
   | {
       ok: true;
@@ -49,7 +38,6 @@ export async function checkDeviceCode(
 
   // Check database table
   try {
-    await ensureDeviceTable();
     const rows = await db.execute(sql`
       SELECT device_code, status, expires_at
       FROM desktop_device_codes
@@ -106,7 +94,6 @@ export async function approveDesktopDevice(
 
   // Update database table for desktop-backend polling
   try {
-    await ensureDeviceTable();
     const rows = await db.execute(sql`
       SELECT device_code, status, expires_at
       FROM desktop_device_codes
@@ -147,11 +134,8 @@ export async function approveDesktopDevice(
         name: session.user.name,
       },
     };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        (err as Error).message || "Database update failed during approval.",
-    };
+  } catch {
+    // Driver diagnostics may include bound authorization parameters.
+    return { ok: false, error: "Database update failed during approval." };
   }
 }
