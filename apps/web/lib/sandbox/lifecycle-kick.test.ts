@@ -176,7 +176,7 @@ describe("kickSandboxLifecycleWorkflow", () => {
     expect(spies.evaluateSandboxLifecycle).not.toHaveBeenCalled();
 
     const startCalls = spies.start.mock.calls as unknown as Array<
-      [unknown, [string, string, string, string]]
+      [unknown, [string, string, string, string, unknown?, string?]]
     >;
     const startArgs = startCalls[0];
     expect(startArgs?.[0]).toBe(sandboxLifecycleWorkflow);
@@ -187,6 +187,12 @@ describe("kickSandboxLifecycleWorkflow", () => {
         ? "hobby"
         : "standard",
     );
+    expect(startArgs?.[1]?.[4]).toEqual({
+      userId: "user-1",
+      machineId: "entry-workspace-session-1",
+      lifecycleVersion: 5,
+    });
+    expect(startArgs?.[1]?.[5]).toBe("bounded-workspace-busy-v1");
     expect(sessionRecord?.lifecycleRunId).not.toBeNull();
   });
 
