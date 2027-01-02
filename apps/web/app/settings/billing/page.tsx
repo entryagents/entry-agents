@@ -14,6 +14,7 @@ import {
 import type { getMonthlyCreditReport } from "@/lib/billing/monthly-report";
 import { currentReportingMonth } from "@/lib/billing/monthly-report-period";
 import {
+  expiredCreditReceiptKey,
   isCurrentMonthlyReceipt,
   needsExpiredPassRefresh,
   nextBillingBoundaryDelay,
@@ -75,15 +76,18 @@ export default function SettingsBillingPage() {
   const now = Date.now();
   const reportMonth = currentReportingMonth(new Date(now)).start.toISOString();
   const needsPassRefresh = needsExpiredPassRefresh(billing, now);
+  const expiredCreditKey = expiredCreditReceiptKey(billing, now);
+  const expiredPassKey =
+    needsPassRefresh && billing ? `${billing.plan}:${billing.expiresAt}` : null;
   const expiryReceiptKey =
-    needsPassRefresh && billing
-      ? `${accountId}:${billing.plan}:${billing.expiresAt}`
+    expiredPassKey || expiredCreditKey
+      ? `${accountId}:${expiredPassKey ?? ""}:${expiredCreditKey ?? ""}`
       : null;
   useEffect(() => {
     const update = () => setClock(Date.now());
     const timer = window.setTimeout(
       update,
-      nextBillingBoundaryDelay(billing, Date.now()),
+      nextBillingBoundaryDelay(billing, now, Date.now()),
     );
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
@@ -92,7 +96,7 @@ export default function SettingsBillingPage() {
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [billing, clock]);
+  }, [billing, clock, now]);
   useEffect(() => {
     if (expiryReceiptKey) void refreshBilling().catch(() => {});
   }, [expiryReceiptKey, refreshBilling]);
@@ -167,13 +171,21 @@ export default function SettingsBillingPage() {
       !billing ||
       billingError ||
       needsPassRefresh ||
+      expiredCreditKey ||
       billing.plan === "free" ||
       handledTopupIntent.current === requestedTopup
     )
       return;
     handledTopupIntent.current = requestedTopup;
     setTopupPickerAccount(accountId ?? null);
-  }, [accountId, billing, billingError, needsPassRefresh, requestedTopup]);
+  }, [
+    accountId,
+    billing,
+    billingError,
+    expiredCreditKey,
+    needsPassRefresh,
+    requestedTopup,
+  ]);
 
   useEffect(() => {
     if (
@@ -186,7 +198,14 @@ export default function SettingsBillingPage() {
   }, [showTopupPicker, requestedTopup]);
 
   const handleTopup = async (amountCents: number) => {
-    if (billingError || needsPassRefresh || !balanceVerified || !billing)
+    const actionNow = Date.now();
+    if (
+      billingError ||
+      !balanceVerified ||
+      !billing ||
+      needsExpiredPassRefresh(billing, actionNow) ||
+      expiredCreditReceiptKey(billing, actionNow)
+    )
       return;
     const ticket = actions.begin("checkout", accountId);
     if (!ticket || billing.userId !== ticket.accountId) {
@@ -286,7 +305,8 @@ export default function SettingsBillingPage() {
   const topUpBalanceCents = billing.topUpBalanceCents ?? 0;
   const giftedCreditCents = billing.giftedCreditCents ?? 0;
   const totalAvailableCents = Math.max(0, billing.creditBalanceCents);
-  const balanceVerified = hasMatchingCreditBreakdown(billing);
+  const balanceVerified =
+    expiredCreditKey === null && hasMatchingCreditBreakdown(billing);
   const outstandingCents = balanceVerified
     ? outstandingCreditCents(billing.creditBalanceCents)
     : 0;
