@@ -7187,6 +7187,7 @@ const runAgentStep = async (
       kick: async () => {
         const { kickSandboxProvisioningWorkflow } =
           await import("@/lib/sandbox/provisioning-kick");
+        if (abortController.signal.aborted) throw createAbortError();
         // Tool execution is inside this AI SDK model step, not a durable
         // dispatch boundary. Do not enqueue a request we cannot resume yet.
         return kickSandboxProvisioningWorkflow(sessionId, undefined, false);
@@ -7301,6 +7302,7 @@ const runAgentStep = async (
       await assertWorkspaceAliasCompatible(admitted);
       if (abortController.signal.aborted) throw createAbortError();
       const { connectSandbox } = await import("@entry-agents/sandbox");
+      if (abortController.signal.aborted) throw createAbortError();
       const handleFor = (state: SandboxState) =>
         state.type === "local" && state.rootDir
           ? `local:${state.rootDir}`
@@ -7352,6 +7354,7 @@ const runAgentStep = async (
       if (result.sandboxState.type === "boxd") {
         const { touchVerifiedWorkspaceDemand } =
           await import("@/lib/db/sessions");
+        if (abortController.signal.aborted) throw createAbortError();
         if (
           !(await touchVerifiedWorkspaceDemand({
             sessionId,
@@ -7367,6 +7370,7 @@ const runAgentStep = async (
             "Workspace ownership changed; retry from the current workspace.",
           );
       }
+      if (abortController.signal.aborted) throw createAbortError();
       resolvedToolSandboxState = result.sandboxState;
       let connectedSandbox = sandbox;
       if (agentOptions.workspaceImages?.length) {
@@ -7421,6 +7425,7 @@ const runAgentStep = async (
       }
       if (abortController.signal.aborted) throw createAbortError();
       const latest = await getSessionById(sessionId, { omitCachedDiff: true });
+      if (abortController.signal.aborted) throw createAbortError();
       if (
         !latest ||
         latest.userId !== userId ||
@@ -7441,6 +7446,7 @@ const runAgentStep = async (
           "Sandbox-free run: workspace commands and provisioning are disabled.",
         );
       await prepareWorkspace.checkRetainedControl();
+      if (abortController.signal.aborted) throw createAbortError();
       return action();
     };
     // Image calls are separate billable operations. Only the managed
