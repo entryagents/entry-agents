@@ -687,48 +687,11 @@ async function scanBotPosts(params: {
  *
  * - The lease row stores an owner token; release deletes only if owner matches
  *   so a stale holder cannot delete a lease another run has stolen.
- * - The table is created once per process (not per request).
+ * - Migration 0095 owns the table. The runtime only attempts the atomic
+ *   row lease; an absent/inaccessible table safely refuses and a future
+ *   request may try again without application DDL privilege.
  * - Missing DB configuration and real DB failures both fail closed.
  */
-let leaseTableReady: Promise<void> | null = null;
-function ensureLeaseTable(): Promise<void> {
-  if (!leaseTableReady) {
-    leaseTableReady = (async () => {
-      const { db } = await import("@/lib/db/client");
-      const { sql } = await import("drizzle-orm");
-      try {
-        await db.execute(sql`
-          create table if not exists review_post_leases (
-            key text primary key,
-            expires_at timestamptz not null,
-            owner text not null
-          )
-        `);
-      } catch (err) {
-        // Do NOT cache a failed setup: it would disable inline comments for
-        // the rest of the process lifetime. Reset so the next call retries.
-        leaseTableReady = null;
-        const errObj =
-          typeof err === "object" && err !== null
-            ? (err as { code?: unknown; cause?: { code?: unknown } })
-            : null;
-        const code = String(errObj?.code ?? errObj?.cause?.code ?? "");
-        const message = err instanceof Error ? err.message : String(err);
-        // Concurrent first-time CREATE TABLE race: Postgres can raise 42P07
-        // (duplicate_table) or 23505 (unique_violation on pg_type_typname_nsp_index).
-        if (
-          code !== "42P07" &&
-          code !== "23505" &&
-          !/already exists/i.test(message)
-        ) {
-          throw err;
-        }
-      }
-    })();
-  }
-  return leaseTableReady;
-}
-
 const LEASE_PRUNE_INTERVAL_MS = 10 * 60_000;
 let lastLeasePruneAt = 0;
 
@@ -748,7 +711,6 @@ async function acquirePostingLease(key: string): Promise<{
   }
   const owner = crypto.randomUUID();
   try {
-    await ensureLeaseTable();
     const { db } = await import("@/lib/db/client");
     const { sql } = await import("drizzle-orm");
     const claimed = (await db.execute(sql`
