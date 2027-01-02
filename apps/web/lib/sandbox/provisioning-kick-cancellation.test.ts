@@ -112,15 +112,15 @@ function cancellable() {
 }
 
 function delayed() {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
   return {
     wait: async () => {
-      entered.resolve();
+      entered.resolve(undefined);
       await release.promise;
     },
     entered: entered.promise,
-    release: () => release.resolve(),
+    release: () => release.resolve(undefined),
   };
 }
 
