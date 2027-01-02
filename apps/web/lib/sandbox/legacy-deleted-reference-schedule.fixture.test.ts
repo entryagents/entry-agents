@@ -5,7 +5,10 @@ const previous = {
   org: process.env.ENTRY_BOXD_BILLING_ORG_ID,
   endpoint: process.env.BOXD_BASE_URL,
 };
-const sessions = new Proxy({}, { get: (_, key) => String(key) });
+const sessions = new Proxy(
+  { id: "id", userId: "userId", sandboxState: "sandboxState" },
+  { get: (_, key) => String(key) },
+);
 const chats = new Proxy({}, { get: (_, key) => String(key) });
 let queried = 0;
 let bound = 0;

@@ -21,7 +21,10 @@ function receipt(machine: string) {
     now - 26 * 60_000,
   );
 }
-const sessions = new Proxy({}, { get: (_, key) => String(key) });
+const sessions = new Proxy(
+  { id: "id", userId: "userId", sandboxState: "sandboxState" },
+  { get: (_, key) => String(key) },
+);
 let queried = 0;
 let bound = 0;
 let grouped = false;
