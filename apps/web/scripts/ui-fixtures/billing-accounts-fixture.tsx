@@ -262,6 +262,13 @@ window.fetch = Object.assign(
         ...data,
         userId: receiptOverride ?? quoteAccount,
         detectedCurrency: quoteCurrency,
+        ...(state === "expired-credit" && currentState === "expired-credit"
+          ? {
+              giftedCreditCents: 50,
+              giftedExpiresAt: "2026-01-01T00:00:00.000Z",
+              creditBalanceCents: credit + 50,
+            }
+          : {}),
         ...(elapsedReplacement
           ? {
               plan: "free",

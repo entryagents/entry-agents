@@ -64,6 +64,7 @@ export default function SettingsBillingPage() {
   const {
     data: billing,
     isLoading: isBillingLoading,
+    isValidating: isBillingValidating,
     error: billingError,
     mutate: refreshBilling,
     retry: retryBilling,
@@ -281,15 +282,15 @@ export default function SettingsBillingPage() {
             ? "Billing temporarily unavailable."
             : "Updating your plan and balance…"}
         </p>
-        {billingError && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void retryBilling()}
-          >
-            Retry
-          </Button>
-        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={isBillingValidating}
+          onClick={() => void retryBilling()}
+        >
+          {isBillingValidating ? "Updating…" : "Retry"}
+        </Button>
       </div>
     );
   }
@@ -442,9 +443,22 @@ export default function SettingsBillingPage() {
               {balanceVerified ? formatUsdCents(totalAvailableCents) : "—"}
             </div>
             {!balanceVerified ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Credit details updating.
-              </p>
+              <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                <p role="status">Credit details updating.</p>
+                {!billingError && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    aria-label="Retry credit details"
+                    disabled={isBillingValidating}
+                    onClick={() => void retryBilling()}
+                  >
+                    {isBillingValidating ? "Updating…" : "Retry"}
+                  </Button>
+                )}
+              </div>
             ) : outstandingCents > 0 ? (
               <p className="mt-1 text-xs text-muted-foreground">
                 Outstanding usage: {formatUsdCents(outstandingCents)}. New
