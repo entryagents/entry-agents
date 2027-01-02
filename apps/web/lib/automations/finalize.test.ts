@@ -517,7 +517,9 @@ describe("round-5 findings", () => {
     expect(src).not.toContain("pg_try_advisory_lock");
     // Migration 0095 already owns the table. The runtime may not require
     // schema CREATE privileges just to acquire an existing lease.
-    expect(src).not.toMatch(/create\s+table\s+(?:if\s+not\s+exists\s+)?review_post_leases/i);
+    expect(src).not.toMatch(
+      /create\s+table\s+(?:if\s+not\s+exists\s+)?review_post_leases/i,
+    );
     expect(src).toContain("insert into review_post_leases");
   });
 });
@@ -637,8 +639,12 @@ describe("round-12 findings", () => {
     expect(src).toContain(
       "delete from review_post_leases where expires_at < now()",
     );
-    expect(src).not.toMatch(/create\s+table\s+(?:if\s+not\s+exists\s+)?review_post_leases/i);
-    expect(src).toContain("Posting lease failed; skipping structured review post");
+    expect(src).not.toMatch(
+      /create\s+table\s+(?:if\s+not\s+exists\s+)?review_post_leases/i,
+    );
+    expect(src).toContain(
+      "Posting lease failed; skipping structured review post",
+    );
     expect(src).toContain("unavailable: true");
     expect(src).toContain(
       "Posting lease lost before review POST; aborting post",
