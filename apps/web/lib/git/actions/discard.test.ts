@@ -15,7 +15,7 @@ const initial = {
   userId: "fixture-owner",
   sandboxState: state,
   status: "running",
-  lifecycleState: "active",
+  lifecycleState: "active" as string | null,
   lifecycleVersion: 0,
   lifecycleRunId: null,
   sandboxProvisioningRunId: null,
@@ -28,6 +28,9 @@ const initial = {
 let row = structuredClone(initial);
 let runningChat = false;
 let failAfterMutation = false;
+let physicalMachineRunning = true;
+let implicitResumeCalls = 0;
+let lifecycleDuringLock: string | undefined;
 let content = "uncommitted";
 let mutationMarker: string | undefined;
 const events: string[] = [];
@@ -56,7 +59,21 @@ const sandbox = {
     return { success: true, stdout: "" };
   }),
 };
-const connectSandbox = mock(async () => sandbox);
+const connectSandbox = mock(
+  async (config?: {
+    options?: { resume?: boolean; createIfMissing?: boolean };
+  }) => {
+    if (!physicalMachineRunning) {
+      if (config?.options?.resume === false)
+        throw new Error("Fixture: Boxd sandbox is not running");
+      // Match the real Boxd default: a stopped machine is resumed when the
+      // caller does not explicitly request a passive connection.
+      implicitResumeCalls++;
+      physicalMachineRunning = true;
+    }
+    return sandbox;
+  },
+);
 mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox,
@@ -91,7 +108,17 @@ const tx = {
           !params.includes(state.machineId)
         )
           throw new Error("wrong machine scope");
-        return { orderBy: () => ({ for: async () => [structuredClone(row)] }) };
+        return {
+          orderBy: () => ({
+            for: async () => {
+              if (lifecycleDuringLock) {
+                row.lifecycleState = lifecycleDuringLock;
+                lifecycleDuringLock = undefined;
+              }
+              return [structuredClone(row)];
+            },
+          }),
+        };
       },
     }),
   }),
@@ -149,12 +176,16 @@ beforeEach(() => {
   row = structuredClone(initial);
   runningChat = false;
   failAfterMutation = false;
+  physicalMachineRunning = true;
+  implicitResumeCalls = 0;
+  lifecycleDuringLock = undefined;
   content = "uncommitted";
   mutationMarker = undefined;
   events.length = 0;
   connectSandbox.mockClear();
   queueWorkspaceCheckpoint.mockClear();
   sandbox.exec.mockClear();
+  saveVerifiedSandboxWorkspaceToR2.mockClear();
 });
 
 test("file discard marks the real workspace lease dirty and requests a replacement checkpoint", async () => {
@@ -210,5 +241,85 @@ test("the requested checkpoint publishes a new generation with discarded content
   expect(row.snapshotUrl).toBe(newUrl);
   expect(oldArchives.get(newUrl)).toBe("HEAD");
   expect(oldArchives.get(initial.snapshotUrl)).toBe("uncommitted");
+  expect(row.activeSandboxCommand).toBeNull();
+});
+
+test.each(["hibernated", "failed", "archived"] as const)(
+  "delayed autosave does not reconnect terminal lifecycle %s",
+  async (lifecycle) => {
+    row.lifecycleState = lifecycle;
+    physicalMachineRunning = false;
+    const previous = row.snapshotUrl;
+    expect(await checkpointBoxdWorkspace(row.id)).toBe("unavailable");
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(saveVerifiedSandboxWorkspaceToR2).not.toHaveBeenCalled();
+    expect(implicitResumeCalls).toBe(0);
+    expect(row.snapshotUrl).toBe(previous);
+    expect(row.activeSandboxCommand).toBeNull();
+  },
+);
+
+test("delayed autosave revalidates active lifecycle under the machine-group lock", async () => {
+  lifecycleDuringLock = "hibernated";
+  physicalMachineRunning = false;
+  expect(await checkpointBoxdWorkspace(row.id)).toBe("busy");
+  expect(connectSandbox).not.toHaveBeenCalled();
+  expect(saveVerifiedSandboxWorkspaceToR2).not.toHaveBeenCalled();
+  expect(implicitResumeCalls).toBe(0);
+  expect(row.activeSandboxCommand).toBeNull();
+  expect(events).toEqual([]);
+});
+
+test("stale active DB hint must not authorize waking a stopped provider machine", async () => {
+  physicalMachineRunning = false;
+  const previous = row.snapshotUrl;
+  await expect(checkpointBoxdWorkspace(row.id)).rejects.toThrow(
+    "Boxd sandbox is not running",
+  );
+  expect(connectSandbox).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: { createIfMissing: false, resume: false, lightweight: true },
+    }),
+  );
+  expect(saveVerifiedSandboxWorkspaceToR2).not.toHaveBeenCalled();
+  expect(implicitResumeCalls).toBe(0);
+  expect(physicalMachineRunning).toBe(false);
+  expect(row.snapshotUrl).toBe(previous);
+  expect(row.activeSandboxCommand).toBeNull();
+  expect(events).toEqual(["claim", "release"]);
+});
+
+test("a normal autosave on a running machine uses only a passive connection", async () => {
+  expect(await checkpointBoxdWorkspace(row.id)).toBe("saved");
+  expect(connectSandbox).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: { createIfMissing: false, resume: false, lightweight: true },
+    }),
+  );
+  expect(implicitResumeCalls).toBe(0);
+  expect(saveVerifiedSandboxWorkspaceToR2).toHaveBeenCalledTimes(1);
+  expect(row.activeSandboxCommand).toBeNull();
+});
+
+test.each(["hibernating", "migrating", "provisioning", "restoring"] as const)(
+  "transitioning lifecycle %s still reports busy without provider access",
+  async (lifecycle) => {
+    row.lifecycleState = lifecycle;
+    expect(await checkpointBoxdWorkspace(row.id)).toBe("busy");
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(saveVerifiedSandboxWorkspaceToR2).not.toHaveBeenCalled();
+    expect(row.activeSandboxCommand).toBeNull();
+  },
+);
+
+test("legacy null lifecycle remains eligible with an actually running VM", async () => {
+  row.lifecycleState = null;
+  expect(await checkpointBoxdWorkspace(row.id)).toBe("saved");
+  expect(connectSandbox).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: { createIfMissing: false, resume: false, lightweight: true },
+    }),
+  );
+  expect(implicitResumeCalls).toBe(0);
   expect(row.activeSandboxCommand).toBeNull();
 });
