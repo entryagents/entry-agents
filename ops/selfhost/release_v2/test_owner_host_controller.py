@@ -3,6 +3,8 @@ import copy
 from dataclasses import asdict
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+import stat
 import unittest
 from unittest.mock import patch, Mock
 import owner_host_controller as c
@@ -18,7 +20,7 @@ def plan_data():
               "other_units": {"entry-workflow-probe.service":{"sha256":"a"*64,"mode":"observer"}},
               "required_checks":["Workflow unit tests (bun)", "lint-and-typecheck"]}
     for name in ("predecessor_unit_sha256", "candidate_unit_sha256", "migration_unit_sha256",
-                 "migration_manifest_sha256", "predecessor_wrapper_sha256", "candidate_wrapper_sha256", "candidate_tree_sha256", "previous_tree_sha256",
+                 "migration_manifest_sha256", "predecessor_wrapper_sha256", "candidate_wrapper_sha256", "candidate_hosting_sha256", "ingress_config_sha256", "candidate_tree_sha256", "previous_tree_sha256",
                  "nginx_config_sha256", "backup_unit_sha256"):
         result[name] = "a"*64
     return result
@@ -74,6 +76,32 @@ class EnrollmentTests(unittest.TestCase):
                     with j.lock(): pass
             self.assertFalse(j.held)
 
+    def test_runtime_group_and_ancestor_access_before_outage(self):
+        target=Path("/etc/entry-release-v2/runtime/fixture/app-runtime.json")
+        gid=987
+        metadata={parent:SimpleNamespace(st_mode=stat.S_IFDIR|0o711,st_uid=0,st_gid=0)
+                  for parent in target.parents}
+        metadata[target]=SimpleNamespace(st_mode=stat.S_IFREG|0o640,st_uid=0,st_gid=gid,
+                                         st_size=64,st_nlink=1)
+        access=lambda: c.candidate_runtime_access(target,gid,lstat=metadata.__getitem__,
+                                                  listxattr=lambda *a,**kw:[])
+        access()
+        metadata[target].st_gid=0
+        with self.assertRaises(Refused): access()
+        metadata[target].st_gid=gid
+        metadata[target].st_mode=stat.S_IFREG|0o600
+        with self.assertRaises(Refused): access()
+        metadata[target].st_mode=stat.S_IFREG|0o640
+        parent=Path("/etc/entry-release-v2")
+        metadata[parent].st_mode=stat.S_IFDIR|0o700
+        with self.assertRaises(Refused): access()
+        metadata[parent].st_mode=stat.S_IFDIR|0o750
+        metadata[parent].st_gid=gid
+        access()
+        with self.assertRaises(Refused):
+            c.candidate_runtime_access(target,gid,lstat=metadata.__getitem__,
+                listxattr=lambda p,**kw:["system.posix_acl_access"] if p==target else [])
+
     def test_unit_inventory_requires_all_known_units(self):
         p=c.Plan.parse(I, plan_data())
         expected={p.old.unit,p.target.unit,c.BACKUP,*c.PUBLISHERS,
@@ -90,7 +118,8 @@ class PhaseTests(unittest.TestCase):
         self.j=Mock(held=True)
         self.db=Mock()
         self.fence=Mock()
-        self.a=c.OwnerAdapter(self.j,self.db,self.fence)
+        self.permissions=Mock()
+        self.a=c.OwnerAdapter(self.j,self.db,self.fence,self.permissions)
         self.a.plan=Mock(return_value=self.p)
         self.a.pending=Mock()
 
@@ -111,6 +140,28 @@ class PhaseTests(unittest.TestCase):
             self.fence.verify_closed.side_effect=lambda *a:events.append("verify-db")
             self.a.apply(I,self.p.generation,"stop_retained_writers")
         self.assertEqual(events,["stop","local-excluded","close-db","verify-db"])
+
+    def test_exact_post_migration_grant_precedes_candidate_open(self):
+        events=[]
+        self.fence.verify_closed.side_effect=lambda *a:events.append("closed")
+        self.permissions.apply.side_effect=lambda *a:events.append("grant")
+        self.fence.open_candidate.side_effect=lambda *a:events.append("open")
+        self.fence.verify_candidate.side_effect=lambda *a:events.append("verify")
+        with patch.object(c,"FixedSystemdEffects") as effects, patch.object(c,"effect_command",side_effect=lambda *a:events.append("start")):
+            self.a.effects(self.p)
+            run=effects.call_args.kwargs["run"]
+            run("start",self.p.target.unit)
+        self.assertEqual(events,["closed","grant","open","verify","start"])
+
+    def test_grant_failure_keeps_candidate_connection_closed(self):
+        self.permissions.apply.side_effect=Refused("fixture exact grant refused")
+        with patch.object(c,"FixedSystemdEffects") as effects, patch.object(c,"effect_command") as command:
+            self.a.effects(self.p)
+            run=effects.call_args.kwargs["run"]
+            with self.assertRaises(Refused):
+                run("start",self.p.target.unit)
+            command.assert_not_called()
+        self.fence.open_candidate.assert_not_called()
 
     def test_recovery_forbids_candidate_start_even_pending(self):
         self.j.read.return_value={"intent":asdict(I),"generation":self.p.generation,

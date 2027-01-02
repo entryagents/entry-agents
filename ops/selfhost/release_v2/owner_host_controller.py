@@ -13,21 +13,25 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import grp
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import stat
 import subprocess
+import time
 import urllib.request
 import urllib.error
 
 from host_adapter import CONFIG, STATE, LOCK, protected_path, _read_intent
 from release_supervisor import (Intent, Journal, Supervisor, Receipt, Refused,
     Observation, STEPS, RECOVERY_STEPS, _unique, HEX64)
-from systemd_effects import (RegisteredUnits, FixedSystemdEffects, effect_command, SYSTEMCTL, UNIT_ROOT, ENV)
-from systemd_observation import (Release, observe, cgroup_empty,
+from systemd_effects import (RegisteredUnits, FixedSystemdEffects, effect_command, show_unit,
+                             SYSTEMCTL, UNIT_ROOT, ENV)
+from systemd_observation import (Release, Unknown, observe, cgroup_empty,
     protected_ancestors, read_command, listeners)
 
 PLANS = Path("/etc/entry-release-v2/plans")
@@ -88,6 +92,8 @@ class Plan:
     candidate_unit_sha256: str
     predecessor_wrapper_sha256: str
     candidate_wrapper_sha256: str
+    candidate_hosting_sha256: str
+    ingress_config_sha256: str
     migration_unit_sha256: str
     migration_manifest_sha256: str
     candidate_tree_sha256: str
@@ -104,6 +110,7 @@ class Plan:
         intent.validate()
         expected = {"contract_version", "intent", "port", "predecessor_unit_sha256",
             "candidate_unit_sha256", "predecessor_wrapper_sha256", "candidate_wrapper_sha256",
+            "candidate_hosting_sha256", "ingress_config_sha256",
             "migration_unit_sha256", "migration_manifest_sha256",
             "candidate_tree_sha256", "previous_tree_sha256", "nginx_config_sha256",
             "backup_unit_sha256", "retained", "publishers", "other_units", "required_checks"}
@@ -340,14 +347,67 @@ def verify_wrapper(release, expected, *, candidate=False):
     if commands != [command]:
         raise Refused("release unit launch wrapper not verified")
     if candidate:
-        runtime = ("/etc/entry-release-v2/runtime/" + release.sha + "/").encode("ascii")
-        if (runtime + b"app-runtime.json" not in raw or runtime + b"workflow.env" not in raw
-                or b"/etc/entry-app/app-runtime.json" in raw or b"/etc/entry-app/workflow.env" in raw
-                or release.sha.encode("ascii") not in raw):
-            raise Refused("candidate wrapper not bound to separate exact runtime")
+        from candidate_wrapper import wrapper_source
+        if raw != wrapper_source(release.sha,release.port):
+            raise Refused("candidate wrapper not exact reviewed generated source")
     # Owner independently reviewed the exact registered JS bytes, not merely
     # this path-reference check. Never execute or infer authority from them.
     return {"unit": release.unit, "wrapper": expected}
+
+
+def candidate_runtime_access(path, gid, *, lstat=os.lstat, listxattr=os.listxattr):
+    """Mirror the generated launcher's actual group access before outage.
+
+    Root can hash a root-only file that entryapp cannot read. Reject that
+    mismatch (and ACL overrides) before the real deployment closes ingress.
+    """
+    try:
+        for parent in reversed(path.parents):
+            st = lstat(parent)
+            group_execute = st.st_gid == gid and bool(st.st_mode & 0o010)
+            other_execute = st.st_gid != gid and bool(st.st_mode & 0o001)
+            if (not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022
+                    or not (group_execute or other_execute)
+                    or "system.posix_acl_access" in listxattr(parent, follow_symlinks=False)):
+                raise Refused("candidate runtime ancestor not traversable by entryapp")
+        st = lstat(path)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_gid != gid
+                or stat.S_IMODE(st.st_mode) not in (0o440,0o640)
+                or st.st_nlink != 1 or not 0 < st.st_size <= 1024*1024
+                or "system.posix_acl_access" in listxattr(path, follow_symlinks=False)):
+            raise Refused("candidate runtime file not readable by entryapp")
+    except OSError as exc:
+        raise Refused("candidate runtime access not verified") from exc
+
+
+def verify_candidate_runtime(plan):
+    verify_wrapper(plan.target,plan.candidate_wrapper_sha256,candidate=True)
+    try:
+        app_identity=pwd.getpwnam("entryapp")
+        primary_only=set(os.getgrouplist(app_identity.pw_name,app_identity.pw_gid))=={app_identity.pw_gid}
+    except (KeyError,OSError) as exc:
+        raise Refused("entryapp identity not verified") from exc
+    meta=show_unit(plan.target.unit)
+    supplementary=read_command([SYSTEMCTL,"show","--no-pager","--all",plan.target.unit,
+                                "--property=SupplementaryGroups"]).strip()
+    try:
+        group_matches=(meta["Group"] in ("",str(app_identity.pw_gid)) or
+                       (meta["Group"]=="entryapp" and
+                        grp.getgrnam("entryapp").gr_gid==app_identity.pw_gid))
+    except KeyError:
+        group_matches=False
+    if (meta["User"]!="entryapp" or app_identity.pw_uid==0 or app_identity.pw_gid==0
+            or not primary_only or supplementary!="SupplementaryGroups="
+            or not group_matches):
+        raise Refused("candidate service group not verified")
+    root=Path("/etc/entry-release-v2/runtime")/plan.target.sha
+    hosting=root/"hosting.json"
+    ingress=Path("/etc/entry-app/ingress.json")
+    for path in (root/"app-runtime.json",root/"workflow.env",hosting,ingress):
+        candidate_runtime_access(path,app_identity.pw_gid)
+    for path, expected in ((hosting,plan.candidate_hosting_sha256),(ingress,plan.ingress_config_sha256)):
+        if hashlib.sha256(file_bytes(path,1024*1024)).hexdigest()!=expected:
+            raise Refused("candidate hosting or ingress config changed")
 
 
 def tree_digest(release):
@@ -601,8 +661,8 @@ def legacy_state(plan, *, candidate_running=False, publishers_running=False):
 
 
 class OwnerAdapter:
-    def __init__(self, journal, db, fence):
-        self.journal, self.db, self.fence = journal, db, fence
+    def __init__(self, journal, db, fence, permissions):
+        self.journal, self.db, self.fence, self.permissions = journal, db, fence, permissions
 
     def plan(self, intent, generation=None):
         if not self.journal.held or os.geteuid() != 0:
@@ -652,6 +712,10 @@ class OwnerAdapter:
             # the distinct target role immediately before exact service start.
             if verb == "start" and unit == plan.target.unit:
                 self.fence.verify_closed(plan.intent, plan.generation)
+                # Scoped 0119 grant is an independently verified sub-effect of
+                # pending start_candidate. If interrupted, the pending phase
+                # is not replayed or auto-recovered, even if grant committed.
+                self.permissions.apply(plan.intent,plan.generation)
                 self.fence.open_candidate(plan.intent, plan.generation)
                 self.fence.verify_candidate(plan.intent, plan.generation)
             effect_command(verb, unit)
@@ -663,7 +727,7 @@ class OwnerAdapter:
         verify_tree(plan.old, plan.previous_tree_sha256)
         verify_tree(plan.target, plan.candidate_tree_sha256)
         verify_wrapper(plan.old, plan.predecessor_wrapper_sha256)
-        verify_wrapper(plan.target, plan.candidate_wrapper_sha256, candidate=True)
+        verify_candidate_runtime(plan)
         enrolled_unit(plan.old.unit, plan.predecessor_unit_sha256, plan.legacy_flag)
         for release, sha, tree, wrapper in plan.retained:
             verify_wrapper(release, wrapper)
@@ -685,6 +749,7 @@ class OwnerAdapter:
             raise Refused("paired backup owner service not enrolled")
         self.db.verify_schema(plan.intent, plan.generation, migrated=False)
         self.fence.preflight(plan.intent, plan.generation)
+        self.permissions.preflight(plan.intent,plan.generation)
         return {"repository": github, "public": verify_public(plan, plan.intent.previous),
                 "candidate": plan.candidate_tree_sha256}
 
@@ -818,7 +883,7 @@ class OwnerAdapter:
         elif step in ("migrate", "start_candidate"):
             if step == "start_candidate":
                 verify_tree(plan.target, plan.candidate_tree_sha256)
-                verify_wrapper(plan.target, plan.candidate_wrapper_sha256, candidate=True)
+                verify_candidate_runtime(plan)
             self.db.verify_schema(intent, generation, migrated=step == "start_candidate")
             self.effects(plan).apply(intent, generation, step)
         elif step == "reopen_admission":
@@ -863,18 +928,37 @@ class OwnerAdapter:
         else:
             raise Refused("unimplemented or unregistered phase")
 
+    def candidate_evidence(self,p):
+        from candidate_permissions import verify_worker_listener
+        deadline=time.monotonic()+30.0
+        while True:
+            try:
+                verify_candidate_runtime(p)
+                actual=observe(p.target)
+                if actual["state"]!="unit-local-listener-present":
+                    raise Refused("candidate startup unverified")
+                worker=verify_worker_listener(self.db,self.fence,p.intent,p.generation)
+                break
+            except (Refused,Unknown):
+                if time.monotonic()>=deadline:
+                    raise Refused("candidate service or worker readiness unavailable") from None
+                time.sleep(min(0.5,max(0,deadline-time.monotonic())))
+        return {"candidate":actual,"worker":worker,
+                "permissions_0119":self.permissions.verify(p.intent,p.generation),
+                "database":self.db.candidate_ready(p.intent,p.generation),
+                "writer_fence":self.fence.verify_candidate(p.intent,p.generation)}
+
     def inspect(self, p, step):
         i, g = p.intent, p.generation
         if step == "preflight":
             return self.preflight(p)
         if step == "reopen_admission":
-            verify_wrapper(p.target, p.candidate_wrapper_sha256, candidate=True)
-            if observe(p.target)["state"] != "unit-local-listener-present":
-                raise Refused("final candidate listener not verified")
-            return {"external": external_state(p, False), "publishers": publisher_state(p, False, reopened=True),
-                    "legacy": legacy_state(p, candidate_running=True, publishers_running=True),
-                    "public": verify_public(p, i.target), "database": self.db.candidate_ready(i, g),
-                    "writer_fence": self.fence.verify_candidate(i, g)}
+            evidence=self.candidate_evidence(p)
+            evidence.update({"external":external_state(p,False),
+                "publishers":publisher_state(p,False,reopened=True),
+                "legacy":legacy_state(p,candidate_running=True,publishers_running=True),
+                "public":verify_public(p,i.target)})
+            return evidence
         if step == "reopen_predecessor":
             return {"external": external_state(p, False), "publishers": publisher_state(p, False, reopened=True),
                     "previous": self.previous(p)}
@@ -909,13 +993,8 @@ class OwnerAdapter:
             return {"backup": backup, "schema": self.db.verify_schema(i, g, migrated=True)}
         if step in ("start_candidate", "verify_candidate", "verify_public"):
             legacy = legacy_state(p, candidate_running=True)
-            verify_wrapper(p.target, p.candidate_wrapper_sha256, candidate=True)
-            actual = observe(p.target)
-            if actual["state"] != "unit-local-listener-present":
-                raise Refused("candidate startup unverified")
-            ready = self.db.candidate_ready(i, g)
-            evidence = {"candidate": actual, "legacy": legacy, "database": ready,
-                        "writer_fence": self.fence.verify_candidate(i, g)}
+            evidence=self.candidate_evidence(p)
+            evidence["legacy"]=legacy
             if step == "verify_public":
                 evidence["public"] = verify_public(p, i.target)
             return evidence
@@ -961,10 +1040,12 @@ def main():
         intent = _read_intent()
         from database_evidence import DatabaseEvidence
         from database_writer_fence import DatabaseWriterFence
+        from candidate_permissions import Candidate0119Grant
         db = DatabaseEvidence.load()
         fence = DatabaseWriterFence.load()
+        permissions=Candidate0119Grant.load(db,fence)
         journal = OwnerJournal(STATE, lock_path=LOCK)
-        adapter = OwnerAdapter(journal, db, fence)
+        adapter = OwnerAdapter(journal, db, fence, permissions)
         if args.action == "check":
             with journal.lock():
                 # First enrollment or exact pending preflight check only;

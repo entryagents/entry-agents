@@ -1,8 +1,8 @@
 """Owner-enrolled, database-specific CONNECT fence.
 
 No shared/owner writer identity may be fenced. No PUBLIC CONNECT grants,
-role membership or grant-option alternatives may exist for the two writer
-logins. Only the independently enrolled trusted maintenance/provider identities
+writer memberships or grant-option alternatives may exist except an exact
+owner ADMIN-only inbound enrollment edge, with no SET or INHERIT. Only the independently enrolled trusted maintenance/provider identities
 may keep CONNECT while closed. Root controls trusted services and must
 serialize administrative changes; this cannot fence trusted administrators.
 No credentials are emitted, role creation, role mutation, termination or
@@ -43,6 +43,8 @@ SELECT jsonb_build_object(
  'connect',has_database_privilege(r.oid,d.oid,'CONNECT'),
  'membership',(SELECT count(*) FROM pg_auth_members m WHERE m.roleid=r.oid OR m.member=r.oid))
  ORDER BY r.oid) FROM pg_roles r),'[]'::jsonb),
+ 'memberships',coalesce((SELECT jsonb_agg(jsonb_build_array(m.roleid::bigint,m.member::bigint,m.grantor::bigint,m.admin_option,m.inherit_option,m.set_option)
+ ORDER BY m.roleid,m.member,m.grantor) FROM pg_auth_members m),'[]'::jsonb),
  'sessions',coalesce((SELECT jsonb_agg(jsonb_build_array(s.usesysid::bigint,s.usename,s.backend_type)
  ORDER BY s.pid) FROM pg_stat_activity s WHERE s.datid=d.oid AND s.pid<>pg_backend_pid()
  AND (s.backend_type IS NULL OR s.backend_type='client backend')),'[]'::jsonb)
@@ -71,7 +73,7 @@ def role(rec):
         fail()
 
 def validate_entry(rec):
-    names(rec,("database","oid","owner","legacy","candidate","trusted","baseline_acl_sha256","runtime_hosts"))
+    names(rec,("database","oid","owner","legacy","candidate","trusted","baseline_acl_sha256","runtime_hosts","creator_admin_edges"))
     if (type(rec["runtime_hosts"]) is not list or not 1<=len(rec["runtime_hosts"])<=16
             or any(type(x) is not str or not x or len(x)>253 or any(c.isspace() for c in x) for x in rec["runtime_hosts"])
             or len(set(rec["runtime_hosts"]))!=len(rec["runtime_hosts"])):
@@ -89,13 +91,30 @@ def validate_entry(rec):
     if (len({x["name"] for x in roles})!=len(roles) or len({x["oid"] for x in roles})!=len(roles)
             or rec["owner"] not in rec["trusted"]):
         fail()
+    # Each optional inbound edge is explicitly bound to the writer, the
+    # enrolled database owner as member, and a separately named trusted grantor.
+    # PostgreSQL 16+ automatically creates this edge for CREATEROLE creators.
+    # It never gives the writer membership in an owner or provider role.
+    edges=rec["creator_admin_edges"]
+    if type(edges) is not list or len(edges)>2:
+        fail()
+    targets={rec[k]["oid"] for k in ("legacy","candidate")}
+    seen=set()
+    for e in edges:
+        names(e,("writer_oid","creator","grantor"))
+        role(e["creator"]); role(e["grantor"])
+        if (type(e["writer_oid"]) is not int or e["writer_oid"] not in targets
+                or e["writer_oid"] in seen or e["creator"]!=rec["owner"]
+                or e["grantor"] not in rec["trusted"]):
+            fail()
+        seen.add(e["writer_oid"])
     if type(rec["baseline_acl_sha256"]) is not str or not SHA.fullmatch(rec["baseline_acl_sha256"]):
         fail()
 
 def classify(rec,row,*,before=False):
     """Observed ACL phase and writer session counts; config is owner enrollment."""
     validate_entry(rec)
-    names(row,("database","user","oid","owner_oid","owner","stats_visible","acl","roles","sessions"))
+    names(row,("database","user","oid","owner_oid","owner","stats_visible","acl","roles","memberships","sessions"))
     if (row["database"]!=rec["database"] or row["oid"]!=rec["oid"] or
             row["owner_oid"]!=rec["owner"]["oid"] or row["owner"]!=rec["owner"]["name"] or
             row["user"]!=rec["owner"]["name"] or row["stats_visible"] is not True):
@@ -118,8 +137,29 @@ def classify(rec,row,*,before=False):
     legacy,candidate=rec["legacy"]["oid"],rec["candidate"]["oid"]
     for target in (legacy,candidate):
         r=rmap[target]
-        if (not r["login"] or any(r[k] for k in ("super","createrole","createdb","replication","bypassrls")) or r["membership"]!=0):
+        if (not r["login"] or any(r[k] for k in ("super","createrole","createdb","replication","bypassrls"))):
             fail()
+    # Compare complete catalog edges involving either writer against exact
+    # owner enrollment. Reject every outgoing edge and every unexpected inbound
+    # edge, including an ADMIN edge carrying SET or INHERIT.
+    if type(row["memberships"]) is not list or len(row["memberships"])>10000:
+        fail()
+    expected_edges={(e["writer_oid"],e["creator"]["oid"],e["grantor"]["oid"],True,False,False)
+                    for e in rec["creator_admin_edges"]}
+    involved=set(); seen_edges=set(); counts={legacy:0,candidate:0}
+    for edge in row["memberships"]:
+        if (type(edge) is not list or len(edge)!=6
+                or any(type(x) is not int or x not in rmap for x in edge[:3])
+                or any(type(x) is not bool for x in edge[3:])
+                or tuple(edge[:3]) in seen_edges):
+            fail()
+        seen_edges.add(tuple(edge[:3]))
+        if edge[0] in counts or edge[1] in counts:
+            involved.add(tuple(edge))
+            for target in counts:
+                counts[target]+=int(target in edge[:2])
+    if involved!=expected_edges or any(rmap[t]["membership"]!=counts[t] for t in counts):
+        fail()
     if any(r["login"] and r["connect"] and r["oid"] not in (*trusted,legacy,candidate) for r in rmap.values()):
         fail()
     if type(row["acl"]) is not list or len(row["acl"])>10000:

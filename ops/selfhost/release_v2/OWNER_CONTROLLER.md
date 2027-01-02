@@ -13,7 +13,7 @@ launcher before successful real-host conformance.
 ## Immutable operator source and protected configuration
 
 Install the reviewed immutable operator bundle (all Python dependencies from
-this directory, including database evidence, writer fence, paired backup and
+this directory, including database evidence, writer fence, paired backup, candidate permissions, candidate wrapper and
 migration capsule) outside the release/application tree. Use the bundle's
 root-only trusted launcher with clean Python environment and no user-controlled
 imports. The operator reads only fixed root-enrolled configuration and invokes
@@ -37,7 +37,9 @@ enrollment values):
   "predecessor_unit_sha256":"<actual enrolled unit digest>",
   "candidate_unit_sha256":"<actual enrolled unit digest>",
   "predecessor_wrapper_sha256":"<exact reviewed old wrapper digest>",
-  "candidate_wrapper_sha256":"<exact reviewed new wrapper digest>",
+  "candidate_wrapper_sha256":"<exact generated reviewed new wrapper digest>",
+  "candidate_hosting_sha256":"<exact protected hosting.json digest>",
+  "ingress_config_sha256":"<exact protected shared ingress.json digest>",
   "migration_unit_sha256":"<fixed rendered migration unit digest>",
   "migration_manifest_sha256":"<verified capsule manifest digest>",
   "candidate_tree_sha256":"<independently verified extraction tree digest>",
@@ -136,9 +138,70 @@ The root-only intent and plan contain identities and digests, not credentials.
   independently reviewed and hashed. It must reference distinct protected
   `/etc/entry-release-v2/runtime/<full SHA>/app-runtime.json` and `workflow.env`
   and exact target SHA, not the existing shared legacy app runtime files.
+  Generate the exact reviewed source with the immutable bundle's
+  `candidate_wrapper.py --sha <full SHA> --port 3005` (output is launcher
+  code only, no values). The owner installs those exact bytes at the fixed
+  root-owned `/opt/entry-app/service/start-<short SHA>.mjs` path. Generate
+  protected `hosting.json` under the candidate runtime directory with
+  exactly the existing registered `ENTRY_HOSTING_BOXD_MACHINE_ID` and
+  `ENTRY_BOXD_BILLING_ORG_ID`. Bind its digest and the existing shared
+  `/etc/entry-app/ingress.json` digest in the root plan. Candidate source
+  reads only the dedicated ingress DB connection/scope key, never legacy
+  Turnstile widget values. It passes an explicit clean child environment,
+  retains the exact existing Workflow encryption keys, and validates the
+  sealed candidate's own startup and ingress configuration before starting
+  pinned Node/Next. Keep runtime directories root:entryapp 0750/files 0640
+  and root-only configuration files 0600. Parent directories must be root
+  owned and traversable to entryapp (e.g. root:root0711), never group/world
+  writable. The root-private plans directory stays 0700.
+
   Candidate and migration unit names/digests bind full build identity; never
   weaken existing app tree permissions to make the dedicated migration
   executor read it.
+
+## Narrow candidate permissions and readiness (0119 successor)
+
+The first 0119 release introduces only
+`public.chat_queue_materialization_bindings`; the exact current source uses
+SELECT and INSERT for that relation, with lifetime deletion performed by its
+existing foreign-key cascade. Do not add UPDATE, DELETE, TRUNCATE, sequence,
+schema-wide or default-privilege grants to this new table. The owner separately
+enrolls `/etc/entry-release-v2/candidate-0119-grant.json` (root-only) with:
+
+```json
+{
+  "contract_version":1,
+  "intent":{"attempt":"<attempt>","previous":"<full SHA>","target":"<full SHA>","artifact":"<archive SHA256>"},
+  "generation":"<exact immutable controller generation>",
+  "database":{"name":"<actual application database>","oid":0},
+  "database_owner":{"name":"<owner role>","oid":0},
+  "candidate":{"name":"<distinct candidate login>","oid":0},
+  "table_owner":{"name":"<actual trusted migration/table owner>","oid":0}
+}
+```
+
+OID zero is a documentation placeholder and is refused. Configure the fixed
+root-only libpq service file `candidate-0119-grant-services.conf` with
+service `candidate_0119_grant` using the actual table-owner identity. This
+must be an independently authorized trusted maintenance identity in the
+registered database fence, not an application login. Its preflight requires
+the exact registered pre-0119 schema and missing relation; after migration
+the controller independently verifies the journal hash and exact relation
+catalog digest, direct grantor, effective privileges and candidate role.
+The only permitted mutation is one atomic owner-table grant of SELECT, INSERT;
+broader inherited/default/explicit privileges are refused, not revoked
+automatically. The grant is a sub-effect of the pending candidate-start phase,
+before candidate CONNECT opens. A failed/uncertain phase is not replayed or
+auto-recovered. The actual current shared application roles do not satisfy
+this separation.
+
+The updated readiness observation additionally requires the actual candidate
+World login role to have an idle loopback PostgreSQL Graphile notification
+listener using the exact pinned World 5.9.0/Graphile worker LISTEN statement,
+while the exact immutable candidate service is serving locally. It is an
+aggregate-only query, not a synthetic job dispatch or proof of all Workflow
+features. The normal public/origin release identity and DB/schema checks still
+apply before reopening admission.
 
 ## Operation and recovery
 
