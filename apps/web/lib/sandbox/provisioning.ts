@@ -82,11 +82,15 @@ import {
 } from "@/lib/sandbox/lifecycle";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
 import {
+  checkDiscoveredR2Archive,
   checkRecordedR2Archive,
   isR2SnapshotUrl,
   restoreSandboxWorkspaceFromR2,
 } from "@/lib/sandbox/r2-sandbox-io";
-import { requireRecordedArchive } from "./recorded-archive-restore";
+import {
+  requireRecordedArchive,
+  restoreDiscoveredArchive,
+} from "./recorded-archive-restore";
 import { isSandboxActive, isSandboxState } from "@/lib/sandbox/utils";
 import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
 import { eq } from "drizzle-orm";
@@ -592,6 +596,8 @@ export async function provisionSessionSandbox(params: {
       reuseDecision.mode === "provision-first") &&
       getSandboxRuntimeHandle(session.sandboxState) === null);
 
+  let effectiveR2SnapshotUrl = restorableR2SnapshotUrl;
+  let discoveredArchiveWasPresent = false;
   if (needsFreshDedicatedVm) {
     if (restorableR2SnapshotUrl) {
       await requireRecordedArchive(
@@ -603,6 +609,18 @@ export async function provisionSessionSandbox(params: {
           }),
         (result) => result.available,
       );
+    } else {
+      const discovered = await restoreDiscoveredArchive(() =>
+        checkDiscoveredR2Archive({
+          userId: session.userId,
+          sessionId: session.id,
+          projectId: session.projectId,
+        }),
+      );
+      if (discovered.configured) {
+        effectiveR2SnapshotUrl = discovered.snapshotUrl;
+        discoveredArchiveWasPresent = discovered.available;
+      }
     }
     const freshState = await buildSandboxState(
       session,
@@ -684,19 +702,6 @@ export async function provisionSessionSandbox(params: {
       }
     }
 
-    let effectiveR2SnapshotUrl = restorableR2SnapshotUrl;
-    if (!effectiveR2SnapshotUrl) {
-      const { buildWorkspaceArchiveKey, isR2WorkspaceConfigured } =
-        await import("./r2-workspace");
-      if (isR2WorkspaceConfigured()) {
-        effectiveR2SnapshotUrl = `r2:${buildWorkspaceArchiveKey({
-          userId: session.userId,
-          sessionId: session.id,
-          projectId: session.projectId,
-        })}`;
-      }
-    }
-
     let restoredFromR2 = false;
     if (
       effectiveR2SnapshotUrl &&
@@ -711,7 +716,12 @@ export async function provisionSessionSandbox(params: {
         });
       const restoreResult = restorableR2SnapshotUrl
         ? await requireRecordedArchive(restore, (result) => result.restored)
-        : await restore().catch(() => ({ restored: false, bytes: 0 }));
+        : await restoreDiscoveredArchive(async () => {
+            const result = await restore();
+            if (discoveredArchiveWasPresent && !result.restored)
+              throw new Error("Previously discovered archive is unavailable");
+            return result;
+          });
       restoredFromR2 = restoreResult.restored;
     }
 

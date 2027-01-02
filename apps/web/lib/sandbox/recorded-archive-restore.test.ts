@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  DISCOVERED_ARCHIVE_UNVERIFIED,
   RECORDED_ARCHIVE_UNAVAILABLE,
   requireRecordedArchive,
+  restoreDiscoveredArchive,
 } from "./recorded-archive-restore";
 
 test("verified successful restoration retains its actual byte count", async () => {
@@ -44,4 +46,23 @@ test("availability preflight does not claim the archive has been restored", asyn
       (result) => result.available,
     ),
   ).rejects.toThrow(RECORDED_ARCHIVE_UNAVAILABLE);
+});
+
+test("optional discovery preserves genuine absence and positive restore results", async () => {
+  for (const expected of [
+    { restored: false, bytes: 0 },
+    { restored: true, bytes: 45 },
+  ]) {
+    expect(await restoreDiscoveredArchive(async () => expected)).toEqual(
+      expected,
+    );
+  }
+});
+
+test("optional discovery errors are sanitized rather than converted to absence", async () => {
+  await expect(
+    restoreDiscoveredArchive(async () => {
+      throw new Error("internal provider detail");
+    }),
+  ).rejects.toThrow(DISCOVERED_ARCHIVE_UNVERIFIED);
 });
