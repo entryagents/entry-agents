@@ -1,0 +1,1 @@
+{"name":"entry-disposable-restore-fixture","private":true,"type":"module","dependencies":{"@embedded-postgres/linux-x64":"17.12.0-beta.19","@workflow/world-postgres":"5.9.0","postgres":"3.4.8","workflow":"5.13.2"}}
