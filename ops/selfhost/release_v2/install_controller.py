@@ -29,7 +29,9 @@ REQUIRED = frozenset({"owner_host_controller.py", "host_adapter.py",
                       "release_supervisor.py", "systemd_effects.py",
                       "systemd_observation.py", "database_evidence.py",
                       "paired_backup.py", "database_writer_fence.py",
-                      "migration_capsule.py", "candidate_permissions.py", "candidate_wrapper.py"})
+                      "migration_capsule.py", "candidate_permissions.py", "candidate_wrapper.py",
+                      "first_adoption.py", "adoption_consumers.py", "dormant_credentials.py", "scoped_role_onboarding.py",
+                      "role_onboarding_plan.py"})
 OPTIONAL = frozenset()
 MAX_FILE = 1024 * 1024
 MAX_MANIFEST = 16384

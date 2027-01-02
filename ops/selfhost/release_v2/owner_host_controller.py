@@ -104,6 +104,7 @@ class Plan:
     publishers: dict
     other_units: dict
     required_checks: tuple
+    adoption_sha256: str | None = None
 
     @classmethod
     def parse(cls, intent, data):
@@ -114,7 +115,7 @@ class Plan:
             "migration_unit_sha256", "migration_manifest_sha256",
             "candidate_tree_sha256", "previous_tree_sha256", "nginx_config_sha256",
             "backup_unit_sha256", "retained", "publishers", "other_units", "required_checks"}
-        if (type(data) is not dict or set(data) != expected
+        if (type(data) is not dict or set(data) not in (expected, expected | {"adoption_sha256"})
                 or type(data["contract_version"]) is not int or data["contract_version"] != 2
                 or data["intent"] != asdict(intent) or type(data["port"]) is not int):
             raise Refused("owner enrollment identity mismatch")
@@ -166,9 +167,10 @@ class Plan:
                 or len(set(checks)) != len(checks)):
             raise Refused("invalid required check enrollment")
         values = {k: data[k] for k in expected if k.endswith("_sha256")}
+        adoption=hex_digest(data["adoption_sha256"]) if "adoption_sha256" in data else None
         return cls(intent, "owner-" + digest(data), data["port"], **values,
                    retained=tuple(retained), publishers=publishers, other_units=others,
-                   required_checks=tuple(checks))
+                   required_checks=tuple(checks), adoption_sha256=adoption)
 
     @classmethod
     def load(cls, intent):
@@ -721,7 +723,11 @@ class OwnerAdapter:
             effect_command(verb, unit)
         return FixedSystemdEffects(reg, hold, run=run)
 
-    def preflight(self, plan):
+    def adoption(self, plan):
+        from first_adoption import FirstAdoption
+        return FirstAdoption(self,plan)
+
+    def preflight_running(self, plan, *, adopting=False):
         github = github_checks(plan)
         unit_inventory(plan)
         verify_tree(plan.old, plan.previous_tree_sha256)
@@ -729,6 +735,8 @@ class OwnerAdapter:
         verify_wrapper(plan.old, plan.predecessor_wrapper_sha256)
         verify_candidate_runtime(plan)
         enrolled_unit(plan.old.unit, plan.predecessor_unit_sha256, plan.legacy_flag)
+        old_evidence=observe(plan.old)
+        retained_evidence={}
         for release, sha, tree, wrapper in plan.retained:
             verify_wrapper(release, wrapper)
             verify_tree(release, tree)
@@ -738,6 +746,7 @@ class OwnerAdapter:
             evidence = observe(release, marker_check=lambda r: verify_tree(r, tree))
             if evidence["state"] != "unit-local-listener-present":
                 raise Refused("retained release not verified running")
+            retained_evidence[release.unit]=evidence
         external_state(plan, False)
         require_flag(plan.publishers_flag, plan, False)
         require_flag(plan.legacy_flag, plan, False)
@@ -748,10 +757,36 @@ class OwnerAdapter:
                 or backup["UnitFileState"] != "static" or not inactive(backup)):
             raise Refused("paired backup owner service not enrolled")
         self.db.verify_schema(plan.intent, plan.generation, migrated=False)
-        self.fence.preflight(plan.intent, plan.generation)
+        if not adopting:
+            self.fence.preflight(plan.intent, plan.generation)
         self.permissions.preflight(plan.intent,plan.generation)
         return {"repository": github, "public": verify_public(plan, plan.intent.previous),
-                "candidate": plan.candidate_tree_sha256}
+                "candidate": plan.candidate_tree_sha256,"previous":old_evidence,
+                "retained":retained_evidence}
+
+    def preflight(self,plan):
+        if not plan.adoption_sha256:
+            return self.preflight_running(plan)
+        # First installation has a real, independently prepared maintenance
+        # journal. Never start the old DML-only code just to satisfy the
+        # ordinary previous-listener check.
+        adoption=self.adoption(plan).ready()
+        github=github_checks(plan)
+        unit_inventory(plan)
+        verify_tree(plan.old,plan.previous_tree_sha256)
+        verify_tree(plan.target,plan.candidate_tree_sha256)
+        verify_wrapper(plan.old,plan.predecessor_wrapper_sha256)
+        verify_candidate_runtime(plan)
+        for release,_,tree,wrapper in plan.retained:
+            verify_wrapper(release,wrapper);verify_tree(release,tree)
+        self.effects(plan).check_preflight(plan.intent,plan.generation,already_stopped=True)
+        backup=enrolled_unit(BACKUP,plan.backup_unit_sha256)
+        if (backup["Type"]!="oneshot" or backup["Restart"]!="no"
+                or backup["UnitFileState"]!="static" or not inactive(backup)):
+            raise Refused("paired backup owner service not enrolled")
+        self.permissions.preflight(plan.intent,plan.generation)
+        return {"repository":github,"first_adoption":adoption,
+                "candidate":plan.candidate_tree_sha256}
 
     def acquire_generation(self, intent):
         return self.plan(intent).generation
@@ -798,6 +833,11 @@ class OwnerAdapter:
 
     def verify_recovery_authority(self, intent, generation, step):
         plan = self.plan(intent, generation)
+        if plan.adoption_sha256:
+            # The original owner passwords have been deliberately invalidated
+            # and the previous releases are not public-compatible with the
+            # restricted role. A normal predecessor restart is unsafe.
+            raise Refused("first-adoption owner recovery requires independent reconciliation")
         if step not in RECOVERY_STEPS:
             raise Refused("unknown recovery phase")
         state = self.journal.read()
@@ -842,6 +882,10 @@ class OwnerAdapter:
             # Read-only phase; independent observe performs the checks.
             return
         elif step == "close_admission":
+            if plan.adoption_sha256:
+                # Real closed state is observed again below; never remove or
+                # rewrite an already-held maintenance generation.
+                return
             unit_inventory(plan)
             publisher_state(plan, False)
             nginx_check(plan)
@@ -856,6 +900,10 @@ class OwnerAdapter:
                         raise Refused("publisher work in flight; no interruption")
                     fixed_manager("stop", name, plan)
         elif step == "stop_predecessor_web":
+            if plan.adoption_sha256:
+                # Stopped under the separately journaled adoption boundary.
+                # Supervisor observe still verifies actual stop and fence.
+                return
             self.db.disposition(intent, generation)
             set_flag(plan.legacy_flag, plan, True)
             self.effects(plan).apply(intent, generation, step)
@@ -1027,7 +1075,8 @@ class OwnerAdapter:
 
 def main():
     parser = argparse.ArgumentParser(description="Owner-enrolled Entry same-host release controller")
-    parser.add_argument("action", choices=("check", "deploy", "recover-predecessor"))
+    parser.add_argument("action", choices=("check", "deploy", "recover-predecessor",
+                                           "prepare-adoption", "recover-adoption"))
     args = parser.parse_args()
     try:
         if os.geteuid() != 0:
@@ -1046,6 +1095,14 @@ def main():
         permissions=Candidate0119Grant.load(db,fence)
         journal = OwnerJournal(STATE, lock_path=LOCK)
         adapter = OwnerAdapter(journal, db, fence, permissions)
+        if args.action in ("prepare-adoption","recover-adoption"):
+            with journal.lock():
+                plan=adapter.plan(intent)
+                adoption=adapter.adoption(plan)
+                result=(adoption.prepare() if args.action=="prepare-adoption"
+                        else adoption.recover_before_transition())
+            print(result)
+            return 0
         if args.action == "check":
             with journal.lock():
                 # First enrollment or exact pending preflight check only;

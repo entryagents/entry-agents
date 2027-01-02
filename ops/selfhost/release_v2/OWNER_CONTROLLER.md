@@ -237,3 +237,76 @@ shape, generation identity, canonical lock, exact systemd command scope,
 inventory refusal, ordering of local writer stop/DB fence and phase-aware
 recovery. They do not invoke production services, use secrets, access the
 Internet, create backups or prove Boxd/nginx/systemd/Neon conformance.
+
+## First adoption of the existing owner-bound runtime
+
+A first-adoption plan adds the optional `adoption_sha256` field (the exact SHA256
+of the root-enrolled `first-adoption/<attempt>/enrollment.json`). Ordinary
+plans omit it. First adoption is not a way to bypass the normal writer fence:
+old owner-bound releases cannot be treated as restricted legacy writers. The
+normal deploy command refuses until a separate, actual authenticated adoption
+has completed its stop-writer phase. The controller does not reset provider
+credentials, assign role passwords, enable roles, or rewrite runtime files.
+
+The private `first-adoption/<attempt>/` enrollment directory under
+`/etc/entry-release-v2` must contain the root-private exact runtime snapshots
+`original-app-runtime.json`, `original-workflow.env`, `recovery-app-runtime.json`,
+`recovery-workflow.env`, `legacy-app-runtime.json`, and `legacy-workflow.env`.
+The enrollment JSON contains exactly `contract_version: 1`, `intent` (the exact
+plan intent), `original_app_sha256`, `original_world_sha256`,
+`recovery_app_sha256`, `recovery_world_sha256`, `legacy_app_sha256`,
+`legacy_world_sha256`, and `consumer_verifier_sha256`. No password or connection
+string is recorded in the plan, journal or report. Existing owner aliases and
+Workflow encryption settings are authenticated against the actual old service
+runtime. The planned replacement passwords must differ; non-database settings
+and database endpoints must remain unchanged. Intended newly restricted runtime
+passwords must match the actual verified dormant-password enrollment, not just
+a matching DSN role label; the actual installed files are checked again later.
+Both legacy and candidate runtimes must preserve the original Workflow encryption
+keys, queue prefix, all other non-database Workflow settings, and database
+endpoints. The explicitly reviewed raw candidate application-setting change
+allowlist is empty; separately enrolled wrapper/ingress overrides handle release
+identity and rate protection without modifying raw settings. Any future intentional
+raw app setting difference requires separate review of this source policy.
+
+Before stopping production, the controller also requires an independent owner
+control-plane verifier's signed, fresh `consumers-before.json` and
+`consumers-before.sig`. The root-enrolled public key is the protected
+`first-adoption/consumer-verifier.pub`; the controller never holds its signer
+key. A distinct external verifier must authenticate actual live consumer
+configuration or disabled state and durable maintenance scope. At minimum the
+inventory covers desktop-backend, neon-auth, gateway-decision-runtime,
+workflow-probe, workflow-backup and vercel-old-deploy. Active database consumers
+must already use distinct trusted catalog roles, not the rotating owner or the
+new Entry writer roles. Merely listing a role, claiming no clients, or giving an
+unsigned operator assertion does not establish independent external proof. The
+receipt schema is defined precisely in `adoption_consumers.py`; generation,
+intent, phase and consumer scope are checked, with actual read-only catalog role
+and CONNECT observations. A matching fresh signed `consumers-after` receipt is
+needed after the separately authorized provider change. If the actual inventory,
+trusted verifier or real role enrollment is missing, no outage is authorized by
+this source.
+
+Run the installed trusted launcher command `prepare-adoption` only after the
+actual dormant roles, candidate runtime, owner recovery snapshot, authenticated
+external consumer inventory and all normal host preflight evidence are enrolled.
+It uses the canonical release lock and separate durable adoption journal; it
+records the original observed state before closing admission, stopping exact
+publisher/predecessor/retained units and checking final writer exclusion. The
+normal deploy command still refuses until the owner administrator independently
+completes the authorized credential transition and installs the pre-bound files.
+The controller then verifies that previous owner credentials actually fail
+password authentication (not merely a network error), new owner credentials
+prove the same catalog identities, restricted roles have the exact approved
+privilege/CONNECT shapes, and external consumers remain unaffected. Only then
+can the ordinary backup, migration and candidate-start state machine proceed.
+An incomplete adoption journal or ambiguous provider transition is fail-closed.
+
+`recover-adoption` is an early rollback only, before the normal deploy attempt
+and while every original protected runtime, owner credential, prior role catalog
+scope and verified dormant enrollment are unchanged. It restores only actual
+previously active units, checks exact prior service/ingress observations, then
+reopens admission. It cannot infer recovery from a password change or empty
+process list. Once the provider transition or ordinary deployment has begun,
+operator-led recovery requires independent exact evidence; no automatic restart
+of an owner-bound or now-restricted legacy service is permitted.

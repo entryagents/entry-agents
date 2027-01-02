@@ -387,7 +387,7 @@ class FixedSystemdEffects:
                 or result.get("port") != release.port or result.get("unit") != release.unit):
             raise Refused("local release boundary not verified")
 
-    def check_preflight(self, intent: Intent, generation: str) -> None:
+    def check_preflight(self, intent: Intent, generation: str, *, already_stopped: bool = False) -> None:
         """Read-only registered inputs check before the owner closes admission.
 
         This is one part of the separately trusted preflight, not a ready
@@ -395,7 +395,8 @@ class FixedSystemdEffects:
         backup policy, legacy writer inventory and actual executor conformance.
         The checks are repeated at the stop and migration effect boundaries.
         """
-        if intent != self.reg.intent or generation != self.reg.generation:
+        if (intent != self.reg.intent or generation != self.reg.generation
+                or type(already_stopped) is not bool):
             raise Refused("registered preflight identity mismatch")
         with self.hold(intent, generation, "preflight"):
             prev, target = self.reg.predecessor, self.reg.candidate
@@ -410,7 +411,14 @@ class FixedSystemdEffects:
                     or target_meta["SubState"] != "dead"
                     or target_meta["MainPID"] != "0" or not self.empty(target)):
                 raise Refused("candidate already active or unverifiable")
-            self._state(prev, "unit-local-listener-present")
+            if already_stopped:
+                # Only the independently authorized first-adoption controller
+                # may select this observation. It supplies the actual closed
+                # admission and prior-state proof; no stop/start is implied.
+                self._state(prev, "stopped-local")
+                self._state(target, "stopped-local")
+            else:
+                self._state(prev, "unit-local-listener-present")
 
     def apply(self, intent: Intent, generation: str, step: str) -> None:
         if intent != self.reg.intent or generation != self.reg.generation or step not in EFFECTS:
