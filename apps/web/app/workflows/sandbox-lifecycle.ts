@@ -214,12 +214,13 @@ export async function sandboxLifecycleWorkflow(
   runId: string,
   profile?: EntryAgentsResourceProfile,
   boxdScope?: BoxdLifecycleClaimScope,
-  activeStreamHandoff?: "locked-stream-v1",
+  lifecycleMode?: "locked-stream-v1" | "bounded-workspace-busy-v1",
 ) {
   "use workflow";
   const { maxIterations, maxDurationMs } = getLifecycleRunLimits(profile);
   const startedAtMs = Date.now();
   let iteration = 0;
+  let busyCleanupAttempts = 0;
 
   while (true) {
     iteration++;
@@ -245,6 +246,32 @@ export async function sandboxLifecycleWorkflow(
     const evaluation = boxdScope
       ? await runBoxdLifecycleEvaluation(sessionId, reason, runId, boxdScope)
       : await runLifecycleEvaluation(sessionId, reason);
+
+    // A busy cleanup can be a transient autosave or other admitted writer.
+    // New scoped runs retain their exact lease for a few bounded retries.
+    // This is only another evaluation through the existing gate, never a
+    // direct provider or deletion dispatch. Older durable inputs replay the
+    // original branch unchanged.
+    if (
+      boxdScope &&
+      runId.startsWith("lifecycle-boxd-v2:") &&
+      lifecycleMode === "bounded-workspace-busy-v1" &&
+      evaluation.action === "skipped" &&
+      evaluation.reason === "workspace-busy"
+    ) {
+      busyCleanupAttempts++;
+      if (busyCleanupAttempts >= 5) {
+        await clearLifecycleRunIdIfOwned(sessionId, runId);
+        return { skipped: true, reason: "workspace-busy-retry-limit" };
+      }
+      const delayMs = Math.min(
+        30_000 * 2 ** (busyCleanupAttempts - 1),
+        120_000,
+      );
+      await sleep(new Date(Date.now() + delayMs));
+      continue;
+    }
+    busyCleanupAttempts = 0;
 
     if (evaluation.action === "migration-needed") {
       const migrationResult = await runSandboxMigrationStep(sessionId, runId);
@@ -281,7 +308,7 @@ export async function sandboxLifecycleWorkflow(
       evaluation.action === "skipped" &&
       evaluation.reason === "active-workflow"
     ) {
-      if (boxdScope && activeStreamHandoff === "locked-stream-v1") {
+      if (boxdScope && lifecycleMode === "locked-stream-v1") {
         if (await deferBoxdLifecycleStep(sessionId, runId, boxdScope))
           return { skipped: true, reason: "active-workflow-deferred" };
 
